@@ -463,7 +463,8 @@ struct InnerState {
     deferred_alerts: VecDeque<DeferredPhoneAlert>,
     slept_connections: HashSet<u64>,
     deferred_replies: VecDeque<DeferredPhoneReply>,
-    /// How many replies a line has taken. One that failed meanwhile knows by it that its own line works again.
+    /// How many replies the line that was up has taken. One that failed meanwhile knows by it that its own line works
+    /// again; what an earlier line still took says nothing of this one.
     replies_taken: u64,
     pairing: Option<PairingState>,
     message: Option<String>,
@@ -483,6 +484,15 @@ struct InnerState {
     device_lines: HashMap<String, VecDeque<DeviceMessage>>,
     github_epoch:u64,
     github_closing:bool,
+}
+
+impl InnerState {
+    /// The line `on` took a reply.
+    fn reply_taken(&mut self, on: Option<u64>) {
+        if on.is_some() && self.socket.as_ref().map(|(id, _)| *id) == on {
+            self.replies_taken += 1;
+        }
+    }
 }
 
 struct DeferredPhoneAlert {
@@ -3260,7 +3270,7 @@ impl PhoneAnywhereInner {
             // This line takes replies again: what an earlier refusal left behind goes too.
             let waiting = {
                 let mut st = self.state.lock().unwrap();
-                st.replies_taken += 1;
+                st.reply_taken(tried);
                 !st.deferred_replies.is_empty()
             };
             if let Some(line) = tried.filter(|_| waiting) {
@@ -3303,7 +3313,7 @@ impl PhoneAnywhereInner {
                 (socket, reply, st.replies_taken)
             };
             if socket.send(reply.frame.to_string()).is_ok() {
-                self.state.lock().unwrap().replies_taken += 1;
+                self.state.lock().unwrap().reply_taken(Some(connection));
             } else {
                 reply.refused += 1;
                 let mut st = self.state.lock().unwrap();

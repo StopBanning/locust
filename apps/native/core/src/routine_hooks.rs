@@ -676,6 +676,7 @@ impl RoutineHooks {
                 "The phone relay is reconnecting. The link will be available when it connects.",
             ));
         }
+        self.close_owed(inner, id)?;
         let existing = inner.saved.entries.get(id).cloned();
         if !replace {
             return match existing {
@@ -785,6 +786,10 @@ impl RoutineHooks {
                 return Err(err);
             }
 
+            for id in inner.owed_close.clone() {
+                self.close_owed(&mut inner, &id)?;
+            }
+
             let now = self.now_ms();
             let snapshot: Vec<(String, Entry)> = inner.saved.entries.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
             for (id, old) in snapshot {
@@ -795,14 +800,12 @@ impl RoutineHooks {
                     self.put(&mut inner, &id, current.clone())?;
                 }
                 let routine = routines.iter().find(|r| r["routineId"] == id);
-                let owed = inner.owed_close.contains(&id);
-                if (owed || routine.is_none_or(|r| r["schedule"]["kind"] != "hook")) && !current.closed {
+                if routine.is_none_or(|r| r["schedule"]["kind"] != "hook") && !current.closed {
                     let next_retired = retiring(&current.retired, Some((&current.secret, current.sealed.as_deref())), now);
                     current.pending = None;
                     current.closed = true;
                     current.retired = next_retired;
                     self.put(&mut inner, &id, current)?;
-                    inner.owed_close.remove(&id);
                 } else if let Some(pending) = &current.pending
                     && now - pending.at >= WEEK_MS
                 {
@@ -1035,16 +1038,23 @@ impl RoutineHooks {
     /// Its link closes with them, or one more look could still collect from it before the schedule is seen to be off.
     pub(crate) fn drop_waiting(&self, id: &str) -> Result<(), String> {
         if !self.owns_arrivals() { return Err(RUN_BY_ANOTHER_WINDOW.into()); }
+        // Before anything that can fail, waiting for the file among it: until it is closed, whoever looks at the link next
+        // closes it first, even with its schedule put back by then.
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).owed_close.insert(id.to_owned());
         let _gate = self.write_gate()?;
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        // Until it is closed, the next look closes it, even with its schedule put back by then.
-        inner.owed_close.insert(id.to_owned());
         self.load(&mut inner)?;
+        self.close_owed(&mut inner, id)
+    }
+
+    /// Closes a link that had to be closed and could not be at the time. Called with the file just read.
+    fn close_owed(&self, inner: &mut Inner, id: &str) -> Result<(), String> {
+        if !inner.owed_close.contains(id) { return Ok(()); }
         if let Some(mut entry) = inner.saved.entries.get(id).cloned().filter(|entry| !entry.closed) {
             entry.retired = retiring(&entry.retired, Some((&entry.secret, entry.sealed.as_deref())), self.now_ms());
             entry.pending = None;
             entry.closed = true;
-            self.put(&mut inner, id, entry)?;
+            self.put(inner, id, entry)?;
         }
         inner.owed_close.remove(id);
         Ok(())

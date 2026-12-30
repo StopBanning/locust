@@ -1194,6 +1194,38 @@ fn a_link_that_could_not_be_closed_is_closed_before_it_is_opened_again() {
     assert_eq!(f.hooks.ready(&f.routine_id).unwrap().unwrap().count, 1);
 }
 
+/// The same when even the turn to write could not be had, and the first to look is the next sync, a run about to start,
+/// or the person making the link again.
+#[test]
+fn a_link_nobody_could_write_to_is_still_closed_first() {
+    for first in ["sync", "run", "editor"] {
+        let f = Fixture::new(&["Summarize the event."]);
+        f.hooks.sync().unwrap();
+        f.call("a call from before");
+        f.hooks.sync().unwrap();
+        assert!(f.hooks.ready(&f.routine_id).unwrap().is_some());
+        // Nobody can take the lock while a folder stands where its file goes.
+        let lock = f.hooks_file.parent().unwrap().join("routine-hooks-write.lock");
+        std::fs::remove_file(&lock).unwrap();
+        std::fs::create_dir(&lock).unwrap();
+        assert!(f.hooks.drop_waiting(&f.routine_id).is_err());
+        std::fs::remove_dir(&lock).unwrap();
+        match first {
+            "sync" => f.hooks.sync().unwrap(),
+            "editor" => assert!(f.hooks.state(&f.routine_id, true).unwrap().url.is_some()),
+            _ => {}
+        }
+        assert!(f.hooks.ready(&f.routine_id).unwrap().is_none(), "{first}");
+        f.hooks.sync().unwrap();
+        assert!(f.hooks.ready(&f.routine_id).unwrap().is_none(), "{first}");
+        assert!(f.tick().is_empty(), "{first}");
+        // The link made then is the one that stays, and takes what comes from now on.
+        f.call("a new call");
+        f.hooks.sync().unwrap();
+        assert_eq!(f.hooks.ready(&f.routine_id).unwrap().unwrap().count, 1, "{first}");
+    }
+}
+
 #[test]
 fn a_waiting_batch_that_names_one_call_twice_is_not_started() {
     let f = Fixture::new(&["Summarize the event."]);

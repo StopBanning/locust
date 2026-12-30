@@ -1591,18 +1591,19 @@ impl ChatLink {
     }
 
     fn stop_transport(&self) {
-        let transport = {
-            let mut s = crate::invariants::lock(&self.state);
-            if let Some(signal) = s.ticker_stop.take() {
-                signal.stop();
-            }
-            s.connected = false;
-            s.sleep_gaps.clear();
-            s.transport.take()
-        };
+        let transport = Self::let_go(&mut crate::invariants::lock(&self.state));
         if let Some(t) = transport {
             t.stop();
         }
+    }
+
+    fn let_go(s: &mut State) -> Option<Arc<dyn ChatTransport>> {
+        if let Some(signal) = s.ticker_stop.take() {
+            signal.stop();
+        }
+        s.connected = false;
+        s.sleep_gaps.clear();
+        s.transport.take()
     }
 
     fn start_transport(self: &Arc<Self>) {
@@ -1658,12 +1659,18 @@ impl ChatLink {
 
     /// The organization turned chat off: the link stops and says why, until it is allowed again.
     pub(crate) fn stop_as_refused(&self, refused: String) {
-        {
+        let transport = {
+            // Not in the middle of a message: one whose place is saved is never asked for again, so it is answered first,
+            // and the answer needs the bot.
+            let _turn = crate::invariants::gate(&self.turn_lock);
             let mut s = crate::invariants::lock(&self.state);
             s.message = Some(refused);
             s.off_by_policy = true;
+            Self::let_go(&mut s)
+        };
+        if let Some(t) = transport {
+            t.stop();
         }
-        self.stop_transport();
         self.emit_changed(self.settings());
     }
 

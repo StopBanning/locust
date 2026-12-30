@@ -1580,6 +1580,40 @@ fn a_message_whose_place_cannot_be_saved_waits() {
     assert_eq!(events.offset(), Some(42));
 }
 
+/// The organization turns chat off, and the link's own look sees it, while the next place is being written. What comes
+/// back says when the link has stopped.
+fn refused_while_writing(h: &Harness) -> std::sync::mpsc::Receiver<()> {
+    let (link, refusal) = (h.link.clone(), h.refusal.clone());
+    let (done, stopped) = std::sync::mpsc::channel();
+    crate::chat_link::WRITING_THE_PLACE.with(|hook| *hook.borrow_mut() = Some(Box::new(move || {
+        *refusal.lock().unwrap() = Some("Disabled by org.".into());
+        std::thread::spawn(move || {
+            link.stop_as_refused("Disabled by org.".into());
+            let _ = done.send(());
+        });
+        // Long enough for it to have stopped by now, if it were let.
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    })));
+    stopped
+}
+
+/// The same with a place that is saved: the message is not asked for again, so whoever sent it is told, not left waiting.
+#[test]
+fn a_message_taken_while_the_link_stops_is_answered() {
+    let h = make_harness("place-saved-stopping", two_mates());
+    pair_chat(&h);
+    let events = h.app.events.lock().unwrap().clone().unwrap();
+    let now = h.clock.load(Ordering::SeqCst);
+    let before = h.app.transport.sent.lock().unwrap().len();
+    let stopping = refused_while_writing(&h);
+    assert!(events.message_at(incoming("user_1", "chat_1", "q", Some("/ada go"), now), 42));
+    stopping.recv().unwrap();
+    let words: Vec<String> = sent_after(&h, before).into_iter().map(|(_, text)| text).collect();
+    assert_eq!(words, ["Disabled by org."]);
+    assert!(h.started.lock().unwrap().is_empty());
+    assert_eq!(events.offset(), None, "and then it stopped");
+}
+
 /// The organization turns chat off while a place is being refused by the disk. On again, the message is still asked for.
 #[test]
 fn a_place_refused_while_the_link_stops_is_asked_for_again() {
@@ -1590,13 +1624,14 @@ fn a_place_refused_while_the_link_stops_is_asked_for_again() {
     before.set_offset(41);
     let blocked = h.dir.join("fake-chat.json.tmp");
     std::fs::create_dir(&blocked).unwrap();
-    let link = h.link.clone();
-    crate::chat_link::WRITING_THE_PLACE.with(|hook| *hook.borrow_mut() = Some(Box::new(move || link.stop_as_refused("Disabled by org.".into()))));
+    let stopping = refused_while_writing(&h);
     assert!(!before.message_at(incoming("user_1", "chat_1", "q", Some("/ada go"), now), 42));
+    stopping.recv().unwrap();
     assert_eq!(before.offset(), None, "the old look is over");
     assert!(h.started.lock().unwrap().is_empty());
 
     std::fs::remove_dir(&blocked).unwrap();
+    *h.refusal.lock().unwrap() = None;
     h.link.start_if_allowed();
     let after = h.app.events.lock().unwrap().clone().unwrap();
     assert_eq!(after.offset(), Some(41), "the message nobody took is asked for again");
