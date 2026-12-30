@@ -213,3 +213,14 @@ fn code_coloured_line_by_line_keeps_its_colours_once_whole() {
         }
     }
 }
+
+// A reference definition whose label holds an escaped bracket can change a link above it: a reply that grows into one
+// parses as it reads whole.
+#[test]
+fn a_reference_label_with_an_escaped_bracket_parses_whole_as_the_reply_grows() {
+    let whole = "Read [the guide][a\\]b] first.\n\nMore words here.\n\n[a\\]b]: https://example.test/guide\n";
+    for cut in (1..=whole.len()).filter(|&c| whole.is_char_boundary(c)) {
+        let src = &whole[..cut];
+        assert_eq!(*rune_kit::markdown::parse_cached(src), rune_kit::markdown::parse(src), "{src:?}");
+    }
+}
