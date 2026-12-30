@@ -384,6 +384,8 @@ fn copying_cursors_install_line_says_so_and_looks_again_afterwards() {
     for on_home in [false, true] {
         let mut rt = window_of(("cursor", "Cursor"), None, 1100.0, false);
         if on_home {
+            // Home keeps an agent that is not installed behind its own line until that is opened.
+            rt.state.home.others_open = true;
             rt = rune::Runtime::with_text(rt.state, |s: &State, _| home_section(s, &Palette::new(true)), (1100.0, 1400.0),
                 rune::Env::new(true, 1.0), rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES));
             settle(&mut rt);
