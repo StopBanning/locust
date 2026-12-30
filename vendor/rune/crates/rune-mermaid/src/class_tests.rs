@@ -126,3 +126,26 @@ fn an_abstract_member_is_italic_and_a_static_one_underlined() {
     assert!(span("int count").iter().any(|sp| sp.underline.is_some()));
     assert!(span("plain()").is_empty());
 }
+
+// classDiagram.jison: a relation is an optional relation type, `--` or `..`, and an optional relation type, each type
+// any of `<|`, `|>`, `*`, `o`, `<`, `>` and `()` (the lollipop interface). Mermaid's documentation draws
+// `Animal <|--|> Zebra` and `bar ()-- foo`; neither read here, so both diagrams stayed source.
+#[test]
+fn a_relation_takes_any_type_at_either_end_and_the_lollipop() {
+    let ends = |src: &str| -> Vec<(String, Head, Line, Head, String)> {
+        let c = cls(src);
+        c.edges.iter().map(|e| (c.classes[e.from].id.clone(), e.start, e.line, e.end, c.classes[e.to].id.clone())).collect()
+    };
+    let e = |a: &str, s, l, t, b: &str| (a.to_owned(), s, l, t, b.to_owned());
+    assert_eq!(ends("classDiagram\n    Animal <|--|> Zebra"), [e("Animal", Head::OpenTriangle, Line::Solid, Head::OpenTriangle, "Zebra")]);
+    assert_eq!(ends("classDiagram\n  bar ()-- foo"), [e("bar", Head::Circle, Line::Solid, Head::None, "foo")]);
+    assert_eq!(
+        ends("classDiagram\n  A *..o B\n  C --() D\n  E o--* F\n  G <..> H"),
+        [
+            e("A", Head::DiamondFilled, Line::Dotted, Head::DiamondOpen, "B"),
+            e("C", Head::None, Line::Solid, Head::Circle, "D"),
+            e("E", Head::DiamondOpen, Line::Solid, Head::DiamondFilled, "F"),
+            e("G", Head::Arrow, Line::Dotted, Head::Arrow, "H"),
+        ]
+    );
+}
