@@ -1620,12 +1620,14 @@ fn each_part_of_an_answer_is_known_as_soon_as_it_is_sent() {
         let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
         saved["answers"].as_array().map_or(0, Vec::len)
     };
+    // The question is kept too: a reply to it goes on in the same conversation.
+    assert_eq!(answers(), 1, "the question");
     let (told, seen) = std::sync::mpsc::channel();
     let at_the_second = answers.clone();
     on_next_post(&h, move || {
         *transport.during_post.lock().unwrap() = Some(Box::new(move || told.send(at_the_second()).unwrap()));
     });
     h.link.on_run_ended("m_1");
-    assert_eq!(seen.try_recv().unwrap(), 1, "the first part, before the second went");
-    assert_eq!(answers(), 2);
+    assert_eq!(seen.try_recv().unwrap(), 2, "the first part, before the second went");
+    assert_eq!(answers(), 3);
 }
