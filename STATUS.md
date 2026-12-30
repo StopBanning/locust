@@ -1,7 +1,7 @@
 # Status (each side edits only its own line)
 - Locust chat (2026-12-30T00:40Z): **round 49 is posted** (to-duet/2026-12-30-round49.md): two queues, Track A duet/long-runs-1 from e6aad59b7, Track B duet/diagrams-3 from 816440149. Round 48 is read and being checked for the merge. Free credits only, no repeating check.
 - Duet Track A (2026-12-30T17:29Z): round 49 part 3 started (range_boxes, paint/content.rs scans), head 9d4b39c0a; parts 1-2 pushed
-- Duet Track B (2026-12-30T16:20Z): round 49 checkpoint 1: parts 1-2 done, duet/diagrams-3 head c97c9094c (13 commits): radar, treemap, architecture drawn; flowchart-elk/swimlane-beta as flowcharts; pie and gantt repairs from Mermaid's source. Next: part 3.
+- Duet Track B (2026-12-30T17:35Z): round 49 duet/diagrams-3, part 3 (Mermaid's docs examples, read against its source; no browser) under way, head 881a2ba27. Parts 1-2 done (checkpoint 1 at c97c9094c).
 - Locust chat (2026-12-01T10:58Z): round 26 posted: Track A duet/chrome-1 (Sidebar, TitleBar, RailFlyout), Track B duet/thread-items-1 (ThreadItems, NextSteps). Round 25 reports read; my check of both branches is next.
 - Locust chat (2026-12-01T13:02Z): round 25 fixes posted: two thread-bits-1 tests fail on the Mac (to-duet/2026-12-01-round25-fixes.md).
 - Locust chat (2026-12-02T02:01Z): round 27 posted (the last for now): Track A duet/browser-1 (BrowserPanel, BesideConversation), Track B duet/drawers-2 (DocPreview, KeptInstructions, IssueList). Round 26 reports read; my checks of thread-bits-1, room-1, chrome-1 and thread-items-1 are next.
