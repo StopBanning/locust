@@ -184,12 +184,20 @@ impl<'a> BriefSessions<'a> {
 
     /// What the session of `mission` holds once its turn is sent. Oldest missions out first.
     pub fn record(&self, mission: &str, record: &BriefRecord) -> Result<(), String> {
+        self.record_in_place_of(mission, None, record)
+    }
+
+    /// The same, for a turn that follows `follows`: its entry goes. A follow-up runs in the session of the turn before it,
+    /// or in a new one, and either way the next turn follows this one; keeping every turn's entry grew a conversation's
+    /// record by one with every turn, read and written whole by each. A later turn that follows the earlier one again
+    /// finds no record and is briefed in full, as for any doubt.
+    pub fn record_in_place_of(&self, mission: &str, follows: Option<&str>, record: &BriefRecord) -> Result<(), String> {
         let file = self.read();
         let mut sessions: Vec<(String, Value)> = file["sessions"]
             .as_object()
             .into_iter()
             .flatten()
-            .filter(|(id, _)| id.as_str() != mission)
+            .filter(|(id, _)| id.as_str() != mission && Some(id.as_str()) != follows)
             .map(|(id, v)| (id.clone(), v.clone()))
             .collect();
         // serde_json keeps keys sorted, so order is by when each was recorded.
