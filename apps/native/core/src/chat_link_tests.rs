@@ -1877,3 +1877,54 @@ fn the_received_offset_is_saved_before_work_is_admitted() {
         "the admitted operation must not precede its saved receive offset");
     assert_eq!(saved(&file)["offset"], 6);
 }
+
+#[test]
+fn reconnect_leaves_a_pending_end_with_the_caller_already_settling_it() {
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+    let h = make_harness("reconnect-held-end", two_mates());
+    pair_chat(&h);
+    let now = h.clock.load(Ordering::SeqCst);
+    h.link.handle_message(incoming("user_1", "chat_1", "q", Some("/ada do this"), now));
+    assert_eq!(h.started.lock().unwrap().len(), 1);
+    says(&h, "m_1", "a completed answer");
+    let before = h.app.transport.sent.lock().unwrap().len();
+    let events = h.app.events.lock().unwrap().clone().unwrap();
+    events.reconnecting(crate::chat_sleep::test_gap());
+
+    let (waiting, arrived) = channel();
+    let (release, released) = channel();
+    let link = h.link.clone();
+    let owner = std::thread::spawn(move || {
+        crate::chat_link::AN_END_HANDLED.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                waiting.send(()).unwrap();
+                let _ = released.recv();
+            }));
+        });
+        link.on_run_ended("m_1");
+    });
+    arrived.recv_timeout(Duration::from_secs(5)).expect("real end has reached its settlement boundary");
+    let queued = h.link.waiting_reply_counts_for_test();
+    let settling = h.link.still_answering();
+    let sent_while_held = h.app.transport.sent.lock().unwrap().len();
+
+    let (flushed, finished) = channel();
+    crate::chat_link::WAITING_LOOKED_AT.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || { flushed.send(()).unwrap(); }));
+    });
+    events.connected();
+    let flush_result = finished.recv_timeout(Duration::from_secs(5));
+    release.send(()).unwrap();
+    owner.join().unwrap();
+
+    assert_eq!(queued, (1, 0), "the held end is actually waiting");
+    assert!(settling, "the original caller still owns settlement");
+    assert_eq!(sent_while_held, before, "no answer was posted during the disconnection");
+    flush_result.expect("the real reconnect worker finished while the owner was held");
+    assert_eq!(sent_after(&h, before), [(String::from("chat_1"), String::from("*Ada*\n\na completed answer"))],
+        "reconnect may not consume a pending end before its owner can retry");
+    assert_eq!(h.link.waiting_reply_counts_for_test(), (0, 0));
+    assert!(!h.link.still_answering());
+    assert_eq!(h.started.lock().unwrap().len(), 1);
+}

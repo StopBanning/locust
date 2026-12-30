@@ -430,6 +430,10 @@ thread_local! {
     pub(crate) static BEFORE_THE_PLACE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     /// Called once by this test's thread as it writes its place in the chat.
     pub(crate) static WRITING_THE_PLACE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+    /// Called once by this test's thread when an ended turn has been handled but still counts as being answered.
+    pub(crate) static AN_END_HANDLED: std::cell::RefCell<Option<Box<dyn FnOnce() + Send>>> = const { std::cell::RefCell::new(None) };
+    /// Called once when the answers that waited for a reconnect this test's thread made have all been looked at.
+    pub(crate) static WAITING_LOOKED_AT: std::cell::RefCell<Option<Box<dyn FnOnce() + Send>>> = const { std::cell::RefCell::new(None) };
     /// How often a link started by this test's thread looks at the refusal and its commands.
     static TICKER: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::from_secs(60)) };
 }
@@ -2516,6 +2520,8 @@ impl ChatLink {
         {
             let link = self.clone();
             let signal = signal.clone();
+            #[cfg(test)]
+            let looked_at = WAITING_LOOKED_AT.with(|hook| hook.borrow_mut().take());
             std::thread::spawn(move || {
                 let current = |state: &State| state.connected
                     && state.ticker_stop.as_ref().is_some_and(|current| Arc::ptr_eq(&signal, current));
@@ -2542,6 +2548,10 @@ impl ChatLink {
                         link.run_ended(&id);
                     }
                 }
+                #[cfg(test)]
+                if let Some(done) = looked_at {
+                    done();
+                }
             });
         }
     }
@@ -2560,6 +2570,10 @@ impl ChatLink {
             }
         }
         self.run_ended_now(mission_id);
+        #[cfg(test)]
+        if let Some(handled) = AN_END_HANDLED.with(|hook| hook.borrow_mut().take()) {
+            handled();
+        }
         let retry = {
             let mut state = crate::invariants::lock(&self.state);
             state.ending.remove(mission_id);
