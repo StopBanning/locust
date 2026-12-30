@@ -53,7 +53,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
     Some(row_notices::status_banner(
         &l,
         "window-crash-notice",
-        text("Locust closed unexpectedly last time. Your conversations are saved.")
+        text("Locust closed unexpectedly last time. Everything it had saved is still here.")
             .key("window-crash-notice-words")
             .font(l.ty.body)
             .color(l.c("text-secondary")),

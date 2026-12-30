@@ -370,27 +370,28 @@ impl TelegramTransport {
                             let id_of = |update: &Value| {
                                 update["update_id"].as_i64().filter(|id| offset.is_none_or(|offset| *id >= offset))
                             };
-                            if let Some(max_id) = updates.iter().filter_map(id_of).max() {
-                                self.events.set_offset(max_id.saturating_add(1));
-                                let mut seen = std::collections::HashSet::new();
-                                for one in updates {
-                                    if !id_of(one).is_some_and(|id| seen.insert(id)) {
-                                        continue;
-                                    }
+                            // Electron moves its place past the whole batch first. Here it moves with each one, as it is
+                            // handed over: closing Locust halfway leaves the rest to be read again, and what may have
+                            // started a turn never is.
+                            let mut updates: Vec<(i64, &Value)> = updates.iter().filter_map(|one| Some((id_of(one)?, one))).collect();
+                            updates.sort_by_key(|(id, _)| *id);
+                            updates.dedup_by_key(|(id, _)| *id);
+                            {
+                                for (id, one) in updates {
                                     if self.stop_flag.load(Ordering::SeqCst) {
                                         return true;
                                     }
-                                    // Offset already moved past this batch, so a panic handling one update
-                                    // costs only that update and never replays it or stops later messages.
+                                    let next = id.saturating_add(1);
+                                    // A panic handling one update costs only that update, and never stops later ones.
                                     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                                         if one["message"].is_object() {
-                                            self.events.message(incoming_of(&one["message"]));
+                                            self.events.message_at(incoming_of(&one["message"]), next);
                                         } else if one["callback_query"].is_object() {
                                             let q = &one["callback_query"];
                                             let qid = q["id"].as_str().unwrap_or("").to_owned();
                                             let opts = self.options.clone();
                                             let tok = self.token.clone();
-                                            self.events.press(ChatPress {
+                                            self.events.press_at(ChatPress {
                                                 from: q["from"]["id"].as_i64().map(|n| n.to_string()).unwrap_or_default(),
                                                 place: q["message"]["chat"]["id"].as_i64().map(|n| n.to_string()).unwrap_or_default(),
                                                 message: q["message"]["message_id"].as_i64().map(|n| n.to_string()).unwrap_or_default(),
@@ -402,9 +403,15 @@ impl TelegramTransport {
                                                     }
                                                     let _ = telegram_call(&opts, &tok, "answerCallbackQuery", b, 10);
                                                 }),
-                                            });
+                                            }, next);
                                         }
                                     }));
+                                    if self.stop_flag.load(Ordering::SeqCst) {
+                                        return true;
+                                    }
+                                    if self.events.offset().is_none_or(|at| at < next) {
+                                        self.events.set_offset(next);
+                                    }
                                 }
                             }
                         }
@@ -1095,4 +1102,51 @@ mod tests {
         assert!(received.try_recv().is_err());
     }
 
+    /// Each update's place is saved as it is handed over: one Locust closed before reading is read again next time.
+    #[test]
+    fn closing_halfway_through_a_batch_leaves_the_rest_to_be_read_again() {
+        struct Events {
+            transport: Mutex<Option<Arc<TelegramTransport>>>,
+            offset: Mutex<i64>,
+            heard: Mutex<Vec<(String, i64)>>,
+        }
+        impl ChatEvents for Events {
+            fn message(&self, message: ChatIncoming) {
+                let at = *crate::invariants::lock(&self.offset);
+                crate::invariants::lock(&self.heard).push((message.text.unwrap(), at));
+                if at == 44 {
+                    crate::invariants::lock(&self.transport).take().unwrap().stop();
+                }
+            }
+            fn press(&self, _: ChatPress) {}
+            fn connected(&self) {}
+            fn trouble(&self, _: &str, _: bool) {}
+            fn problem(&self, _: &str) {}
+            fn note(&self, _: &str) {}
+            fn offset(&self) -> Option<i64> { Some(*crate::invariants::lock(&self.offset)) }
+            fn set_offset(&self, offset: i64) { *crate::invariants::lock(&self.offset) = offset; }
+        }
+        let events = Arc::new(Events { transport: Mutex::new(None), offset: Mutex::new(42), heard: Mutex::new(Vec::new()) });
+        let transport = Arc::new(TelegramTransport {
+            token: "fixture".into(),
+            options: TelegramOptions { http: FakeTelegramHttp::new(None), api: None, poll_seconds: Some(25) },
+            events: events.clone(),
+            stop_flag: Arc::new(AtomicBool::new(false)),
+            poll_state: Mutex::new(PollState::default()),
+            stop_wake: Condvar::new(),
+            sleep: Mutex::new(SleepCheck::start()),
+            wait_wakes: std::sync::atomic::AtomicUsize::new(0),
+        });
+        *crate::invariants::lock(&events.transport) = Some(transport.clone());
+        let one = |id: i64, text: &str| json!({"update_id": id, "message": {
+            "message_id": id, "from": {"id": 1}, "chat": {"id": 1, "type": "private"}, "date": 1, "text": text
+        }});
+        // Out of order and one of them twice, as a service may send them.
+        let batch = json!([one(43, "second"), one(42, "first"), one(43, "second"), one(44, "third")]);
+        transport.poll_loop(|_, _| Ok(HttpResponse {
+            status: 200, headers: vec![], body: json!({"ok": true, "result": batch}).to_string().into_bytes(),
+        }));
+        assert_eq!(*crate::invariants::lock(&events.heard), [("first".to_owned(), 43), ("second".to_owned(), 44)]);
+        assert_eq!(events.offset(), Some(44), "the third is read again when Locust opens");
+    }
 }

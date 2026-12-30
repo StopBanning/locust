@@ -225,6 +225,9 @@ impl Host for FakeRunnerHost {
     fn hook_restore(&self, routine: &str, batch: &HookBatch) {
         let _ = self.hooks.restore(routine, batch);
     }
+    fn drop_waiting_calls(&self, routine: &str) -> Result<(), String> {
+        self.hooks.drop_waiting(routine)
+    }
     fn now(&self) -> DateTime<Utc> {
         DateTime::from_timestamp_millis(self.now_ms.load(Ordering::SeqCst)).unwrap_or(DateTime::<Utc>::UNIX_EPOCH)
     }
@@ -1135,6 +1138,12 @@ fn a_held_link_run_saved_by_the_earlier_version_is_not_cleared_without_naming_it
     };
     let refused = f.runner.recover(&request).unwrap().unwrap_err();
     assert_eq!(refused, "This may already have started, and Locust can't tell which call or file it was for. Check what it did, then abandon this attempt.");
+    // The call can still be waiting in the links' own file, under a name the receipt does not give.
+    let mut links: Value = serde_json::from_str(&std::fs::read_to_string(&f.hooks_file).unwrap()).unwrap();
+    let at = f.now_ms.load(Ordering::SeqCst) - 1_000;
+    let letter = format!("{at:013}-{}", random_base64url(6).unwrap());
+    links["entries"][&f.routine_id]["pending"] = json!({"ids": [letter], "count": 1, "at": at, "body": "the old call", "contentType": "text/plain"});
+    std::fs::write(&f.hooks_file, links.to_string()).unwrap();
     // Abandon takes the schedule away, so it is the way out; the old call does not start anything afterwards.
     let schedule = crate::routines::progress::get(&f.store, &f.routine_id).unwrap().unwrap()["schedule"].clone();
     let request = crate::routine_runner::RecoveryRequest { decision: crate::routine_runner::Decision::Abandon, ..request };

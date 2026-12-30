@@ -159,7 +159,8 @@ impl ChatApp for FakeApp {
         format!("_{text}_")
     }
     fn answer_parts(&self, name: &str, markdown: &str) -> Vec<String> {
-        vec![format!("*{name}*\n\n{markdown}")]
+        // "|" stands for where a long answer is cut.
+        format!("*{name}*\n\n{markdown}").split('|').map(str::to_owned).collect()
     }
     fn whole(&self, text: &str, room: usize) -> String {
         crate::chat_apps::whole_within(text, room, |part| format!("`{part}`"), |more| format!("_+{more}_"))
@@ -1393,4 +1394,158 @@ fn a_wake_from_a_removed_transport_cannot_mark_the_link_connected() {
     assert!(h.app.transport.stopped.load(Ordering::SeqCst));
     assert!(!h.link.settings().connected);
     assert!(!events.may_reconnect());
+}
+
+fn says(h: &Harness, mission_id: &str, text: &str) {
+    h.missions.lock().unwrap().insert(mission_id.into(), ChatMission {
+        mission_id: mission_id.into(),
+        phase: "completed".into(),
+        events: vec![json!({"type": "message.delta", "payload": {"itemId": "a", "operation": "append", "text": text, "final": true}})],
+        started_by_kind: None,
+        continues_from_mission_id: None,
+        host_failure_message: None,
+    });
+}
+
+fn sent_after(h: &Harness, from: usize) -> Vec<(String, String)> {
+    h.app.transport.sent.lock().unwrap()[from..].iter().map(|sent| (sent.place.clone(), sent.text.clone())).collect()
+}
+
+fn wait_for_sent(h: &Harness, count: usize) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while h.app.transport.sent.lock().unwrap().len() < count {
+        assert!(std::time::Instant::now() < deadline, "the answer that waited was never sent");
+        std::thread::yield_now();
+    }
+}
+
+fn on_next_post(h: &Harness, act: impl FnOnce() + Send + 'static) {
+    *h.app.transport.during_post.lock().unwrap() = Some(Box::new(act));
+}
+
+/// The rest of a long answer belongs to the person who asked, whoever the link is paired with by then.
+#[test]
+fn an_answer_never_goes_on_in_the_next_persons_chat() {
+    let h = make_harness("next-person", two_mates());
+    pair_chat(&h);
+    let now = h.clock.load(Ordering::SeqCst);
+    h.link.handle_message(incoming("user_1", "chat_1", "q", Some("/ada private"), now));
+    says(&h, "m_1", "the first half|the second half");
+    let before = h.app.transport.sent.lock().unwrap().len();
+    let link = h.link.clone();
+    on_next_post(&h, move || {
+        link.remove();
+        let url = link.set_token(TokenInput::Single("tok_good".into())).link.unwrap().url;
+        let code = url.split("start=").nth(1).unwrap();
+        link.handle_message(incoming("user_2", "chat_2", "hello", Some(&format!("/start {code}")), now));
+    });
+    h.link.on_run_ended("m_1");
+    let sent = sent_after(&h, before);
+    assert_eq!(sent[0], ("chat_1".into(), "*Ada*\n\nthe first half".into()));
+    assert_eq!(sent.len(), 2, "the first half and the new person's welcome: {sent:?}");
+    assert!(sent[1].0 == "chat_2" && sent[1].1.starts_with("Paired with Locust"), "{sent:?}");
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(h.dir.join("fake-chat.json")).unwrap()).unwrap();
+    assert!(!saved.to_string().contains("m_1"), "nor is it anything the new person can reply to");
+}
+
+/// The computer sleeps halfway: what was sent stays sent once, and the rest follows on the next line.
+#[test]
+fn the_rest_of_an_answer_follows_after_a_reconnect() {
+    let h = make_harness("half-answer", two_mates());
+    pair_chat(&h);
+    let now = h.clock.load(Ordering::SeqCst);
+    h.link.handle_message(incoming("user_1", "chat_1", "q", Some("/ada long"), now));
+    says(&h, "m_1", "one|two|three");
+    let before = h.app.transport.sent.lock().unwrap().len();
+    let events = h.app.events.lock().unwrap().clone().unwrap();
+    let sleeping = events.clone();
+    on_next_post(&h, move || sleeping.reconnecting(crate::chat_sleep::test_gap()));
+    h.link.on_run_ended("m_1");
+    assert_eq!(sent_after(&h, before).len(), 1, "nothing is sent on a line that is being replaced");
+    h.link.on_run_ended("m_1");
+    events.connected();
+    wait_for_sent(&h, before + 3);
+    let words: Vec<String> = sent_after(&h, before).into_iter().map(|(_, text)| text).collect();
+    assert_eq!(words, ["*Ada*\n\none", "two", "three"]);
+}
+
+/// Two turns ended during the sleep: told in the order they ended, and the next message goes on from the newer one.
+#[test]
+fn answers_that_waited_keep_their_order_and_the_newest_conversation() {
+    let h = make_harness("two-answers", two_mates());
+    pair_chat(&h);
+    let now = h.clock.load(Ordering::SeqCst);
+    h.link.handle_message(incoming("user_1", "chat_1", "q1", Some("/ada one"), now));
+    h.link.handle_message(incoming("user_1", "chat_1", "q2", Some("/ada two"), now));
+    says(&h, "m_1", "the older");
+    says(&h, "m_2", "the newer");
+    let before = h.app.transport.sent.lock().unwrap().len();
+    let events = h.app.events.lock().unwrap().clone().unwrap();
+    events.reconnecting(crate::chat_sleep::test_gap());
+    // The newer turn ended first.
+    h.link.on_run_ended("m_2");
+    h.link.on_run_ended("m_1");
+    events.connected();
+    wait_for_sent(&h, before + 2);
+    let words: Vec<String> = sent_after(&h, before).into_iter().map(|(_, text)| text).collect();
+    assert_eq!(words, ["*Ada*\n\nthe newer", "*Ada*\n\nthe older"]);
+    // Both are settled: a message now goes on from the newer turn.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while h.link.still_answering() {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    h.link.handle_message(incoming("user_1", "chat_1", "q3", Some("/ada and then"), now));
+    assert_eq!(h.started.lock().unwrap().last().unwrap().2.as_deref(), Some("m_2"));
+}
+
+/// A message that waited for another one's turn, while the person removed the link, starts nothing.
+#[test]
+fn a_message_that_waited_is_dropped_with_its_link() {
+    let h = make_harness("waited", two_mates());
+    pair_chat(&h);
+    let events = h.app.events.lock().unwrap().clone().unwrap();
+    let now = h.clock.load(Ordering::SeqCst);
+    let turn = h.link.hold_turns();
+    let (came, at_the_gate) = std::sync::mpsc::channel();
+    let waiting = std::thread::spawn(move || {
+        crate::chat_link::AT_THE_GATE.with(|hook| *hook.borrow_mut() = Some(Box::new(move || came.send(()).unwrap())));
+        events.message(incoming("user_1", "chat_1", "w", Some("/ada go"), now));
+    });
+    at_the_gate.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+    // Until it stands at the gate, so a look at the link taken too early is one taken before the link went.
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    h.link.remove();
+    let url = h.link.set_token(TokenInput::Single("tok_good".into())).link.unwrap().url;
+    let code = url.split("start=").nth(1).unwrap().to_owned();
+    h.link.pair_now(&incoming("user_1", "chat_1", "again", Some(&format!("/start {code}")), now));
+    drop(turn);
+    waiting.join().unwrap();
+    assert!(h.started.lock().unwrap().is_empty(), "it came over the link that was removed");
+    h.link.handle_message(incoming("user_1", "chat_1", "after", Some("/ada go"), now));
+    assert_eq!(h.started.lock().unwrap().len(), 1, "the new link does start one");
+}
+
+/// Hours old, it neither starts anything nor decides where the next message goes, and it says only what is known.
+#[test]
+fn an_old_message_changes_nothing() {
+    let h = make_harness("old-changes-nothing", two_mates());
+    let opened = h.clock.load(Ordering::SeqCst);
+    pair_chat(&h);
+    h.link.handle_message(incoming("user_1", "chat_1", "q", Some("/ada hello"), opened));
+    says(&h, "m_1", "hi");
+    h.link.on_run_ended("m_1");
+    h.clock.store(opened + 7_200_000, Ordering::SeqCst);
+    let kept = || std::fs::read(h.dir.join("fake-chat.json")).unwrap();
+    let before = kept();
+    for (id, words) in [("o1", "/new"), ("o2", "/new start over"), ("o3", "/wren"), ("o4", "/wren do this"), ("o5", "just words")] {
+        h.link.handle_message(incoming("user_1", "chat_1", id, Some(words), opened + 60_000));
+        let said = h.app.transport.sent.lock().unwrap().last().unwrap().text.clone();
+        assert!(said.starts_with("This arrived late (sent "), "{words}: {said}");
+    }
+    assert_eq!(kept(), before);
+    assert_eq!(h.started.lock().unwrap().len(), 1);
+    h.link.handle_message(incoming("user_1", "chat_1", "new", Some("go on"), opened + 7_200_000));
+    let started = h.started.lock().unwrap().last().unwrap().clone();
+    assert_eq!((started.0.as_str(), started.2.as_deref()), ("t_ada", Some("m_1")));
 }

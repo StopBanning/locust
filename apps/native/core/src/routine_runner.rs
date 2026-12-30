@@ -224,6 +224,7 @@ pub trait Host: Send + Sync {
         Ok(self.hook_ready(routine))
     }
     fn retire_hook_claim(&self, _routine: &str, _ids: &[String]) -> Result<(), String> { Ok(()) }
+    fn drop_waiting_calls(&self, _routine: &str) -> Result<(), String> { Ok(()) }
     /// Where a routine was made (M15).
     fn home_of(&self, routine: &Value) -> Option<String> {
         routine["workspaceId"].as_str().map(str::to_owned)
@@ -1019,9 +1020,13 @@ impl Inner {
         }
         let id = text(&routine["routineId"]).to_owned();
         let attempt = text(&execution["attemptId"]).to_owned();
-        if self.host.requires_exact_arrivals() && execution.get("missionId").is_none() && execution["byHand"] != true
-            && request.decision == Decision::Keep
-            && (((execution["hook"] == true || routine["schedule"]["kind"] == "hook") && execution.get("arrivalLinkIds").is_none())
+        let exact = self.host.requires_exact_arrivals() && execution.get("missionId").is_none() && execution["byHand"] != true;
+        let unnamed_calls = (execution["hook"] == true || routine["schedule"]["kind"] == "hook") && execution.get("arrivalLinkIds").is_none();
+        if exact && request.decision == Decision::Abandon && unnamed_calls {
+            self.host.drop_waiting_calls(&id)?;
+        }
+        if exact && request.decision == Decision::Keep
+            && (unnamed_calls
                 || (routine["schedule"]["kind"] == "files" && execution.get("arrivalFiles").is_none()))
         {
             return Ok(Err("This may already have started, and Locust can't tell which call or file it was for. Check what it did, then abandon this attempt.".into()));

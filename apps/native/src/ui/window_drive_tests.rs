@@ -3888,7 +3888,7 @@ fn crash_notice_draws_in_the_window_opens_report_and_stays_dismissed() {
         .unwrap();
     assert_eq!(
         words.text.as_deref(),
-        Some("Locust closed unexpectedly last time. Your conversations are saved.")
+        Some("Locust closed unexpectedly last time. Everything it had saved is still here.")
     );
     assert!(rt.find("feedback-sheet").is_none());
 

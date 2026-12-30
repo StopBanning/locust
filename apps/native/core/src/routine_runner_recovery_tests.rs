@@ -391,7 +391,7 @@ fn waiting_changes_whose_copy_is_gone_can_still_be_let_go() {
     let staged = f.read()["staged"].clone();
     copies.discard(&f.id).unwrap();
     let refused = settle_exact(&f.store, copies, &f.id, &staged, Settle::Keep).unwrap_err();
-    assert_eq!(refused, "The copy with these changes is not on this computer. Nothing was kept. Discard lets the routine run again.");
+    assert_eq!(refused, "The copy with these changes is not on this computer, or a later run took its place. Nothing was kept. Discard lets the routine run again.");
     assert_eq!(f.read()["staged"], staged);
     assert!(settle_exact(&f.store, copies, &f.id, &staged, Settle::Discard).unwrap().starts_with("Discarded."));
     assert!(f.read().get("staged").is_none());
@@ -405,20 +405,28 @@ fn waiting_changes_whose_copy_is_gone_can_still_be_let_go() {
 fn changes_left_waiting_in_electron_can_be_kept_from_its_copy() {
     use crate::routine_recovery::{Settle, settle_exact};
 
-    for (another_run, decision) in [(false, Settle::Keep), (false, Settle::Discard), (true, Settle::Keep)] {
+    // Another run in Electron since: one that changed one file more, and one that changed the very same file again.
+    let cases = [("", Settle::Keep), ("", Settle::Discard), ("another file", Settle::Keep), ("the same file", Settle::Keep)];
+    for (later_run, decision) in cases {
+        let another_run = !later_run.is_empty();
         let f = copy_fixture();
         let copies = crate::routine_copy::RoutineCopies::in_store(&f.store);
         let folder = f.root.join("project");
         let electrons = crate::routine_copy::RoutineCopies::new(f.store.electron().join("routine-copies"));
         let copy = electrons.make(&f.id, &folder).unwrap();
         std::fs::write(copy.join("first.txt"), "From Electron").unwrap();
-        let staged = json!({"attemptId": "attempt_e", "finishedAt": "2026-12-20T10:00:00.000Z", "folder": folder, "changed": ["first.txt"], "deleted": []});
+        let finished = chrono::Utc::now() + chrono::Duration::seconds(if later_run == "the same file" { -60 } else { 1 });
+        let finished = finished.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let staged = json!({"attemptId": "attempt_e", "finishedAt": finished, "folder": folder, "changed": ["first.txt"], "deleted": []});
         let mut file = crate::routines::list(&f.store).unwrap();
         file["routines"][0]["staged"] = staged.clone();
         f.store.save_json("routines.json", &file).unwrap();
         assert_eq!(f.read()["staged"], staged, "the fixture's note is a sound one");
-        assert_eq!(copies.staged_path(&f.id, &staged).unwrap(), copy);
-        if another_run {
+        assert_eq!(copies.staged_path(&f.id, &staged).unwrap() == copy, later_run != "the same file");
+        // What the project had is set aside in Locust's own folder while a Keep writes, never beside Electron's copy.
+        let theirs = copy.with_extension("before");
+        std::fs::create_dir_all(&theirs).unwrap();
+        if later_run == "another file" {
             std::fs::write(copy.join("second.txt"), "A later run there").unwrap();
         }
         let answer = settle_exact(&f.store, &copies, &f.id, &staged, decision);
@@ -426,6 +434,8 @@ fn changes_left_waiting_in_electron_can_be_kept_from_its_copy() {
         assert_eq!(f.read().get("staged").is_some(), another_run);
         assert_eq!(folder.join("first.txt").exists(), decision == Settle::Keep && !another_run);
         assert_eq!(std::fs::read_to_string(copy.join("first.txt")).unwrap(), "From Electron", "Electron's copy stays");
+        let beside: Vec<_> = std::fs::read_dir(copy.parent().unwrap()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert!(theirs.is_dir() && beside.len() == 4, "nothing beside Electron's copy is touched: {beside:?}");
     }
 }
 

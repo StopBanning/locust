@@ -79,6 +79,9 @@ impl TimerFrame {
     /// A due timer asked for a frame, if none is owed already.
     pub(crate) fn asked(&mut self, now: Instant) { self.0.get_or_insert(now); }
 
+    /// Whether a due timer asked for the frame that is coming.
+    pub(crate) fn waiting(&self) -> bool { self.0.is_some() }
+
     /// The frame came, or ran covered in its place: nothing waits for it now.
     pub(crate) fn drawn(&mut self) { self.0 = None; }
 

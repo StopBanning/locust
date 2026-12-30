@@ -930,3 +930,113 @@ fn closing_does_not_wait_for_a_relay_that_says_nothing() {
     assert!(closing.elapsed() < Duration::from_millis(COMMAND_MS / 2), "{:?}", closing.elapsed());
     removing.join().unwrap();
 }
+
+/// A line that takes frames only while it is up.
+struct BreakingWire {
+    up: AtomicBool,
+    took: Mutex<Vec<String>>,
+}
+
+impl BreakingWire {
+    fn new(up: bool) -> Arc<Self> {
+        Arc::new(Self { up: AtomicBool::new(up), took: Mutex::new(Vec::new()) })
+    }
+    fn took(&self) -> Vec<String> {
+        self.took.lock().unwrap().clone()
+    }
+}
+
+impl RelaySocket for BreakingWire {
+    fn send(&self, text: String) -> Result<(), String> {
+        if !self.up.load(Ordering::SeqCst) {
+            return Err("the line is gone".into());
+        }
+        let frame: Value = serde_json::from_str(&text).unwrap();
+        self.took.lock().unwrap().push(frame["n"].as_str().unwrap().to_owned());
+        Ok(())
+    }
+    fn close(&self) {}
+    fn set_callbacks(&self, _: Arc<dyn RelaySocketCallbacks>) {}
+}
+
+/// A phone's answer leaves the queue only when a line took it, and one no line takes does not hold up the rest.
+#[test]
+fn a_phones_answer_waits_for_a_line_that_takes_it() {
+    let dir = TempDir::new("answer-waits");
+    let pc = PhoneAnywhere::new(PhoneAnywhereOptions {
+        directory: dir.path().clone(),
+        calls: Arc::new(NoCalls),
+        relay: Arc::new(|| "https://relay.invalid".to_owned()),
+        refusal: None,
+        changed: None,
+        connect: Arc::new(|_| panic!("the lines are put in by hand")),
+        now: None,
+        protect_file: Some(Arc::new(|_| Ok(()))),
+        retry_ms: None,
+        away: None,
+        hooks: None,
+        desk: None,
+        notes: None,
+        github_user: None,
+        computer_name: None,
+        mcp: None,
+    });
+    let link = LinkKeys { seal: [1; 32], open: [2; 32] };
+    let line = |id: u64, wire: &Arc<BreakingWire>| {
+        let mut st = pc.inner.state.lock().unwrap();
+        st.socket = Some((id, wire.clone()));
+        st.connected = true;
+    };
+    let gone = BreakingWire::new(false);
+    line(CURRENT, &gone);
+    {
+        let mut st = pc.inner.state.lock().unwrap();
+        st.keys.insert("phone".into(), link);
+        st.saved = Some(Saved {
+            relay: "https://relay.invalid".into(),
+            room: "room_answers_001".into(),
+            token: "tok".into(),
+            private_key: None,
+            public_key: String::new(),
+            devices: vec![SavedDevice {
+                id: "phone".into(), name: "Phone".into(), key: String::new(), added: 0, seen: None, seq: 0, push: None,
+                desk: false, desk_seen: HashMap::new(), via: None,
+            }],
+            pending_removals: Vec::new(),
+            night_approvals: false,
+            notes_taken: Vec::new(),
+            closing: false,
+            github: None,
+        });
+    }
+    let message = DeviceMessage {
+        connection: CURRENT, room: "room_answers_001".into(), link, n: String::new(), c: String::new(),
+    };
+    let answer = |words: &str| pc.inner.send_device_reply("phone", &message, json!({ "t": "send", "to": "phone", "n": words }));
+    answer("first");
+    answer("second");
+    assert_eq!(pc.inner.state.lock().unwrap().deferred_replies.len(), 2);
+
+    // The next line fails as well: both are still there, in order.
+    line(CURRENT + 1, &gone);
+    pc.inner.flush_device_replies(CURRENT + 1);
+    assert_eq!(pc.inner.state.lock().unwrap().deferred_replies.len(), 2);
+    let good = BreakingWire::new(true);
+    line(CURRENT + 2, &good);
+    pc.inner.flush_device_replies(CURRENT + 2);
+    assert_eq!(good.took(), ["first", "second"]);
+    assert!(pc.inner.state.lock().unwrap().deferred_replies.is_empty());
+
+    // One that no line takes is let go in the end, and the one behind it is sent.
+    line(CURRENT, &gone);
+    answer("never");
+    answer("behind it");
+    for id in 1..u64::from(REPLY_LINES) {
+        line(CURRENT + 2 + id, &gone);
+        pc.inner.flush_device_replies(CURRENT + 2 + id);
+    }
+    line(CURRENT + 9, &good);
+    pc.inner.flush_device_replies(CURRENT + 9);
+    assert_eq!(good.took(), ["first", "second", "behind it"]);
+    pc.dispose();
+}

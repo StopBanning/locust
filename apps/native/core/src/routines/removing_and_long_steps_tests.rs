@@ -118,3 +118,21 @@ fn job200_completed_copy_can_be_removed_without_abandoning_an_attempt() {
     assert_eq!(std::fs::read_to_string(original.join("file.txt")).unwrap(), "original");
     std::fs::remove_dir_all(root).unwrap();
 }
+
+/// A Keep reads the copy that removing a routine deletes, so the two wait for each other.
+#[test]
+fn a_routine_is_not_removed_while_its_changes_are_being_kept() {
+    let (root, store, id) = with_attempt(None);
+    let copies = crate::routine_copy::RoutineCopies::in_store(&store);
+    let original = root.join("work");
+    std::fs::create_dir_all(&original).unwrap();
+    let copy = copies.make(&id, &original).unwrap();
+    let keeping = progress::try_run_gate(&store, &id).unwrap();
+    assert!(remove(&store, &id).is_err());
+    assert_eq!(list(&store).unwrap()["routines"].as_array().unwrap().len(), 1);
+    remove_for_teammate(&store, "codec").unwrap();
+    assert_eq!(list(&store).unwrap()["routines"], json!([]), "a teammate who goes takes their routines along");
+    assert!(copy.exists(), "what a Keep is reading stays");
+    drop(keeping);
+    std::fs::remove_dir_all(root).unwrap();
+}

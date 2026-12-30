@@ -682,6 +682,8 @@ fn job259_room_open_header_without_a_live_owner_is_interrupted_not_running(){
     let(id,post,mut writer)=room_checked_record(&store,mid,Some("The first sample words were recorded."));
     writer.append("message.delta",json!({"itemId":"draft","text":"The unfinished sample.\n\n<locust-file>\nsample.txt :: unfinished\n</locust-file>",
         "operation":"replace","final":false}),Some(mid)).unwrap();
+    // The step after it ends the message on screen, though the agent never did.
+    writer.append("tool.started",json!({"itemId":"step","name":"Read","input":{}}),Some(mid)).unwrap();
     let owner=RoomCheckedOwner::new(Ok(vec!["m_unrelated_exact".into()]));
     let mut rt=open_checked_room(&store,&dirs.0,&id,mid,owner.clone());
     assert_eq!(node(&rt,&format!("room-answer-phase-{post}-tm_codec")).text.as_deref(),Some("interrupted"));

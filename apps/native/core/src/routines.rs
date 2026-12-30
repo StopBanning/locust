@@ -332,6 +332,8 @@ pub fn pause_with_receipt(store: &Store, id: &str, paused: bool, at: &str) -> Re
     })
 }
 pub fn remove(store: &Store, id: &str) -> Result<(), String> {
+    // Not across a Keep or a start: a Keep reads the copy this deletes. The same order of locks as theirs.
+    let _run = progress::safe_id(&json!(id)).then(|| progress::try_run_gate(store, id)).transpose()?;
     let _guard = crate::shared_write::lock(store, "routines.json")?;
     let mut file = list_locked(store)?;
     let rows = file["routines"].as_array_mut().ok_or(UNREADABLE)?;
@@ -373,6 +375,8 @@ pub fn remove_for_teammate(store: &Store, teammate_id: &str) -> Result<(), Strin
     drop(_guard);
     // As when one routine is removed: its copy goes with it, and deletion is best effort.
     for id in gone {
+        // A Keep that is reading the copy finishes first; the copy is then left behind.
+        let Ok(_run) = progress::try_run_gate(store, &id) else { continue };
         let _ = crate::routine_copy::RoutineCopies::in_store(store).discard(&id);
     }
     Ok(())

@@ -1018,6 +1018,17 @@ impl RoutineHooks {
         self.put(&mut inner, id, entry)
     }
 
+    /// A held run that names no calls was put down: the calls that wait may be the ones it took, so none starts later.
+    pub(crate) fn drop_waiting(&self, id: &str) -> Result<(), String> {
+        if !self.owns_arrivals() { return Err(RUN_BY_ANOTHER_WINDOW.into()); }
+        let _gate = self.write_gate()?;
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        self.load(&mut inner)?;
+        let Some(mut entry) = inner.saved.entries.get(id).cloned().filter(|entry| entry.pending.is_some()) else { return Ok(()) };
+        entry.pending = None;
+        self.put(&mut inner, id, entry)
+    }
+
     /// A proven preflight refusal dispatched nothing; keep its data for the next permitted start.
     pub fn restore(&self, id: &str, batch: &HookBatch) -> Result<(), String> {
         if !self.owns_arrivals() { return Err(RUN_BY_ANOTHER_WINDOW.into()); }

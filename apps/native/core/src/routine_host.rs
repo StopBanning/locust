@@ -446,6 +446,10 @@ impl Host for LiveHost {
         self.hooks.retire_claim(routine, ids)
     }
 
+    fn drop_waiting_calls(&self, routine: &str) -> Result<(), String> {
+        self.hooks.drop_waiting(routine)
+    }
+
     fn opened_at(&self) -> Option<DateTime<Utc>> {
         Some(self.opened_at)
     }

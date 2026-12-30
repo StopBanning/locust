@@ -898,6 +898,16 @@ fn job231_routine_cards_and_editor_name_both_remembered_duplicate_folders_by_id(
 // own folder, and the OS answer never blocks the window.
 #[test]
 fn job249_open_the_routine_copy_uses_the_held_folder_worker_once() {
+    opens_the_copy(false);
+}
+
+/// Changes Electron left waiting are in Electron's own copy: that is the folder to look at.
+#[test]
+fn open_the_copy_opens_electrons_own_for_changes_it_left_waiting() {
+    opens_the_copy(true);
+}
+
+fn opens_the_copy(left_by_electron: bool) {
     use std::sync::{Arc, Mutex, mpsc, atomic::{AtomicU64, Ordering}};
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let root = std::env::temp_dir().join(format!("routine-open-copy-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
@@ -907,11 +917,20 @@ fn job249_open_the_routine_copy_uses_the_held_folder_worker_once() {
     let mut r = routine(None);
     r["routineId"] = json!("rt_inbox");
     r["inCopy"] = json!(true);
-    r["staged"] = json!({"attemptId":"made_up","finishedAt":"2026-10-01T10:00:00.000Z","folder":root.join("work"),"changed":["notes.md"],"deleted":[]});
+    r["staged"] = json!({"attemptId":"made_up","finishedAt":if left_by_electron { "2099-01-01T10:00:00.000Z" } else { "2026-10-01T10:00:00.000Z" },"folder":root.join("work"),"changed":["notes.md"],"deleted":[]});
+    let electrons = locust_core::routine_copy::RoutineCopies::new(store.electron().join("routine-copies"));
     let mut s = screen(vec![r], None);
     s.data = Some(store);
-    let path = super::engine(&mut s).unwrap().host.routine_copies().path("rt_inbox").unwrap();
-    std::fs::create_dir_all(&path).unwrap();
+    let own = super::engine(&mut s).unwrap().host.routine_copies().path("rt_inbox").unwrap();
+    let path = if left_by_electron {
+        std::fs::create_dir_all(root.join("work")).unwrap();
+        let path = electrons.make("rt_inbox", &root.join("work")).unwrap();
+        std::fs::write(path.join("notes.md"), "From Electron").unwrap();
+        path
+    } else {
+        std::fs::create_dir_all(&own).unwrap();
+        own
+    };
     let (started, starts) = mpsc::channel();
     let (release, released) = mpsc::channel();
     let held = Arc::new(Mutex::new(released));

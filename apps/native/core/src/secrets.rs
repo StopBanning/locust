@@ -24,9 +24,9 @@ const GOOGLE_KEY: &str = r"(?-u:\b)AIza[0-9A-Za-z_-]{35}(?-u:\b)";
 const GITHUB_SCRUB: &str = r"(?-u:\b)(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{22,})";
 const GITLAB_TOKEN: &str = r"(?-u:\b)glpat-[A-Za-z0-9_-]{20,}";
 const SLACK_TOKEN: &str = r"(?-u:\b)xox[abprs]-[A-Za-z0-9-]{10,}";
-const SLACK_APP: &str = r"(?-u:\b)xapp-\d-[A-Za-z0-9-]{10,}";
+const SLACK_APP: &str = r"(?-u:\b)xapp-[0-9]-[A-Za-z0-9-]{10,}";
 const DISCORD_TOKEN: &str = r"(?-u:\b)[MNO][A-Za-z0-9_-]{23,27}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{27,40}(?-u:\b)";
-const TELEGRAM_TOKEN: &str = r"(?-u:\b)\d{5,15}:AA[A-Za-z0-9_-]{30,40}(?-u:\b)";
+const TELEGRAM_TOKEN: &str = r"(?-u:\b)[0-9]{5,15}:AA[A-Za-z0-9_-]{30,40}(?-u:\b)";
 const NPM_TOKEN: &str = r"(?-u:\b)npm_[A-Za-z0-9]{36}(?-u:\b)";
 const HF_TOKEN: &str = r"(?-u:\b)hf_[A-Za-z0-9]{30,}(?-u:\b)";
 
@@ -695,6 +695,26 @@ mod streaming_scrub_tests {
         assert_eq!(secret_in(ordinary),None);
         assert_eq!(redact_secrets(ordinary),ordinary);
         assert_eq!(scrub_secrets(ordinary),(ordinary.to_owned(),0));
+    }
+
+    /// An arriving reply is scrubbed again only when the gate says so: whatever the scrub would change has to open it.
+    #[test]
+    fn the_quick_check_opens_for_everything_the_scrub_changes() {
+        let body = "Ab1".repeat(20);
+        let values = [
+            format!("Bearer {body}"), format!("sk-{body}"), format!("pk-{body}"), format!("eyJ{body}.eyJ{body}.{body}"),
+            format!("AIza{}", &body[..35]), format!("hf_{body}"), format!("password: {body}"), format!("gh{}_{body}", "p"),
+            format!("github_pat_{body}"), format!("glpat-{body}"), format!("xoxb-{body}"), format!("xapp-1-{body}"),
+            format!("AKIA{}", "A1".repeat(8)), format!("M{}.{}.{}", &body[..24], &body[..6], &body[..30]),
+            format!("12345678:AA{}", &body[..33]), format!("npm_{}", &body[..36]), "a\0b".to_owned(),
+        ];
+        for value in &values {
+            assert_ne!(redact_secrets(value), *value, "the scrub changes {value:?}");
+            assert!(display_scrub_may_match(value), "{value:?}");
+        }
+        // Digits of another script are no token, for the scrub or for the check.
+        let elsewhere = format!("1\u{662}\u{663}\u{664}\u{665}\u{666}:AA{}", &body[..33]);
+        assert!(display_scrub_may_match(&elsewhere) || redact_secrets(&elsewhere) == elsewhere);
     }
 
     // case: packages/runtime-adapters/src/codex-events.ts:455-475 — strip NUL first, then apply all rules in order.

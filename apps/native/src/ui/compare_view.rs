@@ -1072,7 +1072,7 @@ pub(super) fn held_launch_panel(s:&State,p:&Palette)->Option<El>{
                     let key=crate::composer_wiring::conversation_draft_key(s);
                     if let Some(at)=s.compare.held_launches.iter().position(|one|one.id==id&&one.here(s,key.as_deref())){
                         let held=s.compare.held_launches.remove(at);
-                        crate::free_offer::hand_back(s,&held.words);
+                        crate::free_offer::hand_back_words(s,&held.words);
                         if held.files>0 {
                             s.composer_note=Some(if held.files==1 {"Its file is not in the box. Add it again before you send."} else {"Its files are not in the box. Add them again before you send."}.into());
                         }

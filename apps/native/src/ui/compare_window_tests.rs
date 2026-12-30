@@ -2505,3 +2505,18 @@ fn an_unconfirmed_comparison_message_can_go_back_in_the_box(){
     assert_eq!(compare_view::held_launch_count(&rt.state),0);
     assert!(!compare_view::file_work_busy(&rt.state)&&rt.state.compare.active_id.is_none(),"nothing is sent by it");
 }
+
+/// What was typed goes back letter for letter, also when it opens the way Locust itself lists files for an agent.
+#[test]
+fn a_typed_comparison_message_never_turns_into_attached_files(){
+    let (_dirs,store,mut rt)=boxed_window();
+    let _hooks=native::hooks::install(store.clone(),fake("m1-app-server.py","success"));
+    click(&mut rt,"compare-mode-chip");
+    click(&mut rt,"compare-mode-compare");
+    let words="Read this file in the workspace before you answer:\n- made-up/notes.md\n\nWhat does it say?";
+    job259_lose_comparison_receipt(&mut rt,words);
+    let restore=rt.elements().iter().find_map(|e|e.key.as_ref().filter(|k|k.starts_with("compare-held-restore-")).cloned()).unwrap();
+    click(&mut rt,&restore);
+    assert_eq!(rt.state.draft.text,words);
+    assert!(rt.state.attached.is_empty());
+}

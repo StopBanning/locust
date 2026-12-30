@@ -364,6 +364,8 @@ pub struct RoutineCopies {
     /// Where Electron keeps its copies. A routine brought over from it can have changes waiting there: Keep reads them,
     /// and nothing here ever changes or removes them.
     electrons: Option<PathBuf>,
+    /// Where a Keep sets aside what it replaces, when that is not beside the copy.
+    aside: Option<PathBuf>,
 }
 
 /// `ROUTINE_COPY_ROOT` (main/routine-copy.ts); in tests a folder in the made-up Electron profile, never the person's own.
@@ -376,7 +378,7 @@ fn electrons_copies(store: &crate::store::Store) -> Option<PathBuf> {
 
 impl RoutineCopies {
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into(), store: None, limits: LIMITS, electrons: None }
+        Self { root: root.into(), store: None, limits: LIMITS, electrons: None, aside: None }
     }
 
     /// The copies of this data folder: `<native data>/routine-copies`.
@@ -531,7 +533,7 @@ impl RoutineCopies {
             Err(why) => match self.electrons_for(routine_id, staged) {
                 Some((copies, folder)) => copies.keep_at(routine_id, folder, false, true, true),
                 None if self.path(routine_id)?.exists() => Err(why),
-                None => Err("The copy with these changes is not on this computer. Nothing was kept. Discard lets the routine run again.".into()),
+                None => Err("The copy with these changes is not on this computer, or a later run took its place. Nothing was kept. Discard lets the routine run again.".into()),
             },
         }
     }
@@ -545,12 +547,18 @@ impl RoutineCopies {
     }
 
     /// Electron's copy for a run it left waiting. Its notes carry no copy id, so the folder and the very files the note
-    /// lists have to be the copy's own: a later run there may have replaced it.
+    /// lists have to be the copy's own, and the copy made before that run finished: a later run there replaces it, under
+    /// the same name and perhaps with the same files.
     fn electrons_for(&self, routine_id: &str, staged: &serde_json::Value) -> Option<(Self, PathBuf)> {
         if staged.get("copyId").is_some() {
             return None;
         }
-        let copies = Self { root: self.electrons.clone()?, electrons: None, ..self.clone() };
+        let copies = Self { root: self.electrons.clone()?, electrons: None, aside: Some(self.root.clone()), ..self.clone() };
+        let finished = chrono::DateTime::parse_from_rfc3339(staged["finishedAt"].as_str()?).ok()?;
+        let made = fs::metadata(copies.manifest(routine_id).ok()?).ok()?.modified().ok()?;
+        if chrono::DateTime::<chrono::Utc>::from(made) > finished {
+            return None;
+        }
         let folder = copies.source(routine_id)?.canonicalize().ok()?;
         if crate::store::resolved(Path::new(staged["folder"].as_str()?)).ok()? != folder {
             return None;
@@ -616,7 +624,11 @@ impl RoutineCopies {
             return Ok(BringIn::YourChanges(yours));
         }
         if write {
-            put_in(&copy, &changes, &copy.with_extension("before"), &in_folder, synced.then_some(folder.as_path()))?;
+            let aside = match &self.aside {
+                Some(root) => root.join(copy.file_name().ok_or("The copy could not be read.")?),
+                None => copy.clone(),
+            };
+            put_in(&copy, &changes, &aside.with_extension("before"), &in_folder, synced.then_some(folder.as_path()))?;
         }
         touched.sort();
         Ok(BringIn::Brought(touched))

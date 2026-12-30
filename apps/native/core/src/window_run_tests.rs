@@ -120,6 +120,7 @@ fn a_killed_child_is_noticed_once() {
         "exactly one window claims the crash"
     );
     assert!(!path.exists());
+    assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 2, "only the two windows' own records are left");
     assert!(!next.take_crashes());
     next.close();
     other.close();
@@ -210,4 +211,44 @@ fn a_failed_write_yields_no_receipt_or_notice() {
     fs::create_dir_all(store.root()).unwrap();
     fs::write(store.root().join(DIRECTORY), []).unwrap();
     assert!(WindowRun::start(&store).is_none());
+}
+
+/// Only a removed record is told: one another window took, or one that cannot be removed, would be told again and again.
+#[test]
+fn a_record_that_stays_is_not_announced() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = Fixture::new();
+    let mut peer = fixture.peer();
+    let path = fixture.peer_record();
+    peer.0.kill().unwrap();
+    peer.0.wait().unwrap();
+    let store = fixture.store();
+    let next = WindowRun::start(&store).unwrap();
+    let folder = path.parent().unwrap();
+    fs::set_permissions(folder, fs::Permissions::from_mode(0o500)).unwrap();
+    let told = next.take_crashes();
+    fs::set_permissions(folder, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(!told && path.is_file());
+    assert!(next.take_crashes(), "told once it can be removed");
+}
+
+/// Many windows at once on many crashes: each crash has one that tells it.
+#[test]
+fn each_crash_is_told_by_one_window() {
+    let fixture = Fixture::new();
+    let store = fixture.store();
+    let run = WindowRun::start(&store).unwrap();
+    for _ in 0..300 {
+        let record = run.path.with_file_name("gone.json");
+        fs::write(&record, "{}").unwrap();
+        let start = std::sync::Barrier::new(3);
+        let told: usize = std::thread::scope(|scope| {
+            let windows: Vec<_> = (0..3)
+                .map(|_| scope.spawn(|| { start.wait(); usize::from(run.claim(&record)) }))
+                .collect();
+            windows.into_iter().map(|window| window.join().unwrap()).sum()
+        });
+        assert_eq!(told, 1);
+    }
+    run.close();
 }

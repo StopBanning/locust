@@ -414,3 +414,71 @@ fn nothing_is_said_to_match_nothing_before_the_answers_are_read() {
         }
     }
 }
+
+/// Another filter lists chats nobody read yet: it is not known that nothing matches there.
+#[test]
+fn another_filter_is_looked_through_before_it_says_nothing_matches() {
+    let said = |rt: &Runtime<State>| rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some("sidebar-empty-list")).and_then(|e| e.text);
+    let mut f = Fixture::new();
+    f.row("m_one", "Kestrel plans", "", 10);
+    answer(&f.root, "m_one", "Nothing of it.");
+    f.row("m_two", "Wren plans", "", 11);
+    answer(&f.root, "m_two", "The heron nests here.");
+    // The window opens on the chats an app started, and these two are the person's own.
+    f.state.sidebar_source = ConversationSource::App;
+    let (mut rt, wake) = f.window();
+    ask(&mut rt, "heron");
+    finish(&mut rt, &wake);
+    assert_eq!(said(&rt).as_deref(), Some("No conversations match that."));
+    let (files, release) = hold_file(&mut rt.state, "m_two");
+    rt.update(|s, _| s.sidebar_source = ConversationSource::All);
+    rt.update_if(|s, _| poll(s, true));
+    files.recv_timeout(WAIT).unwrap();
+    rt.frame(0.016);
+    assert_eq!(said(&rt).as_deref(), Some("Looking through answers\u{2026}"));
+    release.send(()).unwrap();
+    finish(&mut rt, &wake);
+    assert_eq!(rows(&rt), ["m_two"]);
+}
+
+/// A message the agent replaced after calling it finished is found by what the chat shows, not by what it said before.
+#[test]
+fn a_finished_answer_that_was_replaced_is_searched_as_it_reads_now() {
+    let dir = std::env::temp_dir().join(format!("locust-search-replaced-{}", locust_core::invariants::unique_nanos()));
+    fs::create_dir_all(&dir).unwrap();
+    let mut file = ledger(&dir, "m_one", "Check this");
+    fragment(&mut file, 1, "answer", "The heron nests here.", "replace", true);
+    fragment(&mut file, 2, "answer", "The wren nests here.", "replace", true);
+    let found = |needle: &str| search_file(&dir.join("m_one.jsonl"), "m_one", needle, || false).is_some();
+    assert!(!found("heron"));
+    assert!(found("wren"));
+    // Words a turn was cut off in are no answer, even when the chat goes on.
+    fragment(&mut file, 3, "cut", "A swift, perhaps", "append", false);
+    event(&mut file, 4, "run.cancelled", json!({}));
+    assert!(!found("swift"));
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// A chat is read again when any of its turns was written, not only its newest.
+#[test]
+fn a_change_in_an_earlier_turn_is_found_too() {
+    let mut f = Fixture::new();
+    f.row("m_first", "Earlier work", "", 5);
+    f.row("m_tip", "Follow-up", "", 40);
+    f.state.ledger_summaries.get_mut("m_tip").unwrap().parent = Some("m_first".into());
+    answer(&f.root, "m_first", "Nothing yet.");
+    answer(&f.root, "m_tip", "Nothing here either.");
+    let (mut rt, wake) = f.window();
+    ask(&mut rt, "osprey");
+    finish(&mut rt, &wake);
+    assert!(rows(&rt).is_empty());
+    let root = rt.state.data.as_ref().unwrap().ledger_dir().unwrap();
+    answer(&root, "m_first", "Now an osprey.");
+    rt.update(|s, _| {
+        s.recent.iter_mut().find(|row| row.id == "m_first").unwrap().updated = "2026-11-20T00:00:06Z".into();
+        s.sidebar_search.look_again();
+    });
+    rt.update_if(|s, _| poll(s, true));
+    finish(&mut rt, &wake);
+    assert_eq!(rows(&rt), ["m_tip"]);
+}

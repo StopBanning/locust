@@ -495,7 +495,12 @@ struct DeferredPhoneReply {
     room: String,
     link: LinkKeys,
     frame: Value,
+    /// How many lines did not take it.
+    refused: u8,
 }
+
+/// A reply this many lines did not take is let go, so the ones behind it are sent.
+const REPLY_LINES: u8 = 3;
 
 struct DeviceMessage {
     connection: u64,
@@ -3239,30 +3244,39 @@ impl PhoneAnywhereInner {
 
     fn send_device_reply(&self, device: &str, message: &DeviceMessage, frame: Value) {
         let socket = {
-            let mut st = self.state.lock().unwrap();
+            let st = self.state.lock().unwrap();
             if !message.can_finish(&st, device) {
                 return;
             }
-            if !st.connected {
-                // Only a reply that has never been submitted can wait for the next line.
-                st.deferred_replies.push_back(DeferredPhoneReply {
-                    device: device.to_owned(),
-                    room: message.room.clone(),
-                    link: message.link,
-                    frame,
-                });
-                return;
-            }
-            st.socket.as_ref().map(|(_, socket)| socket.clone())
+            if st.connected { st.socket.clone() } else { None }
         };
-        if let Some(socket) = socket {
-            let _ = socket.send(frame.to_string());
+        let tried = socket.as_ref().map(|(id, _)| *id);
+        // A reply the line did not take waits for the next line. The phone asked by number, so one that did arrive after
+        // all is only answered twice.
+        if socket.is_some_and(|(_, socket)| socket.send(frame.to_string()).is_ok()) {
+            return;
+        }
+        let mut st = self.state.lock().unwrap();
+        if device_still_linked(&st, device, &message.room, &message.link) {
+            st.deferred_replies.push_back(DeferredPhoneReply {
+                device: device.to_owned(),
+                room: message.room.clone(),
+                link: message.link,
+                frame,
+                refused: u8::from(tried.is_some()),
+            });
+        }
+        // The next line can be up already, its own look at the waiting replies behind it.
+        let line = st.socket.as_ref().filter(|_| st.connected).map(|(id, _)| *id);
+        drop(st);
+        if let Some(line) = line.filter(|line| Some(*line) != tried) {
+            self.flush_device_replies(line);
         }
     }
 
     fn flush_device_replies(&self, connection: u64) {
         loop {
-            let (socket, reply) = {
+            let (socket, mut reply) = {
                 let mut st = self.state.lock().unwrap();
                 if !st.connected || st.disposed { return; }
                 let Some((id, socket)) = &st.socket else { return };
@@ -3274,7 +3288,14 @@ impl PhoneAnywhereInner {
                 }
                 (socket, reply)
             };
-            let _ = socket.send(reply.frame.to_string());
+            if socket.send(reply.frame.to_string()).is_err() {
+                reply.refused += 1;
+                let mut st = self.state.lock().unwrap();
+                if reply.refused < REPLY_LINES && device_still_linked(&st, &reply.device, &reply.room, &reply.link) {
+                    st.deferred_replies.push_front(reply);
+                }
+                return;
+            }
         }
     }
 

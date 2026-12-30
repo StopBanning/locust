@@ -40,7 +40,7 @@ struct Request {
 }
 
 /// A row, how new it was when its turns were read, and what was found.
-type Looked = (String, Option<String>, Option<SearchHit>);
+type Looked = (String, String, Option<SearchHit>);
 
 struct Scan {
     stop: Arc<AtomicBool>,
@@ -58,7 +58,7 @@ pub(super) struct SidebarSearch {
     scan: Option<Scan>,
     hits: HashMap<String, SearchHit>,
     /// Rows read for this query, each as new as it was then: read again only once it changed.
-    looked: HashMap<String, Option<String>>,
+    looked: HashMap<String, String>,
     /// Every row was read once for this query: only now can the list say that nothing matches.
     read_through: bool,
     worker: Latest<()>,
@@ -120,6 +120,11 @@ impl SidebarSearch {
             self.take_hits();
             self.scan = None;
             self.worker.cancel();
+            // Another filter lists chats that were not read yet; the list itself changing says nothing new.
+            let refiltered = self.request.as_ref().is_some_and(|held| held.source != request.source || held.face != request.face);
+            if refiltered && candidates.iter().any(|candidate| !self.looked.contains_key(&candidate.row)) {
+                self.read_through = false;
+            }
             candidates.retain(|candidate| self.looked.get(&candidate.row) != Some(&candidate.at));
         } else {
             self.clear();
@@ -206,7 +211,8 @@ impl SidebarSearch {
 
 struct Candidate {
     row: String,
-    at: Option<String>,
+    /// When each of its turns was last written.
+    at: String,
     turns: Vec<(String, Option<bool>)>,
 }
 
@@ -262,13 +268,17 @@ pub(super) fn poll(s: &mut State, shown: bool) -> bool {
             };
             Some((row.id.as_str(), native))
         }).collect();
+        let updated: HashMap<_, _> = s.recent.iter().map(|row| (row.id.as_str(), row.updated.as_str())).collect();
         let candidates = visible.into_iter().filter(|m| !immediate.contains(m.mission_id.as_str()))
             .filter_map(|m| {
                 let members = if m.member_ids.is_empty() { std::slice::from_ref(&m.mission_id) } else { &m.member_ids };
                 let turns = members.iter().rev().filter(|id| safe_id(id)).map(|id| {
                     (id.clone(), listed.get(id.as_str()).copied())
                 }).collect::<Vec<_>>();
-                (!turns.is_empty()).then(|| Candidate { row: m.mission_id.clone(), at: m.last_at.clone(), turns })
+                // Any of its turns can change, not only the newest.
+                let at = members.iter().map(|id| updated.get(id.as_str()).copied().unwrap_or_default())
+                    .chain(m.last_at.as_deref()).collect::<Vec<_>>().join(" ");
+                (!turns.is_empty()).then(|| Candidate { row: m.mission_id.clone(), at, turns })
             }).collect();
         let changed = !s.sidebar_search.hits.is_empty() && !s.sidebar_search.goes_on_as(&request);
         let read_through = s.sidebar_search.read_through;

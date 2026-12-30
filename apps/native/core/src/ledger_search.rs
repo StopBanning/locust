@@ -1,7 +1,6 @@
 //! Stream the searchable parts of a saved turn without building a transcript.
 
 use super::{FileStamp, MAX_LEDGER_BYTES, MAX_LINE, MAX_RECORD_BYTES, Recovery, metadata, recovery_header};
-use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::Path;
@@ -68,7 +67,8 @@ fn search_body(
         }
     }
     // Keep unfinished fragments together so a replacement or a split secret is handled before matching.
-    let mut pending = BTreeMap::<String, String>::new();
+    // A finished message can still be replaced before its turn ends, so nothing is matched until then.
+    let mut pending = Vec::<Message>::new();
     let mut reply = None;
     while next_line(reader, line, MAX_RECORD_BYTES, cancelled)? {
         let Some(record) = recovery.body(line) else { break };
@@ -83,32 +83,36 @@ fn search_body(
             Some("message.delta") if reply.is_none() => {
                 let Some(id) = payload["itemId"].as_str().filter(|id| !id.is_empty()) else { continue };
                 let words = payload["text"].as_str().unwrap_or_default();
-                let text = pending.entry(id.to_owned()).or_default();
+                let at = pending.iter().rposition(|message| message.id == id).unwrap_or_else(|| {
+                    pending.push(Message { id: id.to_owned(), text: String::new(), finished: false });
+                    pending.len() - 1
+                });
+                let message = &mut pending[at];
                 if payload["operation"] == "replace" {
-                    text.clear();
+                    message.text.clear();
                 }
-                text.push_str(words);
-                if payload["final"] == true {
-                    reply = snippet(text, needle);
-                    pending.remove(id);
-                }
+                message.text.push_str(words);
+                message.finished = payload["final"] == true;
             }
-            Some("run.completed") if reply.is_none() => {
-                for text in std::mem::take(&mut pending).into_values() {
-                    if cancelled() || reply.is_some() {
-                        break;
-                    }
-                    reply = snippet(&text, needle);
-                }
+            Some(kind @ ("run.completed" | "run.started" | "run.failed" | "run.cancelled")) => {
+                reply = reply.or_else(|| first_match(&mut pending, kind == "run.completed", needle, cancelled));
             }
-            Some("run.started" | "run.failed" | "run.cancelled") => pending.clear(),
             _ => {}
         }
-        if reply.is_some() {
-            pending.clear();
-        }
     }
-    Ok(reply.map(SearchHit::Reply))
+    Ok(reply.or_else(|| first_match(&mut pending, false, needle, cancelled)).map(SearchHit::Reply))
+}
+
+struct Message {
+    id: String,
+    text: String,
+    finished: bool,
+}
+
+/// The first of a turn's messages that says it. Only a turn that completed vouches for one that was left open.
+fn first_match(pending: &mut Vec<Message>, completed: bool, needle: &str, cancelled: &impl Fn() -> bool) -> Option<String> {
+    std::mem::take(pending).into_iter().filter(|message| message.finished || completed)
+        .take_while(|_| !cancelled()).find_map(|message| snippet(&message.text, needle))
 }
 
 fn next_line(
