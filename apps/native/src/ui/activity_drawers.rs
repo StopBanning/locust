@@ -899,7 +899,9 @@ fn file_rows(files: &[locust_core::activity_entries::FileEntry], default: Option
     if let Some((err_scope, err)) = &s.handed_file_refusal
         && files.iter().any(|entry| *err_scope == format!("{scope}/{}", entry.key))
     {
-        rows = rows.child(text(err.clone()).font(type_::LABEL).color(p.amber).key(format!("{err_scope}/notice")).w_full().wrap_anywhere());
+        // ActivityCard.tsx:1026; shell.css:2209–2214: ordinary muted words.
+        let l = crate::look::controls::Look::of(p);
+        rows = rows.child(text(err.clone()).font(type_::LABEL).color(l.c("text-muted")).key(format!("{err_scope}/notice")).w_full().wrap_anywhere());
     }
     rows
 }
