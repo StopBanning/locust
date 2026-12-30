@@ -40,6 +40,9 @@ class H(BaseHTTPRequestHandler):
             w.write(ev("message.updated", info={"id": "msg_u", "role": "user", "sessionID": SID}))
             w.write(ev("message.updated", info={"id": "msg_a", "role": "assistant", "sessionID": SID, "parentID": "msg_u"}))
             w.write(ev("message.part.updated", part={"id": "prt_1", "type": "step-start", "messageID": "msg_a", "sessionID": SID}))
+            # As OpenCode does, the text part is named before its first delta (time.start, no end): what the deltas add to.
+            w.write(ev("message.part.updated", part={"id": "prt_2", "type": "text", "text": "", "messageID": "msg_a",
+                                                       "sessionID": SID, "time": {"start": 1}}))
             n = int(os.environ.get("SOAK_RECORDS", "50000"))
             for i in range(n):
                 w.write(('data: {"type":"message.part.delta","properties":{"sessionID":"%s","partID":"prt_2",'
