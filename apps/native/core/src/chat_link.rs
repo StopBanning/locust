@@ -442,7 +442,7 @@ fn ticker_period() -> Duration {
 }
 
 #[derive(Default)]
-struct StopSignal {
+pub(crate) struct StopSignal {
     stopped: Mutex<bool>,
     wake: Condvar,
     #[cfg(test)]
@@ -1596,7 +1596,7 @@ impl ChatLink {
         self.stop_transport();
     }
 
-    fn stop_transport(&self) {
+    pub(crate) fn stop_transport(&self) {
         let transport = Self::let_go(&mut crate::invariants::lock(&self.state));
         if let Some(t) = transport {
             t.stop();
@@ -1648,8 +1648,7 @@ impl ChatLink {
             while stop_signal.wait(every) {
                 let Some(link) = weak.upgrade() else { return };
                 let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    if let Some(refused) = (link.options.refusal)() {
-                        link.stop_as_refused(refused);
+                    if (link.options.refusal)().is_some() && link.stop_as_refused(&stop_signal) {
                         return true;
                     }
                     link.refresh_commands(false);
@@ -1663,13 +1662,19 @@ impl ChatLink {
         });
     }
 
-    /// The organization turned chat off: the link stops and says why, until it is allowed again.
-    pub(crate) fn stop_as_refused(&self, refused: String) {
+    /// The organization turned chat off: the link stops and says why, until it is allowed again. `looked` is the link the
+    /// refusal was seen for: one removed, replaced or allowed again while a message was in hand is left as it is, and the
+    /// answer is false.
+    pub(crate) fn stop_as_refused(&self, looked: &Arc<StopSignal>) -> bool {
         let transport = {
             // Not in the middle of a message: one whose place is saved is never asked for again, so it is answered first,
             // and the answer needs the bot.
             let _turn = crate::invariants::gate(&self.turn_lock);
+            let Some(refused) = (self.options.refusal)() else { return false };
             let mut s = crate::invariants::lock(&self.state);
+            if !s.ticker_stop.as_ref().is_some_and(|signal| Arc::ptr_eq(signal, looked)) {
+                return false;
+            }
             s.message = Some(refused);
             s.off_by_policy = true;
             Self::let_go(&mut s)
@@ -1678,6 +1683,13 @@ impl ChatLink {
             t.stop();
         }
         self.emit_changed(self.settings());
+        true
+    }
+
+    /// What the link's own look holds while it runs.
+    #[cfg(test)]
+    pub(crate) fn looking(&self) -> Arc<StopSignal> {
+        crate::invariants::lock(&self.state).ticker_stop.clone().expect("the link is running")
     }
 
     fn send_raw(&self, text: &str, extra: ChatSendExtra) -> Option<String> {
