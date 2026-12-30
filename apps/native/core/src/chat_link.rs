@@ -2675,6 +2675,12 @@ impl ChatLink {
         self.answer_turn(pairing, mission_id, teammate_id.as_deref(), origin, successor_of, conversation_id);
     }
 
+    #[cfg(test)]
+    pub(crate) fn waiting_reply_counts_for_test(&self) -> (usize, usize) {
+        let state = crate::invariants::lock(&self.state);
+        (state.pending_ends.len(), state.unsent.len())
+    }
+
     /// Holds the gate the messages take turns at, as one being handled does.
     #[cfg(test)]
     pub(crate) fn hold_turns(&self) -> impl Drop + '_ {

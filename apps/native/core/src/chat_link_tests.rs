@@ -1785,3 +1785,95 @@ fn a_late_message_sent_after_wake_is_described_as_late_not_asleep() {
     assert!(words.ends_with("Send it again to start it now."));
     assert!(h.started.lock().unwrap().is_empty(), "there must be no automatic start");
 }
+
+#[test]
+fn removing_a_link_drops_its_waiting_turn_ends() {
+    let h = make_harness("remove-waiting-turn", two_mates());
+    pair_chat(&h);
+    let now = h.clock.load(Ordering::SeqCst);
+    h.link.handle_message(incoming("user_1", "chat_1", "q", Some("/ada first"), now));
+    says(&h, "m_1", "completed reply");
+    let events = h.app.events.lock().unwrap().clone().unwrap();
+    events.reconnecting(crate::chat_sleep::test_gap());
+    h.link.on_run_ended("m_1");
+    assert_eq!(h.link.waiting_reply_counts_for_test(), (1, 0));
+    h.link.remove();
+    assert_eq!(h.link.waiting_reply_counts_for_test(), (0, 0),
+        "a removed link must release its pending end records immediately");
+}
+
+#[test]
+fn removing_a_link_releases_the_unsent_remainder_of_its_reply() {
+    let h = make_harness("remove-unsent-remainder", two_mates());
+    pair_chat(&h);
+    let now = h.clock.load(Ordering::SeqCst);
+    h.link.handle_message(incoming("user_1", "chat_1", "q", Some("/ada long"), now));
+    says(&h, "m_1", "the first part|the second part|the last part");
+    let before = h.app.transport.sent.lock().unwrap().len();
+    let events = h.app.events.lock().unwrap().clone().unwrap();
+    on_next_post(&h, move || events.reconnecting(crate::chat_sleep::test_gap()));
+    h.link.on_run_ended("m_1");
+    assert_eq!(sent_after(&h, before).len(), 1);
+    assert_eq!(h.link.waiting_reply_counts_for_test(), (0, 1));
+    h.link.remove();
+    assert_eq!(h.link.waiting_reply_counts_for_test(), (0, 0),
+        "the removed pairing's unposted reply must not remain in memory");
+}
+
+#[test]
+fn repeated_end_events_during_reconnect_keep_only_one_waiting_turn() {
+    let h = make_harness("repeat-waiting-end", two_mates());
+    pair_chat(&h);
+    let now = h.clock.load(Ordering::SeqCst);
+    h.link.handle_message(incoming("user_1", "chat_1", "q", Some("/ada first"), now));
+    says(&h, "m_1", "completed reply");
+    let events = h.app.events.lock().unwrap().clone().unwrap();
+    events.reconnecting(crate::chat_sleep::test_gap());
+    for _ in 0..20 { h.link.on_run_ended("m_1"); }
+    assert_eq!(h.link.waiting_reply_counts_for_test(), (1, 0),
+        "repeated end notices of the same turn must not grow the pending queue");
+}
+
+#[test]
+fn the_replaced_transport_cannot_change_the_new_links_offset_or_status() {
+    let h = make_harness("replaced-transport", two_mates());
+    pair_chat(&h);
+    let old = h.app.events.lock().unwrap().clone().unwrap();
+    let now = h.clock.load(Ordering::SeqCst);
+    h.link.remove();
+    let url = h.link.set_token(TokenInput::Single("tok_good".into())).link.unwrap().url;
+    let code = url.split("start=").nth(1).unwrap().to_owned();
+    h.link.pair_now(&incoming("user_1", "chat_1", "again", Some(&format!("/start {code}")), now));
+    let new = h.app.events.lock().unwrap().clone().unwrap();
+    new.connected();
+    assert!(h.link.settings().connected);
+    new.set_offset(10);
+    assert_eq!(new.offset(), Some(10));
+    old.set_offset(999);
+    assert_eq!(new.offset(), Some(10), "a late old transport must not advance the new connection");
+    old.reconnecting(crate::chat_sleep::test_gap());
+    assert!(h.link.settings().connected, "a late old transport is not the new link reconnecting");
+}
+
+#[test]
+fn the_received_offset_is_saved_before_work_is_admitted() {
+    let h = make_harness("offset-before-admission", two_mates());
+    pair_chat(&h);
+    let file = h.dir.join("fake-chat.json");
+    let now = h.clock.load(Ordering::SeqCst);
+    let events = h.app.events.lock().unwrap().clone().unwrap();
+    events.set_offset(5);
+    let saved = |p: &std::path::Path| serde_json::from_slice::<serde_json::Value>(&std::fs::read(p).unwrap()).unwrap();
+    assert_eq!(saved(&file)["offset"], 5);
+    let at_admission = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let seen = at_admission.clone();
+    let during_file = file.clone();
+    *h.during_start.lock().unwrap() = Some(Box::new(move |_| {
+        *seen.lock().unwrap() = Some(saved(&during_file)["offset"].clone());
+    }));
+    events.message_at(incoming("user_1", "chat_1", "new-offset", Some("/ada do this"), now), 6);
+    assert_eq!(h.started.lock().unwrap().len(), 1);
+    assert_eq!(*at_admission.lock().unwrap(), Some(json!(6)),
+        "the admitted operation must not precede its saved receive offset");
+    assert_eq!(saved(&file)["offset"], 6);
+}
