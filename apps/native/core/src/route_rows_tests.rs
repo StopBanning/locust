@@ -169,6 +169,7 @@ const FREE: &str = "opencode/deepseek-v4.1-flash-free";
 
 #[test]
 fn is_quiet_two_minutes_after_its_run_began_with_nothing_back_and_not_a_moment_before() {
+    assert_eq!(QUIET_FREE_MS, 2 * 60 * 1000);
     let events = [event("run.started", 0), event("adapter.diagnostic", 5_000)];
     assert!(quiet(FREE, "opencode", &events, BEGAN + QUIET_FREE_MS));
     assert!(!quiet(FREE, "opencode", &events, BEGAN + QUIET_FREE_MS - 1));

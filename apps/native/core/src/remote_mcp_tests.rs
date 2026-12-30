@@ -615,12 +615,14 @@ fn an_unsaveable_setting_is_said_and_keys_that_could_not_be_kept_are_not_given()
 
 #[test]
 fn the_ten_apps_most_lately_used_are_kept_and_the_one_used_longest_ago_goes() {
+    assert_eq!(MAX_APPS, 10);
     let room = world("max-apps");
     room.remote.set_enabled(&json!(true));
-    let mut ids = vec![];
+    let (mut ids, mut keys) = (vec![], vec![]);
     for _ in 0..MAX_APPS {
         room.tick(1000);
-        room.connected();
+        let (key, _) = room.connected();
+        keys.push(key["access_token"].as_str().unwrap().to_owned());
         ids.push(room.remote.settings().apps.last().unwrap().id.clone());
     }
     assert_eq!(room.remote.settings().apps.len(), MAX_APPS);
@@ -630,10 +632,20 @@ fn the_ten_apps_most_lately_used_are_kept_and_the_one_used_longest_ago_goes() {
     assert_eq!(apps.len(), MAX_APPS);
     assert!(!apps.iter().any(|a| a.id == ids[0]), "the first, used longest ago, is gone");
     assert!(apps.iter().any(|a| a.id == ids[1]) && apps.iter().any(|a| a.id == ids[MAX_APPS - 1]));
+    // The second one is used again, so the next to go is the third, though it came later.
+    room.tick(1000);
+    assert_eq!(room.rpc(&keys[1], "tools/list", None, Some(1)).0, 200);
+    room.tick(1000);
+    room.connected();
+    let apps = room.remote.settings().apps;
+    assert_eq!(apps.len(), MAX_APPS);
+    assert!(apps.iter().any(|a| a.id == ids[1]), "used a moment ago");
+    assert!(!apps.iter().any(|a| a.id == ids[2]), "used longest ago");
 }
 
 #[test]
 fn a_refresh_key_lasts_ninety_days_unused_is_for_its_own_app_and_each_use_replaces_it() {
+    assert_eq!(REFRESH_MS, 90 * 24 * 60 * 60_000);
     let room = world("refresh");
     room.remote.set_enabled(&json!(true));
     let (keys, _) = room.connected();
