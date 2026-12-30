@@ -93,6 +93,9 @@
 //! forms and `RelIndex`, with technology, numbered in `C4Dynamic`. Style and layout updates are
 //! read and left out.
 //!
+//! **Radar charts** (`radar-beta`): `axis` and `curve` (values in axis order or by axis id),
+//! `showLegend`, `ticks`, `max`, `min` and `graticule circle|polygon`.
+//!
 //! **Leniency.** A statement that doesn't read is skipped and the rest still draws; a shape opener
 //! without its closer (`B[/items split view]`) is a plain rectangle holding the text as written;
 //! blocks left open close at the end. [`render`] returns `None`, so callers can show the source,
@@ -127,11 +130,13 @@ mod ink;
 mod journey;
 mod layered;
 mod layered_draw;
+mod lex;
 mod mindmap;
 mod packet;
 mod parts;
 mod pie;
 mod quadrant;
+mod radar;
 mod requirement;
 mod route;
 mod sankey;
@@ -344,6 +349,7 @@ pub(crate) enum Diagram {
     TreeView(tree_view::Tree),
     Requirement(requirement::Requirements),
     C4(c4::C4),
+    Radar(radar::Radar),
 }
 
 #[derive(Debug)]
@@ -373,6 +379,7 @@ const KINDS: &[&str] = &[
     "sankey", "block-beta", "block", "packet", "packet-beta", "treeView-beta", "requirementDiagram", "C4Context", "C4Container", "C4Component", "C4Dynamic",
     "C4Deployment",
     "kanban",
+    "radar-beta", "radar-beta:",
 ];
 
 /// `src`'s front-matter title, and its lines with their indents, without comments, directives
@@ -471,6 +478,7 @@ fn parse_recording<'a>(src: &'a str, rejected: &mut Option<Rejected<'a>>) -> Opt
         "treeView-beta" => {let _ = fm_title.take(); tree_view::parse(src, rest, &body, &indents, rejected).map(|t| (None, Diagram::TreeView(t)))?},
         "requirementDiagram" => requirement::parse(&body, rejected).map(|r| (None, Diagram::Requirement(r)))?,
         "C4Context" | "C4Container" | "C4Component" | "C4Dynamic" | "C4Deployment" => c4::parse(kind, &body, rejected).map(|c| (c.title.clone(), Diagram::C4(c)))?,
+        "radar-beta" | "radar-beta:" => radar::parse(header, &body, rejected).map(|r| (r.title.clone(), Diagram::Radar(r)))?,
         _ => return None,
     };
     Some(Parsed { title: body_title.or(fm_title), diagram })
@@ -524,6 +532,7 @@ pub(crate) fn draw(parsed: &Parsed, paint: &DiagramStyle, hover: Option<(Hover, 
         Diagram::TreeView(t) => tree_view::draw(t, paint),
         Diagram::Requirement(r) => requirement::draw(r, paint, hover),
         Diagram::C4(c) => c4::draw(c, paint, hover),
+        Diagram::Radar(r) => radar::draw(r, paint),
     }?;
     Some(s.with_title(parsed.title.clone()))
 }
