@@ -4,7 +4,7 @@
 //! in Rust and drawn with [`rune::Shape`]s and text, so they theme with the app and stay crisp at
 //! any scale. No JavaScript, web view or network.
 //!
-//! **Flowcharts** (`graph` or `flowchart`, directions `TD`/`TB`/`BT`/`LR`/`RL`): node shapes
+//! **Flowcharts** (`graph` or `flowchart`, and `flowchart-elk` and `swimlane-beta` laid out the same way; directions `TD`/`TB`/`BT`/`LR`/`RL`): node shapes
 //! `[rect]`, `(rounded)`, `([stadium])`, `[[subroutine]]`, `[(cylinder)]`, `((circle))`,
 //! `(((double circle)))`, `>asymmetric]`, `{diamond}`, `{{hexagon}}`, `[/lean right/]`,
 //! `[\lean left\]`, `[/trapezoid\]`, `[\inverted trapezoid/]`, and every v11
@@ -386,7 +386,7 @@ pub fn may_draw(src: &str) -> bool {
 
 /// Every diagram type [`parse`] reads, by its header's first word.
 const KINDS: &[&str] = &[
-    "graph", "flowchart", "sequenceDiagram", "stateDiagram", "stateDiagram-v2", "classDiagram", "classDiagram-v2", "erDiagram", "gantt", "pie",
+    "graph", "flowchart", "flowchart-elk", "swimlane-beta", "sequenceDiagram", "stateDiagram", "stateDiagram-v2", "classDiagram", "classDiagram-v2", "erDiagram", "gantt", "pie",
     "mindmap", "timeline", "journey", "gitGraph", "gitGraph:", "quadrantChart", "xychart-beta", "xychart", "sankey-beta",
     "sankey", "block-beta", "block", "packet", "packet-beta", "treeView-beta", "requirementDiagram", "C4Context", "C4Container", "C4Component", "C4Dynamic",
     "C4Deployment",
@@ -470,7 +470,9 @@ fn parse_recording<'a>(src: &'a str, rejected: &mut Option<Rejected<'a>>) -> Opt
     let (kind, rest) = header_parts(header);
     let (indents, body): (Vec<usize>, Vec<&str>) = lines.unzip();
     let (body_title, diagram) = match kind {
-        "graph" | "flowchart" => flowchart::parse(rest, &body, rejected).map(|f| (f.title.clone(), Diagram::Flowchart(f)))?,
+        // Mermaid's other two layouts of a flowchart (ELK, and swimlanes, whose top-level subgraphs
+        // are lanes) read the same; here they are laid out as a flowchart.
+        "graph" | "flowchart" | "flowchart-elk" | "swimlane-beta" => flowchart::parse(rest, &body, rejected).map(|f| (f.title.clone(), Diagram::Flowchart(f)))?,
         "sequenceDiagram" => sequence::parse(rest, &body, rejected).map(|s| (s.title.clone(), Diagram::Sequence(s)))?,
         "stateDiagram" | "stateDiagram-v2" => state::parse(rest, &body, rejected).map(|s| (s.title.clone(), Diagram::State(s)))?,
         "classDiagram" | "classDiagram-v2" => class::parse(rest, &body, rejected).map(|c| (c.title.clone(), Diagram::Class(c)))?,

@@ -215,6 +215,11 @@ fn class_v2_uses_the_existing_class_renderer_and_not_another_layout() {
     assert!(may_draw(src));
     assert!(matches!(parse(src).map(|p| p.diagram), Some(Diagram::Class(_))));
     assert!(render(src, &paint).is_some());
+    // Electron's Mermaid has no ELK layout registered, so it lays `flowchart-elk` out with dagre,
+    // as any flowchart; here too.
+    assert!(may_draw("flowchart-elk LR\nA --> B"));
+    assert!(matches!(parse("flowchart-elk LR\nA --> B").map(|p| p.diagram), Some(Diagram::Flowchart(_))));
+    assert!(matches!(parse("swimlane-beta LR\nsubgraph Lane\nA --> B\nend").map(|p| p.diagram), Some(Diagram::Flowchart(_))));
 }
 
 #[test]
