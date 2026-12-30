@@ -391,7 +391,7 @@ fn grid(a: &Architecture) -> Vec<(i32, i32)> {
         }
         let mut part: Vec<usize> = vec![start];
         let mut cells: HashMap<(i32, i32), usize> = HashMap::new();
-        let mut place = |i: usize, mut c: (i32, i32), step: (i32, i32), at: &mut Vec<Option<(i32, i32)>>, cells: &mut HashMap<(i32, i32), usize>| {
+        let place = |i: usize, mut c: (i32, i32), step: (i32, i32), at: &mut Vec<Option<(i32, i32)>>, cells: &mut HashMap<(i32, i32), usize>| {
             while cells.contains_key(&c) {
                 c = (c.0 + step.0, c.1 + step.1);
             }
