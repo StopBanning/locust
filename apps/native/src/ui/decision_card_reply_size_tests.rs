@@ -59,8 +59,10 @@ fn is_what_the_card_and_the_bubble_are_set_in() {
 /// A question the turn spoke after is no card, so the reply still asks it.
 #[test]
 fn a_question_the_turn_went_on_after_is_still_read_in_the_reply() {
+    let mut s = asked("standard");
+    s.conversations.get_mut("tm").unwrap().turns.push(("Wren".into(), "I will wait.".into()));
     let mut rt = rune::Runtime::new(
-        asked("standard"),
+        s,
         |s, _| {
             let said = |id: &str, text: &str| ledger::Item::Assistant { item_id: id.into(), text: text.into(), r#final: true };
             let items = vec![ledger::Item::User("Which one?".into()), said("a", ASK), said("b", "I will wait.")];
@@ -71,6 +73,7 @@ fn a_question_the_turn_went_on_after_is_still_read_in_the_reply() {
         rune::Env::new(true, 1.0),
     );
     rt.frame(0.0);
+    assert!(rt.find("decision-card").is_none(), "no card when the turn went on after the question");
     let drawn = words(&rt);
     assert!(drawn.contains("Which file is right?") && drawn.contains("I will wait."), "{drawn}");
 }

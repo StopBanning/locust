@@ -45,7 +45,13 @@ fn lands(rt: &mut rune::Runtime<State>, answer: Vec<Found>) {
 #[test]
 fn an_agent_that_does_not_answer_is_asked_again_and_the_box_waits() {
     let mut rt = window();
+    let (armed, was_armed) = std::sync::mpsc::channel();
+    RECHECK_CLOCK.with(|slot| *slot.borrow_mut() = Some(Box::new(move |due| {
+        let _ = armed.send(due);
+    })));
     lands(&mut rt, vec![codex(Probe::ProbeFailed, false)]);
+    assert!(RECHECK_CLOCK.with(|slot| slot.borrow_mut().take().is_none()), "an unanswered agent must schedule a recheck");
+    assert_eq!(was_armed.recv_timeout(std::time::Duration::from_secs(5)), Ok(std::time::Duration::from_secs(15)));
     assert_eq!(rt.state.settings_panel.agent_sweeps, 1);
     assert!(!rt.state.settings_panel.agents_gave_up, "one sweep is not giving up");
     assert_eq!(crate::composer_wiring::composer_placeholder(&rt.state), "Checking the AI agents on this machine…");
@@ -80,9 +86,11 @@ fn an_agent_still_being_asked_does_not_spend_the_budget() {
 fn an_answer_stops_the_asking() {
     let mut rt = window();
     lands(&mut rt, vec![codex(Probe::ProbeFailed, false)]);
+    RECHECK_CLOCK.with(|slot| *slot.borrow_mut() = Some(Box::new(|_| {})));
     for _ in 0..SWEEPS_BEFORE_GIVING_UP {
         lands(&mut rt, vec![codex(Probe::Ready, false)]);
     }
+    assert!(RECHECK_CLOCK.with(|slot| slot.borrow_mut().take().is_some()), "a ready answer must not schedule another recheck");
     assert!(!rt.state.settings_panel.agents_gave_up, "nothing is left to give up on");
     assert_eq!(crate::composer_wiring::composer_placeholder(&rt.state), "Message Codec…");
 }

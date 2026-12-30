@@ -92,6 +92,12 @@ fn usage_meters_draw_one_per_window_with_tooltip_and_only_pressing_amber() {
         })
         .count();
     assert_eq!(pressing_count, 1, "only the pressing window is amber");
+    for i in 0..3 {
+        let fig = elements.iter().find(|e| e.key.as_deref() == Some(format!("settings-meter-{i}-figure").as_str())).unwrap();
+        let fill = elements.iter().find(|e| e.key.as_deref() == Some(format!("settings-meter-{i}-fill").as_str())).unwrap();
+        assert_eq!(fig.text_color, Some(l.c(if i == 2 { "amber-text" } else { "text-muted" })), "meter {i} figure");
+        assert_eq!(fill.fill, l.c(if i == 2 { "amber" } else { "text-secondary" }), "meter {i} fill");
+    }
 
     let words: String = elements.iter().filter_map(|e| e.text.as_deref()).collect::<Vec<_>>().join("\n");
     assert!(words.contains("Claude and GPT: weekly"), "{words}");
@@ -104,4 +110,13 @@ fn usage_meters_draw_one_per_window_with_tooltip_and_only_pressing_amber() {
         .expect("usage-meters container");
     let expected_tip = locust_core::usage_words::usage_window_sentence(SAID, now);
     assert_eq!(container.help.as_deref(), Some(expected_tip.as_str()), "the whole sentence is the tooltip");
+    let tip = container.help.as_deref().unwrap();
+    for piece in [
+        "0% of the Gemini: 5-hour window used",
+        "33% of the Gemini: weekly window, resets ",
+        "80% of the Claude and GPT: weekly window, resets ",
+        "(as of ",
+    ] {
+        assert!(tip.contains(piece), "tooltip missing {piece:?}: {tip}");
+    }
 }
