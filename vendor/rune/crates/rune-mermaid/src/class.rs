@@ -217,7 +217,9 @@ impl Parser {
             (core, None)
         };
         let core = self.styles.strip_inline(core)?;
-        let (id, label) = if let Some(b) = core.find('[')
+        let (id, label) = if backticked(&core).is_some() {
+            (core.as_str(), None)
+        } else if let Some(b) = core.find('[')
             && core.ends_with(']')
         {
             (core[..b].trim(), Some(clean_quoted(&core[b + 1..core.len() - 1])))
@@ -309,11 +311,15 @@ impl Parser {
 
     fn ensure_class(&mut self, raw: &str) -> Option<usize> {
         let (id, generic) = match raw.find('~') {
+            _ if backticked(raw).is_some() => (raw, None),
             Some(at) if raw.ends_with('~') && at > 0 => (&raw[..at], Some(&raw[at + 1..raw.len() - 1])),
             _ => (raw, None),
         };
-        let id = id.trim().trim_matches('`');
-        if !valid_class_id(id) {
+        let id = match backticked(id) {
+            Some(name) => name,
+            None => id.trim().trim_matches('`'),
+        };
+        if backticked(raw).is_none() && !valid_class_id(id) {
             return None;
         }
         let ns = self.active_ns;
@@ -345,6 +351,12 @@ impl Parser {
         self.ids.insert(id.to_owned(), idx);
         Some(idx)
     }
+}
+
+/// classDiagram.jison BQUOTE_STR: a name in backticks, which may hold spaces and signs.
+fn backticked(s: &str) -> Option<&str> {
+    let inner = s.trim().strip_prefix('`')?.strip_suffix('`')?;
+    (!inner.trim().is_empty() && !inner.contains('`')).then_some(inner)
 }
 
 fn valid_class_id(s: &str) -> bool {
