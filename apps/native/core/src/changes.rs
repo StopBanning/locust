@@ -1289,6 +1289,28 @@ mod tests {
         let subjects: Vec<&str> = got.commits.iter().map(|(_, s)| s.as_str()).collect();
         assert_eq!(subjects, vec!["second try"]);
     }
+    /// A file edited and then written whole again in the same turn reads as what it became, not as both.
+    #[test]
+    fn a_file_written_whole_again_after_an_edit_shows_only_what_it_became() {
+        let edited = "diff --git a/notes.md b/notes.md\n--- a/notes.md\n+++ b/notes.md\n@@ -1 +1 @@\n-old line\n+edited line\n";
+        let written = "diff --git a/notes.md b/notes.md\nnew file mode 100644\n--- /dev/null\n+++ b/notes.md\n@@ -0,0 +1 @@\n+all new\n";
+        let mut file = parse(edited).remove(0);
+        file.then(parse(written).remove(0));
+        assert_eq!(file.hunks, parse(written)[0].hunks, "the earlier edit's lines are no longer in it");
+    }
+    /// A change past 3 MB is cut there, and the folder's changes say they were cut.
+    #[test]
+    fn a_change_past_three_megabytes_is_cut_and_says_so() {
+        let t = Temp::new();
+        init(&t.0, "main");
+        fs::write(t.0.join("rows.csv"), "a\n").unwrap();
+        git(&t.0, &["add", "rows.csv"]).unwrap();
+        git(&t.0, &["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "rows"]).unwrap();
+        fs::write(t.0.join("rows.csv"), "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde\n".repeat(64 * 1024)).unwrap();
+        let d = read(&t.0, None).unwrap();
+        assert!(d.raw.len() <= 3 * 1024 * 1024, "{}", d.raw.len());
+        assert!(d.truncated, "a cut change says it was cut");
+    }
 }
 
 #[cfg(test)]
