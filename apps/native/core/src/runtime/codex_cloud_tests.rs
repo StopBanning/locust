@@ -135,6 +135,43 @@ fn stopping_keeps_what_had_arrived() {
     runtime.stop().unwrap();
     let got = events(&mut runtime);
     assert_eq!(texts(&got), ["Just arrived"]);
+    // The interruption ended the command before it could stop anything: the task may go on, and that is said.
+    assert_eq!(got[got.len() - 2].payload["message"], STOPPED_FOLLOWING);
+    assert_eq!(got.last().unwrap().kind, "run.cancelled");
+}
+
+/// Codex, interrupted once, stops its task in the cloud and ends by itself. Then there is nothing to warn of.
+#[cfg(unix)]
+#[test]
+fn stopping_stops_the_task_in_the_cloud_when_codex_does() {
+    let stopped = |script: &str| {
+        let mut runtime = back(None, Vec::new());
+        runtime.next_look = None;
+        let line = Process::spawn(Command::new("/bin/sh").args(["-c", script])).unwrap();
+        // The program has set itself up to be interrupted once it says so.
+        assert!(line.lines.recv_timeout(crate::load_waits::UNDER_LOAD).unwrap().contains("ready"));
+        runtime.line = Some(line);
+        runtime.stop().unwrap();
+        runtime.stop().unwrap();
+        let got = events(&mut runtime);
+        assert_eq!(got.last().unwrap().kind, "run.cancelled", "{script}");
+        got.iter().filter_map(|e| e.payload["text"].as_str().or(e.payload["message"].as_str()).map(str::to_owned)).collect::<Vec<_>>()
+    };
+    let last = r#"{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"Last words"}}"#;
+    let failed = r#"{"type":"turn.failed","error":{"message":"interrupted"}}"#;
+    let waits = "echo ready; while :; do sleep 0.02; done";
+    assert_eq!(stopped(&format!("bye() {{ echo '{last}'; echo '{failed}'; exit 1; }}; trap bye INT; {waits}")), ["Last words"]);
+    assert_eq!(stopped(&format!("bye() {{ echo 'Error: could not interrupt' >&2; exit 1; }}; trap bye INT; {waits}")), [STOPPED_FOLLOWING]);
+}
+
+/// Stopped in Codex itself: that is a stop here too, not a fault.
+#[test]
+fn a_task_stopped_in_codex_is_stopped_here() {
+    let drawn = "\r\n› Look at it\r\n\r\n• First words\r\n\r\n■ Conversation interrupted - use /feedback if something went wrong\r\n";
+    let mut runtime = CodexCloud::rejoin("codex".into(), Vec::new(), Arc::new(move |_| Some(drawn.to_owned())), THREAD.into(),
+        "Look at it".into(), Vec::new(), true);
+    let got = events(&mut runtime);
+    assert_eq!(texts(&got), ["First words"]);
     assert_eq!(got.last().unwrap().kind, "run.cancelled");
 }
 
