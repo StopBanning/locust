@@ -189,6 +189,25 @@ pub fn is_turn_result(raw: &str) -> bool {
         && serde_json::from_str::<serde_json::Value>(raw).is_ok_and(|v| v["type"] == "result")
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Bytes `Lines` looked at for a line end or moved, on this thread: tests count work, never time it.
+    static LINE_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn line_steps() -> usize {
+    LINE_STEPS.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+fn step(n: usize) {
+    LINE_STEPS.with(|s| s.set(s.get() + n));
+}
+
+#[cfg(not(test))]
+fn step(_: usize) {}
+
 /// What one stretch of stdout came to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Piece {
@@ -236,19 +255,34 @@ impl Lines {
     }
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<Piece> {
         let mut out = Vec::new();
-        self.held.extend_from_slice(bytes);
-        while let Some(end) = self.held.iter().position(|b| *b == b'\n') {
-            let mut line: Vec<u8> = self.held.drain(..=end).collect();
-            line.pop();
+        // Only the new bytes are searched for a line end (what was held has none), and the lines are cut from the
+        // front once per read, not once per line.
+        let mut held = std::mem::take(&mut self.held);
+        let mut from = held.len();
+        held.extend_from_slice(bytes);
+        let mut start = 0;
+        while let Some(at) = held[from..].iter().position(|b| *b == b'\n') {
+            let end = from + at;
+            step(at + 1);
+            let mut line = &held[start..end];
             if line.last() == Some(&b'\r') {
-                line.pop();
+                line = &line[..line.len() - 1];
             }
             if self.skipping {
                 self.skipping = false;
             } else {
-                self.emit(&line, &mut out);
+                self.emit(line, &mut out);
             }
+            start = end + 1;
+            from = start;
         }
+        step(held.len() - from);
+        // What follows the last line end (all of it from this read) moves to the front once.
+        if start > 0 {
+            step(held.len() - start);
+            held.drain(..start);
+        }
+        self.held = held;
         if self.held.len() > self.cap_for(&self.held) {
             let held = std::mem::take(&mut self.held);
             if !self.skipping {

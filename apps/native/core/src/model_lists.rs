@@ -60,9 +60,12 @@ pub(crate) fn remember_catalog(listed: &crate::models::Listed, at: Instant) {
 }
 
 pub(crate) fn remember_acp_lists(agents: &[crate::acp_agents::AcpAgent]) {
-    let now = chrono::Utc::now();
-    let at = Instant::now();
-    let lists = agents.iter().filter_map(|agent| {
+    let lists = acp_offers(agents, chrono::Utc::now(), Instant::now());
+    crate::invariants::lock(&OFFERS).acp = lists;
+}
+
+fn acp_offers(agents: &[crate::acp_agents::AcpAgent], now: chrono::DateTime<chrono::Utc>, at: Instant) -> HashMap<String, Offered> {
+    agents.iter().filter_map(|agent| {
         let tested = chrono::DateTime::parse_from_rfc3339(agent.tested_at.as_deref()?).ok()?;
         let age = (now - tested.with_timezone(&chrono::Utc)).to_std().ok()?;
         let tested_at = at.checked_sub(age)?;
@@ -70,8 +73,7 @@ pub(crate) fn remember_acp_lists(agents: &[crate::acp_agents::AcpAgent]) {
         if list.models.is_empty() || list.models.len() >= crate::opencode_acp_models::MAX_AGENT_MODELS { return None; }
         let ids = list.models.iter().map(|model| model.value.clone()).chain(list.current.clone());
         Some((agent.id.clone(), offered(tested_at, &agent.name, ids)))
-    }).collect();
-    crate::invariants::lock(&OFFERS).acp = lists;
+    }).collect()
 }
 
 fn missing(offers: &Offers, now: Instant, runtime: &str, model: &str, shown: &str) -> Option<String> {
@@ -300,5 +302,27 @@ mod model_choice_tests {
             if text == "Antigravity no longer offers gemini-4-argon.")));
         assert!(!transcript.items.iter().any(|item| matches!(item, crate::ledger::Item::Note { text, .. }
             if text.contains("--effort"))));
+    }
+
+    /// An ACP agent's model list that was cut off at the most Locust reads proves nothing missing; a whole one does.
+    #[test]
+    fn a_cut_off_acp_model_list_says_no_model_is_gone() {
+        use crate::acp_agents::{AcpAgent, AcpAgentAnswer};
+        use crate::opencode_acp_models::{AcpAgentModel, MAX_AGENT_MODELS, ModelOption};
+        let (now, at) = (chrono::Utc::now(), Instant::now());
+        let agent = |count: usize| AcpAgent {
+            id: "acp_pebble".into(), name: "Pebble".into(), command_line: "pebble acp".into(),
+            answer: Some(AcpAgentAnswer {
+                model_option: Some(ModelOption { id: "model".into(), current: None, models: (0..count)
+                    .map(|i| AcpAgentModel { value: format!("m{i}"), name: format!("Model {i}") }).collect() }),
+                agent_name: None, version: None, sign_in: vec![],
+            }),
+            tested_at: Some(now.to_rfc3339()),
+        };
+        let whole = Offers { acp: acp_offers(&[agent(2)], now, at), ..Offers::default() };
+        assert_eq!(missing(&whole, at, "acp", "acp_pebble::later", "later").as_deref(), Some("Pebble no longer offers later."));
+        let cut = Offers { acp: acp_offers(&[agent(MAX_AGENT_MODELS)], now, at), ..Offers::default() };
+        assert_eq!(missing(&cut, at, "acp", "acp_pebble::later", "later"), None);
+        assert_eq!(missing(&cut, at, "acp", "acp_pebble::m0", "m0"), None);
     }
 }

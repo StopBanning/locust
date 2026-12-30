@@ -202,8 +202,9 @@ fn kill_at(at: usize) -> Result<Kill, String> {
 }
 
 /// Kills at `points` places across a turn. The row's own rule (the file reads whole or cut off, the next start shows
-/// the turn ended) always holds the test; a refused follow-up does too when `follow_up` is set.
-fn kills(points: usize, follow_up: bool) {
+/// the turn ended, a follow-up is taken and completes) holds the test at every kill: a refused follow-up is a fault, not
+/// a line in the log.
+fn kills(points: usize) {
     let whole = calibrate();
     let mut faults = Vec::new();
     let mut refused = 0;
@@ -227,9 +228,7 @@ fn kills(points: usize, follow_up: bool) {
                 *kinds.entry(k.kind).or_default() += 1;
                 if let Err(e) = k.follow_up {
                     refused += 1;
-                    if follow_up {
-                        faults.push(e);
-                    }
+                    faults.push(e);
                 }
             }
             Err(f) => {
@@ -244,7 +243,7 @@ fn kills(points: usize, follow_up: bool) {
 
 #[test]
 fn killed_mid_turn_short() {
-    kills(4, false);
+    kills(4);
 }
 
 /// SOAK-NOTES row 3 (fixed): within 15 minutes of the crash, a follow-up typed in the conversation was refused as "still
@@ -252,11 +251,11 @@ fn killed_mid_turn_short() {
 /// its file's age alone (`ledger::ACTIVE_WINDOW`); it now asks `orphaned`, as the list and the reader do.
 #[test]
 fn killed_mid_turn_then_a_follow_up_is_taken() {
-    kills(2, true);
+    kills(2);
 }
 
 #[test]
 #[ignore = "long form (20 kills across a turn): cargo test -p locust-core killed_mid_turn_long -- --ignored --nocapture"]
 fn killed_mid_turn_long() {
-    kills(20, false);
+    kills(20);
 }

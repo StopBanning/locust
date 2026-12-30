@@ -13,7 +13,7 @@ impl Scene {
             && self.nodes[i].ride_trailing != on
         {
             self.nodes[i].ride_trailing = on;
-            self.nodes[i].dirty = true;
+            self.mark(i);
         }
     }
 
@@ -30,7 +30,10 @@ impl Scene {
                 if let Some(path) = &mut n.path {
                     path.end_local.x += dw;
                 }
-                n.dirty = true;
+                if !n.dirty {
+                    n.dirty = true;
+                    self.marked.push(c);
+                }
                 if let Some(t) = n.tracks[prop::FRAME.id.0 as usize] {
                     self.store.translate(t.index_usize(), &[dw, 0.0, dw, 0.0]);
                 }

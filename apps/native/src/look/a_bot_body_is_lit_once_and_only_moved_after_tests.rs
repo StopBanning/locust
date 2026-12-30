@@ -249,3 +249,37 @@ fn the_cache_reports_what_it_holds() {
     // Control: luminance of a transparent pixel is nothing.
     assert_eq!(luminance([0, 0, 0, 0]), 0.0);
 }
+
+/// SVG paths read into polygons while `draw` runs on this thread.
+fn outlines_read(draw: impl FnOnce()) -> usize {
+    let before = locust_core::bot_spec::svg_parses();
+    draw();
+    locust_core::bot_spec::svg_parses() - before
+}
+
+#[test]
+fn drawing_the_same_bot_again_reads_no_outline_from_its_text() {
+    let snap = snap(false);
+    for shape in locust_core::bot_spec::BOT_SHAPES {
+        let spec = BotDrawSpec {
+            shape,
+            face: BotFace::Eyes,
+            hue: "pearl",
+            size: 40.0,
+            light_theme: false,
+            presence: None,
+            ring: true,
+            snap: &snap,
+        };
+        let first = outlines_read(|| {
+            draw_bot_shape(&spec);
+        });
+        let again = outlines_read(|| {
+            for _ in 0..30 {
+                draw_bot_shape(&spec);
+                draw_bot_face_shape(&spec);
+            }
+        });
+        assert!(again <= first, "{shape}: sixty more redraws read outlines {again} times (the first {first})");
+    }
+}

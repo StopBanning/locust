@@ -393,13 +393,13 @@ fn parse_file(path: &Path, modified: SystemTime, stamp: (u64, u128)) -> CachedFi
     let run_end = ledger::RunEnd::with_host_failure(
         ledger::RunEnd::latest(ordered_events.iter()), host.as_ref().map(|(message, _)| message.as_str()),
     );
-    let updated = if let Some((_, when)) = host {
+    let updated = if let Some((_, when)) = &host {
         if matches!(run_end, Some(ledger::RunEnd::Failed { .. })) {
             running = false;
             failed = true;
             cancelled = false;
         }
-        updated.max(when)
+        ledger::latest_moment(&updated, Some(when.as_str()))
     } else {
         updated
     };
@@ -899,3 +899,7 @@ mod shelf_reader_tests;
 #[cfg(test)]
 #[path = "attachment_title_history_tests.rs"]
 mod attachment_title_history_tests;
+
+#[cfg(test)]
+#[path = "read_back_tests.rs"]
+mod read_back_tests;

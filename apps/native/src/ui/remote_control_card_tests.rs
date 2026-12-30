@@ -124,3 +124,49 @@ fn job233_f_remote_control_truncation_uses_settings_note_style() {
     assert_eq!(style.size,12.0);assert!((style.line_height-12.0*1.42).abs()<0.01);
     assert_eq!(words.text_color,Some(l.c("text-secondary")));
 }
+
+// The actual AI agents settings page at real 200% has a narrow text column.
+// RemoteControlSetting.tsx:65–75 gives its title an ordinary div in the
+// min-width:0 text column (shell.css:13025–13030). The words must wrap, not
+// draw past the card and over the switch.
+#[inline(never)]
+fn job259_remote_label_state(dark:bool,zoom:f32)->State{
+    let mut s=State::default();
+    let (_,seed)=crate::SCENES.iter().find(|(name,_)|*name=="settings-accounts-light").expect("the real accounts Settings page");
+    seed(&mut s);
+    s.appearance=Some(dark);s.demo=true;s.browser.initialized=true;
+    s.settings_panel.view_zoom.set(f64::from(zoom).ln()/1.2f64.ln());
+    s
+}
+#[inline(never)]
+fn job259_remote_label_window(dark:bool,zoom:f32)->Box<Runtime<State>> {
+    let mut rt=Box::new(Runtime::with_text(job259_remote_label_state(dark,zoom),crate::view,(1120.,720.),
+        Env::new(dark,1.0),rune::text::TextSystem::new(crate::look::BASE_FONTS,crate::look::FAMILIES)));
+    rt.set_view_zoom(zoom);
+    rt.set_system_reduced_motion(true);
+    for _ in 0..12{rt.frame(0.05);}
+    rt
+}
+#[inline(never)]
+fn job259_remote_label_check(dark:bool){
+    let _families=rune::text::with_families(crate::look::FAMILIES.0,crate::look::FAMILIES.1);
+    let rt=job259_remote_label_window(dark,2.);
+    assert_eq!(rt.window_viewport(),(1120.,720.));assert_eq!(rt.view_zoom(),2.);
+    let els=rt.elements();
+    let label=els.iter().find(|e|e.text.as_deref()==Some(REMOTE_CONTROL_LABEL)).expect("real label");
+    let card=els.iter().find(|e|e.key.as_deref()==Some("remote-control")).expect("actual card");
+    let switch=els.iter().find(|e|e.key.as_deref()==Some("remote-control-switch")).expect("actual switch");
+    assert!(card.visible[2]>0.&&label.visible[2]>0.&&switch.visible[2]>0.);
+    let probe=rt.layout_audit().into_iter().find(|p|p.path==label.path).expect("real retained text line");
+    let (line,space)=probe.text_width.expect("measured text line");
+    assert!(line<=space+1.0,"real Remote Control label line {line:.2} exceeds its box {space:.2}");
+    assert!(label.rect[2]>0.&&label.rect[0]+label.rect[2]<=switch.rect[0]+0.5);
+    assert!(label.rect[0]+label.rect[2]<=card.rect[0]+card.rect[2]+0.5);
+}
+#[test]
+fn job259_remote_control_label_wraps_in_real_zoomed_settings(){
+    let _engine=locust_core::native::hooks::no_saved_rules();
+    crate::SCENE_RUN.store(true,std::sync::atomic::Ordering::Relaxed);
+    job259_remote_label_check(true);
+    job259_remote_label_check(false);
+}

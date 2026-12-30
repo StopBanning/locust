@@ -978,8 +978,17 @@ fn build_title_bar(
     }
     let mut left=el().w(0.0).grow(1.0);
     let title=text(name).key("titlebar-workspace-name").font(rune::TextStyle::new(crate::look::type_::RAIL_WINDOW_MENU_LABEL_PX, 600.0)).color(l.c("text-muted")).truncate();
-    let mut controls=row().w(0.0).grow(1.0).justify_end();
-    if let Some(seat)=crate::window_glass::zoomed_leading_seat(s) {
+    let leading_seat=crate::window_glass::zoomed_leading_seat(s);
+    let mut controls=row().grow(1.0).justify_end();
+    // Electron's 1fr auto 1fr title grid (shell.css:60–90) gives the
+    // right track its intrinsic minimum. At enlarged non-Mac zoom, do not
+    // force that track to zero width: it can push the title left rather
+    // than paint its first button over the title. Keep the old normal-size
+    // geometry and the native-chrome scroll lane exactly as before.
+    if s.settings_panel.view_zoom.level()==0.0 || leading_seat.is_some() {
+        controls=controls.w(0.0);
+    }
+    if let Some(seat)=leading_seat {
         // The twelve-point padding is already outside the seat. At extreme
         // zoom the title and right controls must give way, not paint or hit
         // under the OS buttons. Controls remain in a real scroll lane.

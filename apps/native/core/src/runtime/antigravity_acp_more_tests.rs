@@ -50,3 +50,14 @@ fn an_answer_that_lands_as_stop_is_pressed_goes_back_as_cancel() {
     pressing.join().unwrap();
     assert_eq!(reply_to(&agent, "ask-1"), json!({"action":"cancel"}));
 }
+
+/// A question the agent asks in another mode than a form (a web address to open, say) is not put on a question card as if
+/// it were one; a request that names no mode is a form.
+#[test]
+fn a_question_that_is_not_a_form_is_not_read_as_one() {
+    use super::super::super::acp_elicitation::form_of;
+    let schema = json!({"type":"object","properties":{"q1":{"type":"string","title":"Which color?","enum":["Red","Blue"]}}});
+    assert!(form_of(&json!({"mode":"form","requestedSchema":schema})).is_some());
+    assert!(form_of(&json!({"requestedSchema":schema})).is_some());
+    assert!(form_of(&json!({"mode":"url","url":"https://example.com/sign-in","requestedSchema":schema})).is_none());
+}

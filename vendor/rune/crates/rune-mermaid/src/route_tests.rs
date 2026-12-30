@@ -128,3 +128,20 @@ fn a_wide_row_of_nodes_is_checked_only_near_each_curve() {
     let checks = NODE_CHECKS.with(|n| n.get());
     assert!(checks < 200_000, "{checks} node checks");
 }
+
+#[test]
+fn a_long_column_of_nodes_is_checked_only_near_each_curve() {
+    // Nodes one below another share their `x`, so every point of every curve was checked against the whole column:
+    // a chain four times as long took sixteen times the checks. Only nodes within reach across both axes are now.
+    let chain = |n: usize| (0..n).fold(String::from("graph TD\n"), |s, i| s + &format!("N{i}[Step {i}] --> N{}[Step {}]\n", i + 1, i + 1));
+    let checks = |src: &str| {
+        NODE_CHECKS.with(|n| n.set(0));
+        let drawn = scene(src, &DiagramStyle::neutral(true), None).expect("draws");
+        (NODE_CHECKS.with(|n| n.get()), drawn)
+    };
+    let ((short, _), (long, drawn)) = (checks(&chain(40)), checks(&chain(160)));
+    assert!(long <= 6 * short, "{short} node checks for 40 nodes, {long} for 160");
+    // A curve that runs past a node beside it still checks that node.
+    assert!(checks("graph TD\n  A --> B\n  B --> C\n  A --> C\n  A --> D\n  D --> C").0 > 0);
+    assert_eq!(drawn.pieces.iter().filter(|p| p.key.starts_with("n:")).count(), 161);
+}

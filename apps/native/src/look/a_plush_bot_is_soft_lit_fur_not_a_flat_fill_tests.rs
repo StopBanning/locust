@@ -321,3 +321,35 @@ fn a_highlight_brighter_than_white_rolls_off_rather_than_clipping() {
     // Control: below three quarters there is no roll-off, plain sRGB (a half is 188).
     assert!((bot_material::tone(0.5) - 188.0).abs() <= 1.0);
 }
+
+#[test]
+fn growing_fur_blurs_its_pile_without_a_new_list_for_every_row_and_column() {
+    let outlines = Outlines {
+        body: parse_svg_subpaths(&outline_of("cloud").body),
+        parts: Vec::new(),
+        parts_depth: 0.4,
+    };
+    let key = BodyKey {
+        shape: "cloud".into(),
+        color: body_color_of("cloud", hue_hex("pearl", false)),
+        plush: true,
+        short_pile: false,
+        dev: 96,
+    };
+    let before = super::bot_fur::LINE_LISTS.with(|c| c.get());
+    let lit = bot_material::light_body(&key, &outlines);
+    let lists = super::bot_fur::LINE_LISTS.with(|c| c.get()) - before;
+    assert!(lit.rgba.chunks(4).any(|p| p[3] > 0), "the fur was grown and lit");
+    assert!(lists <= 2, "one plush body's blur made {lists} lists");
+    // Drawn as it was with a new list for every row and column: the same pixels.
+    super::bot_fur::PLAIN_LINES.with(|p| p.set(true));
+    let plain = bot_material::light_body(&key, &outlines);
+    super::bot_fur::PLAIN_LINES.with(|p| p.set(false));
+    assert!(lit.rgba == plain.rgba, "the fur's pixels changed");
+    let short = BodyKey { short_pile: true, dev: 60, ..key };
+    let lit = bot_material::light_body(&short, &outlines);
+    super::bot_fur::PLAIN_LINES.with(|p| p.set(true));
+    let plain = bot_material::light_body(&short, &outlines);
+    super::bot_fur::PLAIN_LINES.with(|p| p.set(false));
+    assert!(lit.rgba == plain.rgba, "the short pile's pixels changed");
+}

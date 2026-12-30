@@ -42,10 +42,16 @@ pub(crate) struct Ctx<'a> {
     outlines: Vec<Vec<[f32; 2]>>,
     /// Subgraph titles, `[x0, y0, x1, y1]` in layout axes.
     titles: Vec<[f32; 4]>,
-    /// The nodes by their centres' `x`, and how far from its centre any of them reaches in `x`
-    /// with [`NODE_GAP`] around it: a point farther than that from a node's centre is clear of it.
-    by_x: Vec<(f32, usize)>,
-    reach: f32,
+    /// How far from its centre any node reaches in `x` and `y` with [`NODE_GAP`] around it: a point
+    /// farther than that from a node's centre is clear of it. The nodes by the cell of a grid that
+    /// size their centre is in, `[row, column]`, in order.
+    reach: [f32; 2],
+    cells: Vec<([i64; 2], usize)>,
+}
+
+/// The `[row, column]` of the cell, `reach` wide and tall, that `p` is in.
+fn cell(p: [f32; 2], reach: [f32; 2]) -> [i64; 2] {
+    [(p[1] / reach[1].max(1.0)).floor() as i64, (p[0] / reach[0].max(1.0)).floor() as i64]
 }
 
 /// An edge drawn: its curve and the tips and directions of its heads, in screen points.
@@ -64,10 +70,15 @@ impl<'a> Ctx<'a> {
         let swap = |p: [f32; 2]| if across { [p[1], p[0]] } else { p };
         let outlines = (0..sizes.len()).map(|v| outline(shapes[v], swap(placed.centers[v]), sizes[v]).into_iter().map(swap).collect()).collect();
         let centers = placed.centers.clone();
-        let mut by_x: Vec<(f32, usize)> = (0..sizes.len()).map(|v| (centers[v][0], v)).collect();
-        by_x.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let reach = (0..sizes.len()).map(|v| swap(sizes[v])[0] / 2.0 + NODE_GAP).fold(0.0, f32::max);
-        Ctx { placed, sizes: sizes.to_vec(), shapes, labels, across, ends, centers, real: sizes.len(), outlines, titles: Vec::new(), by_x, reach }
+        let reach = (0..sizes.len()).fold([0.0f32; 2], |r, v| {
+            let s = swap(sizes[v]);
+            [r[0].max(s[0] / 2.0 + NODE_GAP), r[1].max(s[1] / 2.0 + NODE_GAP)]
+        });
+        // A node whose centre is not a finite point is in no cell: no curve keeps clear of it.
+        let mut cells: Vec<([i64; 2], usize)> =
+            (0..sizes.len()).filter(|&v| centers[v].iter().all(|c| c.is_finite())).map(|v| (cell(centers[v], reach), v)).collect();
+        cells.sort_unstable();
+        Ctx { placed, sizes: sizes.to_vec(), shapes, labels, across, ends, centers, real: sizes.len(), outlines, titles: Vec::new(), reach, cells }
     }
 
     /// Stops edge ends on subgraph borders, `[start, end]` per edge: each subgraph named joins as
@@ -207,9 +218,14 @@ impl<'a> Ctx<'a> {
         let boxes: Vec<[f32; 4]> = self.label_boxes(edge).filter(|r| !(r[2] < span[0] || r[0] > span[2] || r[3] < span[1] || r[1] > span[3])).collect();
         pts.iter().all(|&p| {
             let near = |v: usize| v == ends.0 || v == ends.1 || self.clear_of(v, p, NODE_GAP);
-            let nodes_clear = if p[0].is_finite() && self.reach.is_finite() {
-                let from = self.by_x.partition_point(|&(x, _)| x < p[0] - self.reach);
-                self.by_x[from..].iter().take_while(|&&(x, _)| x <= p[0] + self.reach).all(|&(_, v)| near(v))
+            let nodes_clear = if p.iter().chain(&self.reach).all(|v| v.is_finite()) {
+                // A node within reach of `p` has its centre in `p`'s cell or one beside it.
+                let [r, c] = cell(p, self.reach);
+                (-1..=1).all(|dr| {
+                    let row = r.saturating_add(dr);
+                    let from = self.cells.partition_point(|&(at, _)| at < [row, c.saturating_sub(1)]);
+                    self.cells[from..].iter().take_while(|&&(at, _)| at <= [row, c.saturating_add(1)]).all(|&(_, v)| near(v))
+                })
             } else {
                 (0..self.real).all(near)
             };

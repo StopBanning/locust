@@ -36,7 +36,7 @@ pub(crate) struct ErDiagram {
     pub edges: Vec<Edge>,
 }
 
-pub(crate) fn parse(header: &str, body: &[&str]) -> Option<ErDiagram> {
+pub(crate) fn parse<'a>(header: &'a str, body: &[&'a str], rejected: &mut Option<crate::Rejected<'a>>) -> Option<ErDiagram> {
     let mut p = Parser {
         d: ErDiagram { title: None, dir: Dir::Down, entities: Vec::new(), edges: Vec::new() },
         ids: HashMap::new(),
@@ -55,6 +55,7 @@ pub(crate) fn parse(header: &str, body: &[&str]) -> Option<ErDiagram> {
             let (entities, edges) = (p.d.entities.len(), p.d.edges.len());
             if p.statement(stmt).is_none() {
                 if p.over {
+                    *rejected = Some(crate::Rejected::Limit(stmt));
                     return None;
                 }
                 p.d.entities.truncate(entities);

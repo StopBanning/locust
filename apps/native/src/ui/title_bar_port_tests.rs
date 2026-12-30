@@ -745,3 +745,55 @@ fn capture_job162_running_title_dot() {
     let args = ["--snap", &out, "--tree", tree.to_str().unwrap(), "--scale", "1", "--at", &at, "--theme", &theme];
     rune::tooling::headless(app, rune::tooling::Args::parse_from(args.map(str::to_owned).into()));
 }
+
+// Native's title must never occupy the right controls' own box at 200% on a
+// standard non-Mac frame: Electron gives that track its intrinsic minimum
+// (TitleBar.tsx:31–49, shell.css:60–90 at 3f8b2e0b2).
+#[inline(never)]
+fn job259_board_title_state(zoom:f32)->State {
+    let mut s=State::default();
+    crate::home_panel::board_scene(&mut s);
+    s.demo=true;s.browser.initialized=true;
+    s.settings_panel.view_zoom.set(f64::from(zoom).ln()/1.2f64.ln());
+    s
+}
+#[inline(never)]
+fn job259_board_title_window(zoom:f32)->Box<Runtime<State>> {
+    let mut rt=Box::new(Runtime::with_text(job259_board_title_state(zoom),crate::view,
+        (1120.,720.),Env::new(true,1.),fonts()));
+    rt.on_key=Some(crate::on_key);
+    rt.set_view_zoom(zoom);
+    rt.set_system_reduced_motion(true);
+    for _ in 0..12{rt.frame(0.05);}
+    rt
+}
+#[cfg(not(target_os="macos"))]
+#[test]
+fn job259_non_mac_zoomed_board_title_never_overlaps_the_real_controls() {
+    let _engine=locust_core::native::hooks::no_saved_rules();
+    let _families=rune::text::with_families("Figtree","Geist Mono");
+    let mut rt=job259_board_title_window(2.);
+    assert_eq!(rt.window_viewport(),(1120.,720.));
+    assert_eq!(rt.view_zoom(),2.);
+    let title=window_info(&rt,"titlebar-workspace-name");
+    let browser=window_info(&rt,"browser-toggle");
+    let terminal=window_info(&rt,"terminal-toggle");
+    let needed=window_info(&rt,"titlebar-needs-you");
+    let running=window_info(&rt,"titlebar-running");
+    assert_eq!(title.text.as_deref(),Some("Locust"));
+    assert_eq!(browser.label.as_deref(),Some("Browser"));
+    assert!(title.visible[2]>0.&&browser.visible[2]>0.&&terminal.visible[2]>0.&&needed.visible[2]>0.&&running.visible[2]>0.);
+    assert!(right(title.visible)<=browser.visible[0]+0.5,
+        "whole drawn title {:?} overlaps Browser {:?} at real 200%",title.visible,browser.visible);
+    assert!(right(browser.visible)<=terminal.visible[0]+0.5);
+    assert!(right(terminal.visible)<=needed.visible[0]+0.5);
+    assert!(right(needed.visible)<=running.visible[0]+0.5);
+    let bar=window_info(&rt,"titlebar");
+    assert!(right(running.visible)<=right(bar.rect));
+    // Actual local, empty preview toggle. Never navigate to a site or launch
+    // an agent. The Browser button must still be a real hit target.
+    let before=crate::invariants::lock(&rt.state.browser.host).open;
+    let (x,y)=rt.find("browser-toggle").expect("Browser is reachable");
+    rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.016);
+    assert_ne!(crate::invariants::lock(&rt.state.browser.host).open,before);
+}

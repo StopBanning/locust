@@ -49,7 +49,7 @@ pub(crate) struct StateDiagram {
     pub composites: Vec<Composite>,
 }
 
-pub(crate) fn parse(header: &str, body: &[&str]) -> Option<StateDiagram> {
+pub(crate) fn parse<'a>(header: &'a str, body: &[&'a str], rejected: &mut Option<crate::Rejected<'a>>) -> Option<StateDiagram> {
     let mut p = Parser {
         d: StateDiagram { title: None, dir: Dir::Down, states: Vec::new(), edges: Vec::new(), composites: Vec::new() },
         ids: HashMap::new(),
@@ -64,6 +64,7 @@ pub(crate) fn parse(header: &str, body: &[&str]) -> Option<StateDiagram> {
     for line in std::iter::once(header).chain(body.iter().copied()) {
         if p.note.is_some() {
             if p.note_line(line).is_none() && p.over {
+                *rejected = Some(crate::Rejected::Limit(line));
                 return None;
             }
             continue;
@@ -72,6 +73,7 @@ pub(crate) fn parse(header: &str, body: &[&str]) -> Option<StateDiagram> {
             let (states, edges) = (p.d.states.len(), p.d.edges.len());
             if p.statement(stmt).is_none() {
                 if p.over {
+                    *rejected = Some(crate::Rejected::Limit(stmt));
                     return None;
                 }
                 // Whatever the statement added before it failed goes too.

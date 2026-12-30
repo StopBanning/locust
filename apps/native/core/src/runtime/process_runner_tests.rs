@@ -725,3 +725,52 @@ fn job251_actual_runtime_launches_name_the_missing_program_without_paths(){
 
     let _=std::fs::remove_dir_all(dir);
 }
+
+/// What `bytes` come to read `size` bytes at a time under `limits`, and the bytes `Lines` looked at or moved for them.
+fn split_in(bytes: &[u8], size: usize, limits: &Limits) -> (Vec<Piece>, usize) {
+    let mut lines = Lines::new(limits);
+    let before = line_steps();
+    let mut pieces: Vec<Piece> = bytes.chunks(size).flat_map(|c| lines.feed(c)).collect();
+    pieces.extend(lines.end());
+    (pieces, line_steps() - before)
+}
+
+#[test]
+fn splits_a_burst_of_short_records_and_one_long_one_looking_at_each_byte_a_few_times() {
+    // The reader thread reads 64 KB at a time. A burst of short records in one read, and a turn's 4 MB result over 64
+    // reads, are each split looking at every byte a bounded number of times, not once per record or once per read.
+    let limits = Limits::default();
+    let short: String = (0..2000).map(|n| format!("{{\"type\":\"system\",\"n\":{n:06}}}\n")).collect();
+    let (pieces, steps) = split_in(short.as_bytes(), 64 * 1024, &limits);
+    assert_eq!(records(&pieces).len(), 2000);
+    assert_eq!(records(&pieces)[1999], r#"{"type":"system","n":001999}"#);
+    assert!(steps <= 4 * short.len(), "{steps} steps for {} bytes of short records", short.len());
+    let long = format!("{{\"type\":\"result\",\"result\":\"{}\"}}\n", "w".repeat(4 << 20));
+    let (pieces, steps) = split_in(long.as_bytes(), 64 * 1024, &limits);
+    assert_eq!(records(&pieces), [long.trim_end()]);
+    assert!(steps <= 4 * long.len(), "{steps} steps for a {} byte result", long.len());
+}
+
+#[test]
+fn splits_the_same_records_however_the_reads_cut_the_bytes() {
+    // A line end, a `\r\n`, a character of two to four bytes, an oversized line and its tail may each fall across reads.
+    // (A dropped line's size is what was held when it was given up on, so only its place is compared.)
+    let limits = small(300);
+    let mut text = String::new();
+    for n in 0..40 {
+        text.push_str(&format!("{{\"n\":{n},\"w\":\"é中👍🏽 {}\"}}{}", "x".repeat(n * 5), if n % 3 == 0 { "\r\n" } else { "\n" }));
+        if n % 9 == 0 {
+            text.push_str(&format!("{{\"big\":\"é{}\"}}\n\n", "y".repeat(400)));
+        }
+    }
+    text.push_str("{\"last\":\"no line end\"}");
+    let seen = |pieces: Vec<Piece>| -> Vec<String> {
+        pieces.into_iter().map(|p| match p { Piece::Record(r) => r, Piece::Dropped { ends_turn, .. } => format!("dropped {ends_turn}") }).collect()
+    };
+    let whole = seen(split_in(text.as_bytes(), text.len(), &limits).0);
+    assert_eq!(whole.iter().filter(|r| !r.starts_with("dropped")).count(), 41, "{whole:?}");
+    assert_eq!(whole.iter().filter(|r| r.starts_with("dropped")).count(), 5, "{whole:?}");
+    for size in [1, 2, 3, 5, 7, 64, 299, 4095] {
+        assert_eq!(seen(split_in(text.as_bytes(), size, &limits).0), whole, "read {size} bytes at a time");
+    }
+}

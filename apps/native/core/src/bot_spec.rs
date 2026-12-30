@@ -1477,6 +1477,43 @@ pub fn outline_of(bot_type: &str) -> Outline {
     }
 }
 
+/// A shape's outline read into polygons: its body's subpaths and, piece by piece ([`part_pieces`]), its parts'.
+#[derive(Debug, PartialEq)]
+pub struct OutlinePolys {
+    pub body: Vec<Vec<[f64; 2]>>,
+    pub parts: Vec<Vec<Vec<[f64; 2]>>>,
+}
+
+/// [`outline_of`]'s body and parts as polygons, read from their SVG text once per shape and kept, so a redraw reads
+/// no outline again. A name that is no shape takes the first preset's, as `outline_of` does.
+pub fn outline_polys(bot_type: &str) -> std::sync::Arc<OutlinePolys> {
+    static CACHE: OnceLock<Mutex<HashMap<String, std::sync::Arc<OutlinePolys>>>> = OnceLock::new();
+    let key = if locust_bot(bot_type).is_some() || preset_of(bot_type).is_some() {
+        bot_type
+    } else {
+        BOT_AVATAR_PRESETS[0].id
+    };
+    let cache = CACHE.get_or_init(Default::default);
+    if let Ok(guard) = cache.lock()
+        && let Some(found) = guard.get(key)
+    {
+        return found.clone();
+    }
+    let outline = outline_of(key);
+    let polys = std::sync::Arc::new(OutlinePolys {
+        body: parse_svg_subpaths(&outline.body),
+        parts: outline
+            .parts
+            .as_deref()
+            .map(|p| part_pieces(p).into_iter().map(parse_svg_subpaths).collect())
+            .unwrap_or_default(),
+    });
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(key.to_owned(), polys.clone());
+    }
+    polys
+}
+
 /// Splits multi-piece `parts` paths on every `M` command so each piece extrudes separately.
 pub fn part_pieces(parts: &str) -> Vec<&str> {
     let mut result = Vec::new();
@@ -1698,8 +1735,21 @@ fn push_svg_arc(
     }
 }
 
+#[cfg(any(test, feature = "test-hooks"))]
+thread_local! {
+    static SVG_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many SVG paths this thread has read into polygons, for the tests that count what a redraw costs.
+#[cfg(any(test, feature = "test-hooks"))]
+pub fn svg_parses() -> usize {
+    SVG_PARSES.with(|c| c.get())
+}
+
 /// Parses an SVG path string into closed polygon subpaths.
 pub fn parse_svg_subpaths(d: &str) -> Vec<Vec<[f64; 2]>> {
+    #[cfg(any(test, feature = "test-hooks"))]
+    SVG_PARSES.with(|c| c.set(c.get() + 1));
     let tokens = tokenize_svg_path(d);
     let mut subpaths: Vec<Vec<[f64; 2]>> = Vec::new();
     let mut cur: Vec<[f64; 2]> = Vec::new();
@@ -2648,6 +2698,19 @@ mod tests {
     // -----------------------------------------------------------------------
     // Additional checks for all 23 shapes, visors, colors, and sizes
     // -----------------------------------------------------------------------
+
+    #[test]
+    fn kept_outline_polygons_are_the_ones_read_from_the_text() {
+        for shape in BOT_SHAPES.iter().copied().chain(["no-such-shape", ""]) {
+            let outline = outline_of(shape);
+            let kept = outline_polys(shape);
+            assert_eq!(kept.body, parse_svg_subpaths(&outline.body), "{shape}");
+            let parts: Vec<_> = outline.parts.as_deref().map(|p| part_pieces(p).into_iter().map(parse_svg_subpaths).collect()).unwrap_or_default();
+            assert_eq!(kept.parts, parts, "{shape}");
+            assert!(std::sync::Arc::ptr_eq(&kept, &outline_polys(shape)), "{shape} is read once");
+        }
+        assert!(!outline_polys("hopper").parts.is_empty());
+    }
 
     #[test]
     fn all_23_shapes_parse_and_fit_visors() {

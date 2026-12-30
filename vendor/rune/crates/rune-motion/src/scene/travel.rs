@@ -90,7 +90,7 @@ impl Scene {
         let Some(path) = self.nodes[i].path else { return };
         self.end_path(i);
         self.track_set(i, prop::FRAME, path.end_local);
-        self.nodes[i].dirty = true;
+        self.mark(i);
     }
 
     /// Node `i`'s root-space edges from its layout under its parent's presented origin, as if
@@ -125,7 +125,7 @@ impl Scene {
         if self.nodes[i].tracks[prop::FRAME.id.0 as usize].is_some() {
             self.track_set(i, prop::FRAME, end_local);
         }
-        self.nodes[i].dirty = true;
+        self.mark(i);
     }
 
     pub(super) fn end_path(&mut self, i: usize) {

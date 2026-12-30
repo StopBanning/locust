@@ -567,3 +567,146 @@ fn a_node_without_a_presence_track_still_fades_out() {
     }
     assert!(gone);
 }
+
+/// `lists` scrolling lists, the first of ten rows and the others of `rows` rows, each row a box
+/// holding a label: every node has a parent but the lists' roots.
+fn lists(lists: u64, rows: u64) -> (Scene, Vec<NodeId>) {
+    let mut s = Scene::new();
+    let mut roots = Vec::new();
+    let mut next = 1;
+    for l in 0..lists {
+        let list = NodeId(next);
+        next += 1;
+        s.insert(list, spec(300.0 * l as f32, 0.0, 280.0, 40.0 * rows as f32), Mount::Initial);
+        roots.push(list);
+        for r in 0..if l == 0 { 10 } else { rows } {
+            let row = NodeId(next);
+            s.insert(row, spec(0.0, 40.0 * r as f32, 280.0, 36.0).parent(list), Mount::Initial);
+            s.insert(NodeId(next + 1), spec(8.0, 8.0, 200.0, 20.0).parent(row), Mount::Initial);
+            next += 2;
+        }
+    }
+    s.frame_at(0.0);
+    (s, roots)
+}
+
+fn walked(f: impl FnOnce()) -> u64 {
+    let before = rune_motion::scene_walk_steps();
+    f();
+    rune_motion::scene_walk_steps() - before
+}
+
+#[test]
+fn a_frame_in_which_nothing_changed_does_not_walk_the_scene() {
+    let quiet = |n| {
+        let (mut s, _) = lists(4, n);
+        walked(|| {
+            for k in 1..=10 {
+                let out = s.frame_at(k as f64 / HZ);
+                assert!(out.changed.is_empty() && !out.animating);
+                s.present();
+            }
+        })
+    };
+    let (small, big) = (quiet(50), quiet(200));
+    eprintln!("quiet frames: {small} nodes visited at 50 rows a list, {big} at 200");
+    assert!(big <= small + 8, "a scene four times as large took {big} steps against {small}");
+}
+
+#[test]
+fn scrolling_one_list_presents_that_list_and_walks_no_other() {
+    let scrolled = |n| {
+        let (mut s, roots) = lists(8, n);
+        let first = roots[0];
+        walked(|| {
+            for k in 1..=10 {
+                s.set(first, prop::OFFSET, Vec2::new(0.0, -3.0 * k as f32));
+                let out = s.frame_at(k as f64 / HZ);
+                assert_eq!(out.changed.first().map(|p| p.node), Some(first), "frame {k}");
+                // Then the scroll moves once more in the same frame, as a scroll offset worked
+                // out from what that frame moved does.
+                s.set(first, prop::OFFSET, Vec2::new(0.0, -3.0 * k as f32 - 1.0));
+                s.present();
+            }
+        })
+    };
+    let (small, big) = (scrolled(30), scrolled(120));
+    eprintln!("scrolling: {small} nodes visited at 30 rows a list, {big} at 120");
+    assert!(big < 2 * small, "lists four times as long took {big} steps against {small}");
+}
+
+/// Small numbers from a fixed seed.
+struct Dice(u64);
+impl Dice {
+    fn next(&mut self, below: u64) -> u64 {
+        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (self.0 >> 33) % below
+    }
+}
+
+fn both(a: &mut Scene, b: &mut Scene, f: impl Fn(&mut Scene)) {
+    f(a);
+    f(b);
+}
+
+#[test]
+fn presenting_from_marked_nodes_presents_what_walking_every_node_did() {
+    for seed in 1..=12 {
+        let mut dice = Dice(seed);
+        let (mut walked, mut marked) = (Scene::new(), Scene::new());
+        let mut alive: Vec<u64> = Vec::new();
+        let mut next = 1;
+        for step in 0..160 {
+            alive.retain(|&a| marked.contains(NodeId(a)));
+            assert!(alive.iter().all(|&a| walked.contains(NodeId(a))), "seed {seed} step {step}: the same nodes");
+            let op = dice.next(12);
+            let pick = (!alive.is_empty()).then(|| alive[dice.next(alive.len() as u64) as usize]);
+            let (x, y) = (dice.next(400) as f32, dice.next(300) as f32);
+            match (op, pick) {
+                (0..=2, _) | (_, None) => {
+                    let parent = pick.filter(|_| dice.next(3) > 0);
+                    let mount = if dice.next(2) == 0 { Mount::Initial } else { Mount::Animated };
+                    let mut spec = spec(x, y, 60.0 + x / 4.0, 20.0);
+                    if let Some(p) = parent { spec = spec.parent(NodeId(p)); }
+                    let id = NodeId(next);
+                    both(&mut walked, &mut marked, |s| s.insert(id, spec.clone(), mount));
+                    alive.push(next);
+                    next += 1;
+                }
+                (3, Some(id)) => {
+                    both(&mut walked, &mut marked, |s| s.remove(NodeId(id)));
+                    alive.retain(|&a| a != id);
+                }
+                (4, Some(id)) => both(&mut walked, &mut marked, |s| s.set_frame(NodeId(id), Rect::new(x, y, 80.0, 24.0), Spring::new(0.3, 0.1))),
+                (5, Some(id)) => both(&mut walked, &mut marked, |s| s.set_frame(NodeId(id), Rect::new(x, y, 80.0, 24.0), LayoutAnim::INSTANT)),
+                (6, Some(id)) => both(&mut walked, &mut marked, |s| s.set(NodeId(id), prop::OFFSET, Vec2::new(0.0, -y))),
+                (7, Some(id)) => both(&mut walked, &mut marked, |s| s.animate(NodeId(id), prop::OPACITY, x / 400.0, Spring::new(0.2, 0.0))),
+                (8, Some(id)) => both(&mut walked, &mut marked, |s| s.set_ride_trailing(NodeId(id), y > 150.0)),
+                (9, _) => { let scale = [1.0, 1.5, 2.0][dice.next(3) as usize]; both(&mut walked, &mut marked, |s| s.set_pixel_scale(scale)); }
+                (10, Some(id)) => both(&mut walked, &mut marked, |s| s.set(NodeId(id), prop::SCALE, 0.5 + x / 400.0)),
+                _ => {}
+            }
+            if dice.next(3) == 0 {
+                let t = step as f64 / HZ;
+                rune_motion::set_plain_scene_walk(true);
+                let shown = |out: rune_motion::FrameOutput<'_>| format!("{:?} {:?} {}", out.changed, out.exited, out.animating);
+                let a = shown(walked.frame_at(t));
+                rune_motion::set_plain_scene_walk(false);
+                let b = shown(marked.frame_at(t));
+                assert_eq!(a, b, "seed {seed} step {step}: frame");
+                if dice.next(2) == 0 {
+                    if let Some(id) = pick.filter(|id| alive.contains(id)) {
+                        both(&mut walked, &mut marked, |s| s.set(NodeId(id), prop::OFFSET, Vec2::new(0.0, -x)));
+                    }
+                    rune_motion::set_plain_scene_walk(true);
+                    walked.present();
+                    rune_motion::set_plain_scene_walk(false);
+                    marked.present();
+                    for &id in &alive {
+                        assert_eq!(walked.presented(NodeId(id)), marked.presented(NodeId(id)), "seed {seed} step {step}: present {id}");
+                    }
+                }
+            }
+        }
+    }
+}

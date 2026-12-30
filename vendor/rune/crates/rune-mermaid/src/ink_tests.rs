@@ -131,3 +131,76 @@ fn hover_traces_light_in_opaque_ink_too() {
     assert!(strokes.clone().count() >= 3);
     assert!(strokes.into_iter().all(|a| a == 1.0));
 }
+
+/// The colour each op takes, found the plain way: every fill drawn before it that holds its point, over the surface.
+fn flattened_by_hand(ops: &[Op], surface: Color) -> Vec<Color> {
+    let translucent = |c: Color| c.a > 0.0 && c.a < 1.0;
+    let inks: Vec<Color> = ops.iter().filter_map(|op| match op {
+        Op::Stroke { color, .. } if translucent(*color) => Some(*color),
+        _ => None,
+    }).collect();
+    let point = |points: &[[f32; 2]], closed: bool| if closed {
+        let n = points.len() as f32;
+        let s = points.iter().fold([0.0, 0.0], |s, p| [s[0] + p[0], s[1] + p[1]]);
+        [s[0] / n, s[1] / n]
+    } else if points.len() % 2 == 0 {
+        lerp(points[points.len() / 2 - 1], points[points.len() / 2], 0.5)
+    } else {
+        points[points.len() / 2]
+    };
+    let under = |p: [f32; 2], at: usize, own: Option<&[[f32; 2]]>| ops[..at].iter().fold(surface, |u, op| match op {
+        Op::Fill(points, c) if !inks.contains(c) && own != Some(&points[..]) && inside_count(points, p) == 1 => over(*c, u),
+        _ => u,
+    });
+    ops.iter().enumerate().map(|(i, op)| match op {
+        Op::Stroke { points, closed, color, .. } if translucent(*color) => over(*color, under(point(points, *closed), i, closed.then_some(&points[..]))),
+        Op::Fill(points, color) if inks.contains(color) => over(*color, under(point(points, true), i, None)),
+        Op::Fill(_, c) | Op::Stroke { color: c, .. } => *c,
+    }).collect()
+}
+
+#[test]
+fn a_line_looks_only_at_the_fills_near_it_for_its_colour() {
+    // Hundreds of tints, cards, outlines, lines and heads scattered over a wide drawing take the same colours as
+    // when each looked at every fill drawn before it.
+    let surface = Color { r: 0.1, g: 0.12, b: 0.14, a: 1.0 };
+    let (tint, card, ink) = (Color::WHITE.alpha(0.06), Color { r: 0.2, g: 0.3, b: 0.4, a: 0.9 }, Color::WHITE.alpha(0.42));
+    let mut seed = 7u32;
+    let mut next = move |n: f32| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 8) as f32 / (1u32 << 24) as f32 * n
+    };
+    let mut c = Canvas::default();
+    c.fill(vec![[-50.0, -50.0], [6000.0, -50.0], [6000.0, 900.0], [-50.0, 900.0]], tint);
+    for _ in 0..400 {
+        let (x, y, w, h) = (next(5800.0), next(800.0), 4.0 + next(300.0), 4.0 + next(120.0));
+        let rect = vec![[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
+        match next(4.0) as usize {
+            0 => c.fill(rect, tint),
+            1 => c.shape(rect, card, ink, 1.0),
+            2 => c.stroke(vec![[x, y], [x + w / 2.0, y + h], [x + w, y + h / 3.0]], false, 1.0, ink),
+            _ => c.fill(vec![[x, y], [x + 8.0, y + 4.0], [x, y + 8.0]], ink),
+        }
+    }
+    c.stroke(vec![[f32::NAN, 0.0], [1.0, f32::NAN]], false, 1.0, ink);
+    let want = flattened_by_hand(&c.ops, surface);
+    super::AREA_CHECKS.with(|n| n.set(0));
+    flatten(&mut c.ops, &mut [], surface);
+    let checks = super::AREA_CHECKS.with(|n| n.get());
+    let got: Vec<Color> = c.ops.iter().map(|op| match op {
+        Op::Fill(_, c) | Op::Stroke { color: c, .. } => *c,
+    }).collect();
+    assert_eq!(got, want);
+    // Each of some 500 lines and heads used to look at every one of some 300 fills drawn before it.
+    assert!(checks < 20 * c.ops.len(), "{checks} fills looked at for {} ops", c.ops.len());
+
+    // An erDiagram four times as long looks at about four times as many fills, not sixteen.
+    let er = |n: usize| (0..n).fold(String::from("erDiagram\n"), |s, i| s + &format!("E{i} {{\n  string a{i}\n  int b{i}\n}}\nE{i} ||--o{{ E{} : has\n", i + 1));
+    let count = |src: &str| {
+        super::AREA_CHECKS.with(|n| n.set(0));
+        assert!(scene(src, &DiagramStyle::neutral(true), None).is_some());
+        super::AREA_CHECKS.with(|n| n.get())
+    };
+    let (short, long) = (count(&er(40)), count(&er(160)));
+    assert!(long <= 6 * short, "{short} fills looked at for 40 entities, {long} for 160");
+}
