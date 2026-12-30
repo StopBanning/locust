@@ -213,6 +213,13 @@ fn parse_groups_value(file: &Value) -> Result<ListedGroups, String> {
     {
         return Err(GROUPS_UNREADABLE.into());
     }
+    // Projects, members or left conversations kept in another shape are not read as none: the next save would write
+    // over them.
+    if file.get("groups").is_some_and(|v| !v.is_array() && !v.is_null())
+        || ["members", "left"].iter().any(|key| file.get(*key).is_some_and(|v| !v.is_object() && !v.is_null()))
+    {
+        return Err(GROUPS_UNREADABLE.into());
+    }
     let mut groups = Vec::new();
     for entry in file
         .get("groups")
