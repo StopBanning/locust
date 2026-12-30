@@ -68,3 +68,19 @@ fn every_prefix_draws_or_falls_back_without_panicking() {
         false,
     );
 }
+
+// classDiagram.jison `note "text"` and `note for Class "text"`: classDb.ts draws each as a note, the second joined to
+// its class by a dotted line (Mermaid's documentation). They were read and left out, so the words never showed.
+#[test]
+fn notes_are_drawn_beside_the_diagram_and_their_class() {
+    let s = crate::scene(
+        "classDiagram\n    note \"This is a general note\"\n    note for MyClass \"This is a note for a class\"\n    class MyClass{\n    }",
+        &DiagramStyle::neutral(false),
+        None,
+    )
+    .unwrap();
+    let texts: Vec<&str> = s.labels.iter().map(|l| l.text.as_str()).collect();
+    for t in ["This is a general note", "This is a note for a class", "MyClass"] {
+        assert!(texts.contains(&t), "{t} in {texts:?}");
+    }
+}
