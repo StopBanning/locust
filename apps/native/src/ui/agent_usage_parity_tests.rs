@@ -30,9 +30,9 @@ fn usage_card_orders_the_fuller_window_first_and_prints_its_reset() {
     ));
     let by_key = |key| el.iter().find(|el| el.key.as_deref() == Some(key)).unwrap();
     assert_eq!(by_key("usage-meter-0-name").text.as_deref(), Some("5-hour"));
-    assert_eq!(by_key("usage-meter-0-figure").text.as_deref(), Some("35%"));
+    assert_eq!(by_key("usage-meter-0-figure").text.as_deref(), Some("35% used"));
     assert_eq!(by_key("usage-meter-1-name").text.as_deref(), Some("7-day"));
-    assert_eq!(by_key("usage-meter-1-figure").text.as_deref(), Some("12%"));
+    assert_eq!(by_key("usage-meter-1-figure").text.as_deref(), Some("12% used"));
     let resets: Vec<&str> = el.iter().filter_map(|el| el.text.as_deref()).filter(|t| t.starts_with("resets ")).collect();
     let reset = chrono::DateTime::parse_from_rfc3339("2026-10-10T15:00:00Z").unwrap().with_timezone(&chrono::Local);
     let same_day = reset.date_naive() == now().with_timezone(&chrono::Local).date_naive();
@@ -48,7 +48,7 @@ fn an_account_card_has_its_name_state_and_both_figures() {
         .into_iter()
         .filter_map(|el| el.text)
         .collect::<Vec<_>>();
-    for word in ["Claude Code", "Ready · 2.1.283", "35%", "12%"] {
+    for word in ["Claude Code", "Ready · 2.1.283", "35% used", "12% used"] {
         assert!(words.iter().any(|t| t == word), "{word}: {words:?}");
     }
 }
@@ -108,7 +108,7 @@ fn a_reset_window_drops_its_old_bar_but_keeps_the_other_window_and_reading_time(
         "{words:?}"
     );
     assert!(
-        words.contains(&"66%") && !words.contains(&"20%"),
+        words.contains(&"66% used") && !words.contains(&"20% used"),
         "{words:?}"
     );
     assert!(

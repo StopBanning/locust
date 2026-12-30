@@ -90,9 +90,9 @@ fn usage_details_shows_the_latest_short_window_for_the_right_account() {
 
     assert!(has_text(&rt, "Claude Code · Work"), "the named account owns the newer reading");
     assert!(has_text(&rt, "Claude Code"));
-    assert!(has_text(&rt, "65% left") && has_text(&rt, "88% left"), "shown figures are quota left");
-    assert!(!has_text(&rt, "10% left"), "the older remembered reading must not win");
-    assert!(has_text(&rt, "reset since") && !has_text(&rt, "80% left"), "expired readings do not show a live quota");
+    assert!(has_text(&rt, "35% used") && has_text(&rt, "12% used"), "shown figures are quota used");
+    assert!(!has_text(&rt, "90% used"), "the older remembered reading must not win");
+    assert!(has_text(&rt, "reset since") && !has_text(&rt, "20% used"), "expired readings do not show a live quota");
 
     let tree = rt.accessibility_json();
     let mut used: Vec<_> = a11y_meter(&tree, "5-hour window used").into_iter()

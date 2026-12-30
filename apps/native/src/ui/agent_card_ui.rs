@@ -215,9 +215,8 @@ pub(super) fn settings_meters(l: &crate::look::controls::Look, said: &str, now: 
             .child(el().key(format!("{key}-fill"))
                 .w_frac(window.percent.min(100) as f32 / 100.0).h(SETTINGS_METER_BAR_HEIGHT)
                 .radius(crate::look::shape::USAGE_METER_FILL).fill(bar_colour(l, tone)));
-        let remaining = window.remaining.unwrap_or(100u32.saturating_sub(window.percent));
         meters = meters.child(row.child(bar).child(
-            text(format!("{remaining}% left")).key(format!("{key}-figure")).font(figure_font).color(figure_ink)
+            text(format!("{}{}", window.percent, locust_core::usage::USAGE_PERCENT_USED)).key(format!("{key}-figure")).font(figure_font).color(figure_ink)
         ));
     }
     meters.children(usage_read_of(said).map(|read| {

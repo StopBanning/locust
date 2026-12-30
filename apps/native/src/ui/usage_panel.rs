@@ -4,7 +4,7 @@ use super::*;
 use crate::context_usage::compact_count;
 use crate::usage::{
     self, USAGE_ACTIVITY, USAGE_ADDING, USAGE_COUNTED, USAGE_FOOT_TITLE, USAGE_LIMITS,
-    USAGE_LIMITS_EMPTY, USAGE_LIMITS_NOTE, USAGE_MODELS, USAGE_MODELS_NOTE, USAGE_PERCENT_LEFT,
+    USAGE_LIMITS_EMPTY, USAGE_LIMITS_NOTE, USAGE_MODELS, USAGE_MODELS_NOTE, USAGE_PERCENT_USED,
     USAGE_READ_FAIL, USAGE_RESET_SINCE, USAGE_SUBTITLE, USAGE_TITLE, UsageRange, UsageSummary,
     cached_text, paid_by, range_phrase, share_of, spent_sentence,
     streak_text, total_tokens, usage_summary,
@@ -397,7 +397,7 @@ fn footer(summary: Option<&UsageSummary>, l: &crate::look::controls::Look) -> El
 }
 
 /// UsageDialog.tsx's Limits section. The account key stays separate from the display name; it never identifies a
-/// different account's readings. A meter shows used quota, while the number beside it says what is left.
+/// different account's readings. A meter and the number beside it both say what is used.
 #[cfg(test)]
 fn plan_limit(s: &State, p: &Palette, key: &str, reading: &str, now: chrono::DateTime<chrono::Utc>) -> El {
     limit_card(s, p, key, reading, usage_windows_of(reading, now), now)
@@ -437,8 +437,7 @@ fn plan_meter(l: &crate::look::controls::Look, account_key: &str, window: UsageW
     // UsageDialog.tsx:150–173 and shell.css:24104–24163. Text is the UI face, not mono; digits are tabular.
     let mut chars = window.name.chars();
     let name: String = chars.next().into_iter().flat_map(char::to_uppercase).chain(chars).collect();
-    let left = window.remaining.unwrap_or(100 - window.percent);
-    let figure = if window.expired { USAGE_RESET_SINCE.to_owned() } else { format!("{left}{USAGE_PERCENT_LEFT}") };
+    let figure = if window.expired { USAGE_RESET_SINCE.to_owned() } else { format!("{}{USAGE_PERCENT_USED}", window.percent) };
     let key = format!("{account_key}-{}", window.name);
     let mut line = col().gap(6.0).w_full().child(
         row().key(format!("{key}-head")).w_full().gap(12.0).items_baseline()

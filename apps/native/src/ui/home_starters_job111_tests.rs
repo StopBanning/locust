@@ -159,7 +159,7 @@ fn home_account_marks_name_only_their_own_usage_and_open_the_real_card() {
     rt.pointer_move(x, y);
     for _ in 0..5 { rt.frame(0.04); }
     assert!(rt.find("home-agents-mark-claude-details").is_some());
-    assert_eq!(shape(&rt, "usage-meter-0-figure").text.as_deref(), Some("35%"));
+    assert_eq!(shape(&rt, "usage-meter-0-figure").text.as_deref(), Some("35% used"));
     let (x, y) = rt.find("home-agents-mark-codex").unwrap();
     rt.pointer_move(x, y);
     for _ in 0..5 { rt.frame(0.04); }

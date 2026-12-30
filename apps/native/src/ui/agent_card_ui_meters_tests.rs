@@ -41,16 +41,16 @@ fn hovering_the_model_chip_draws_the_usage_meters_with_their_own_tones_and_readi
         "{tooltip}"
     );
     assert!(
-        tooltip.contains("15% of the 5-hour window left"),
+        tooltip.contains("85% of the 5-hour window"),
         "{tooltip}"
     );
 
     let l = crate::look::controls::Look::new(true);
     let weekly = by_key("usage-meter-0-figure");
     let pressing = by_key("usage-meter-1-figure");
-    assert_eq!(weekly.text.as_deref(), Some("64%"));
+    assert_eq!(weekly.text.as_deref(), Some("64% used"));
     assert_eq!(weekly.text_color, Some(l.c("text-secondary")));
-    assert_eq!(pressing.text.as_deref(), Some("15% left"));
+    assert_eq!(pressing.text.as_deref(), Some("85% used"));
     // shell.css:6894–6922 at 3f8b2e0b2: secondary numerals, amber warning on the fill only.
     assert_eq!(pressing.text_color, Some(l.c("text-secondary")));
     assert_eq!(by_key("usage-meter-1-fill").fill, l.c("amber"));
@@ -120,9 +120,9 @@ fn say_what_is_left_when_the_runtime_reported_what_it_used() {
     );
     rt.frame(0.0);
     let words: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
-    assert!(words.iter().any(|w| w == "67% left"), "{words:?}");
-    assert!(words.iter().any(|w| w == "100% left"), "{words:?}");
-    assert!(!words.iter().any(|w| w.contains("% used")), "the same bar in one language: {words:?}");
+    assert!(words.iter().any(|w| w == "33% used"), "{words:?}");
+    assert!(words.iter().any(|w| w == "0% used"), "{words:?}");
+    assert!(!words.iter().any(|w| w.contains("% left")), "the same bar in one language: {words:?}");
 }
 
 // case: is quiet with room left, and wears its amber dot from 80% -- as before the rings

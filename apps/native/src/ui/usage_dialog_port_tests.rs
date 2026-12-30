@@ -186,7 +186,7 @@ fn a_non_claude_or_codex_runtime_has_the_named_meter_and_read_receipt() {
     let rt = window(s);
     assert!(words(&rt).iter().any(|text| text == "OpenCode"));
     assert!(words(&rt).iter().any(|text| text == "Codex CLI"), "Limits uses Electron's full runtime name");
-    assert!(words(&rt).iter().any(|text| text == "60% left"));
+    assert!(words(&rt).iter().any(|text| text == "40% used"));
     assert!(words(&rt).iter().any(|text| text.starts_with("Resets ")));
     assert!(words(&rt).iter().any(|text| text.starts_with("Read from your account at ")));
     assert!(named(&rt.accessibility_json(), "meter", "5-hour window used").is_some());
@@ -296,7 +296,7 @@ fn a_limit_whose_reset_passes_updates_on_the_next_render_of_the_open_dialog() {
         (1215.0, 800.0), Env::new(true, 1.0));
     rt.frame(0.0);
     let has = |rt: &Runtime<State>, text| rt.elements().iter().any(|e| e.text.as_deref() == Some(text));
-    assert!(has(&rt, "0% left"));
+    assert!(has(&rt, "100% used"));
     assert!(rt.elements().iter().any(|e| e.role == "meter"));
     CLOCK.set(CLOCK.get() + chrono::Duration::minutes(2));
     rt.invalidate();
