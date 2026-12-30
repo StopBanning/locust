@@ -106,7 +106,7 @@ pub(crate) fn cloud_exec_event(line: &str) -> Option<CloudExecEvent> {
         }
         "item.completed" if event["item"]["type"] == "reasoning" => {
             let item = &event["item"];
-            let parts = |key: &str| item[key].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>();
+            let parts = |key: &str| item[key].as_array().into_iter().flatten().filter_map(serde_json::Value::as_str).collect::<Vec<_>>();
             let thought = [item["text"].as_str().into_iter().collect(), parts("summary"), parts("content")].concat().into_iter()
                 .filter(|words| !words.trim().is_empty()).collect::<Vec<_>>().join("\n\n");
             (!thought.is_empty()).then_some(CloudExecEvent::Thought(thought))
