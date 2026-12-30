@@ -221,6 +221,7 @@ fn what_a_cloud_task_cannot_take_is_refused_before_anything_starts() {
 /// The window asks its engine over a socket: that it is a cloud task has to arrive with the words.
 #[test]
 fn a_cloud_task_sent_over_the_engines_socket_still_goes_to_the_cloud() {
+    use crate::engine_api::EngineApi;
     use std::io::{BufRead, BufReader, Write};
     let rig = Rig::new();
     rig.codex(&[line("thread", ""), line("turn.started", ""), line("say", "Done"), line("turn.completed", "")].concat(), "");
