@@ -1580,6 +1580,30 @@ fn a_message_whose_place_cannot_be_saved_waits() {
     assert_eq!(events.offset(), Some(42));
 }
 
+/// The organization turns chat off while a place is being refused by the disk. On again, the message is still asked for.
+#[test]
+fn a_place_refused_while_the_link_stops_is_asked_for_again() {
+    let h = make_harness("place-refused-stopping", two_mates());
+    pair_chat(&h);
+    let before = h.app.events.lock().unwrap().clone().unwrap();
+    let now = h.clock.load(Ordering::SeqCst);
+    before.set_offset(41);
+    let blocked = h.dir.join("fake-chat.json.tmp");
+    std::fs::create_dir(&blocked).unwrap();
+    let link = h.link.clone();
+    crate::chat_link::WRITING_THE_PLACE.with(|hook| *hook.borrow_mut() = Some(Box::new(move || link.stop_as_refused("Disabled by org.".into()))));
+    assert!(!before.message_at(incoming("user_1", "chat_1", "q", Some("/ada go"), now), 42));
+    assert_eq!(before.offset(), None, "the old look is over");
+    assert!(h.started.lock().unwrap().is_empty());
+
+    std::fs::remove_dir(&blocked).unwrap();
+    h.link.start_if_allowed();
+    let after = h.app.events.lock().unwrap().clone().unwrap();
+    assert_eq!(after.offset(), Some(41), "the message nobody took is asked for again");
+    assert!(after.message_at(incoming("user_1", "chat_1", "q", Some("/ada go"), now), 42));
+    assert_eq!(h.started.lock().unwrap().len(), 1);
+}
+
 /// Each good look at the chat asks for the answers that waited: a second look does not send past the first.
 #[test]
 fn a_second_look_does_not_send_a_later_answer_past_an_earlier_one() {

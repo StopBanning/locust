@@ -426,6 +426,8 @@ impl State {
 thread_local! {
     /// Called once by this test's thread as it comes to wait for its turn.
     pub(crate) static AT_THE_GATE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+    /// Called once by this test's thread as it writes its place in the chat.
+    pub(crate) static WRITING_THE_PLACE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     /// How often a link started by this test's thread looks at the refusal and its commands.
     static TICKER: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::from_secs(60)) };
 }
@@ -526,28 +528,14 @@ impl EventsAdapter {
         if self.stopped.is_stopped() {
             return true;
         }
-        if next.is_some_and(|next| !self.save_offset(next)) {
-            return false;
+        match next.map(|next| link.persist_place(next, |state| self.current(state))) {
+            Some(Err(_)) => return false,
+            // The link was let go meanwhile, so its place did not move: whoever looks next is given this one again.
+            Some(Ok(false)) => return true,
+            Some(Ok(true)) | None => {}
         }
         take(&link);
         true
-    }
-
-    /// Moves the place in the chat, on disk too. A place the disk refused is put back.
-    fn save_offset(&self, offset: i64) -> bool {
-        let Some(link) = self.link.upgrade() else { return true };
-        let before = {
-            let mut s = crate::invariants::lock(&link.state);
-            if !self.current(&s) { return true; }
-            let Some(sv) = s.saved.as_mut() else { return true };
-            sv.offset.replace(offset)
-        };
-        if link.persist_snapshot(None).is_ok() { return true; }
-        let mut s = crate::invariants::lock(&link.state);
-        if self.current(&s) && let Some(sv) = s.saved.as_mut() && sv.offset == Some(offset) {
-            sv.offset = before;
-        }
-        false
     }
 }
 
@@ -679,7 +667,9 @@ impl ChatEvents for EventsAdapter {
     }
 
     fn set_offset(&self, offset: i64) {
-        self.save_offset(offset);
+        if let Some(link) = self.link.upgrade() {
+            let _ = link.persist_place(offset, |state| self.current(state));
+        }
     }
 }
 
@@ -1230,6 +1220,29 @@ impl ChatLink {
         }
     }
 
+    /// Moves the place in the chat: on disk first, and only then for the next look. A place nobody could save is never
+    /// asked past, whatever becomes of the link while it is written. False when the link is not `current` any more.
+    fn persist_place(&self, offset: i64, current: impl Fn(&State) -> bool) -> std::io::Result<bool> {
+        let _guard = crate::invariants::gate(&self.persist_lock);
+        let mut moved = {
+            let s = crate::invariants::lock(&self.state);
+            if !current(&s) { return Ok(false); }
+            let Some(saved) = s.saved.clone() else { return Ok(true) };
+            saved
+        };
+        moved.offset = Some(offset);
+        #[cfg(test)]
+        if let Some(writing) = WRITING_THE_PLACE.with(|hook| hook.borrow_mut().take()) {
+            writing();
+        }
+        write_private_file(&self.file, &saved_to_json(&moved).to_string())?;
+        // Whatever else changed meanwhile waits for this lock to be written, with this place in it.
+        if let Some(saved) = crate::invariants::lock(&self.state).saved.as_mut().filter(|saved| saved.bot == moved.bot) {
+            saved.offset = Some(offset);
+        }
+        Ok(true)
+    }
+
     pub fn keeps_key(&self) -> bool {
         let Ok(text) = std::fs::read_to_string(&self.file) else {
             return false;
@@ -1629,14 +1642,7 @@ impl ChatLink {
                 let Some(link) = weak.upgrade() else { return };
                 let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     if let Some(refused) = (link.options.refusal)() {
-                        {
-                            let mut s = crate::invariants::lock(&link.state);
-                            s.message = Some(refused);
-                            s.off_by_policy = true;
-                        }
-                        link.stop_transport();
-                        let settings = link.settings();
-                        link.emit_changed(settings);
+                        link.stop_as_refused(refused);
                         return true;
                     }
                     link.refresh_commands(false);
@@ -1648,6 +1654,17 @@ impl ChatLink {
                 }
             }
         });
+    }
+
+    /// The organization turned chat off: the link stops and says why, until it is allowed again.
+    pub(crate) fn stop_as_refused(&self, refused: String) {
+        {
+            let mut s = crate::invariants::lock(&self.state);
+            s.message = Some(refused);
+            s.off_by_policy = true;
+        }
+        self.stop_transport();
+        self.emit_changed(self.settings());
     }
 
     fn send_raw(&self, text: &str, extra: ChatSendExtra) -> Option<String> {

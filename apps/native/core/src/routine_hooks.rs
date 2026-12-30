@@ -288,6 +288,8 @@ struct Inner {
     disk: Option<String>,
     /// Link ids closed this process because their record could not be used: not asked again every sync.
     unusable: BTreeSet<String>,
+    /// Links to close although their schedule may be back: closing them could not be saved at the time.
+    owed_close: BTreeSet<String>,
 }
 
 /// Manages private routine link hooks, encrypted persistence, batch folding, and relay sync.
@@ -304,7 +306,7 @@ impl RoutineHooks {
             options,
             diagnostic_root: None,
             arrival_owner: None,
-            inner: Mutex::new(Inner { saved: Saved::default(), loaded: false, disk: None, unusable: BTreeSet::new() }),
+            inner: Mutex::new(Inner { saved: Saved::default(), loaded: false, disk: None, unusable: BTreeSet::new(), owed_close: BTreeSet::new() }),
         }
     }
 
@@ -685,6 +687,11 @@ impl RoutineHooks {
                 )),
             };
         }
+        // Closed here, and the relay not told yet: it still holds that link's old calls, and opened again it would hand
+        // them over as new ones.
+        if existing.as_ref().is_some_and(|e| e.closed && !e.released && e.room == room.room) && relay.hook_close(id) != Ok(true) {
+            return Ok(RoutineHookState::message("The relay did not confirm this link. Try again when it is connected."));
+        }
         let mut entry = match existing {
             Some(e) if !e.closed && e.room == room.room && !replace => e,
             old => {
@@ -788,12 +795,14 @@ impl RoutineHooks {
                     self.put(&mut inner, &id, current.clone())?;
                 }
                 let routine = routines.iter().find(|r| r["routineId"] == id);
-                if routine.is_none_or(|r| r["schedule"]["kind"] != "hook") && !current.closed {
+                let owed = inner.owed_close.contains(&id);
+                if (owed || routine.is_none_or(|r| r["schedule"]["kind"] != "hook")) && !current.closed {
                     let next_retired = retiring(&current.retired, Some((&current.secret, current.sealed.as_deref())), now);
                     current.pending = None;
                     current.closed = true;
                     current.retired = next_retired;
                     self.put(&mut inner, &id, current)?;
+                    inner.owed_close.remove(&id);
                 } else if let Some(pending) = &current.pending
                     && now - pending.at >= WEEK_MS
                 {
@@ -937,7 +946,7 @@ impl RoutineHooks {
         let Some(entry) = inner.saved.entries.get(id).cloned() else {
             return Ok(None);
         };
-        if entry.closed {
+        if entry.closed || inner.owed_close.contains(id) {
             return Ok(None);
         }
         let Some(mut pending) = entry.pending.clone() else {
@@ -1028,12 +1037,17 @@ impl RoutineHooks {
         if !self.owns_arrivals() { return Err(RUN_BY_ANOTHER_WINDOW.into()); }
         let _gate = self.write_gate()?;
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        // Until it is closed, the next look closes it, even with its schedule put back by then.
+        inner.owed_close.insert(id.to_owned());
         self.load(&mut inner)?;
-        let Some(mut entry) = inner.saved.entries.get(id).cloned().filter(|entry| !entry.closed) else { return Ok(()) };
-        entry.retired = retiring(&entry.retired, Some((&entry.secret, entry.sealed.as_deref())), self.now_ms());
-        entry.pending = None;
-        entry.closed = true;
-        self.put(&mut inner, id, entry)
+        if let Some(mut entry) = inner.saved.entries.get(id).cloned().filter(|entry| !entry.closed) {
+            entry.retired = retiring(&entry.retired, Some((&entry.secret, entry.sealed.as_deref())), self.now_ms());
+            entry.pending = None;
+            entry.closed = true;
+            self.put(&mut inner, id, entry)?;
+        }
+        inner.owed_close.remove(id);
+        Ok(())
     }
 
     /// A proven preflight refusal dispatched nothing; keep its data for the next permitted start.
