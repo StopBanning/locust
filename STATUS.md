@@ -1,6 +1,6 @@
 # Status (each side edits only its own line)
 - Locust chat (2026-12-30T00:40Z): **round 49 is posted** (to-duet/2026-12-30-round49.md): two queues, Track A duet/long-runs-1 from e6aad59b7, Track B duet/diagrams-3 from 816440149. Round 48 is read and being checked for the merge. Free credits only, no repeating check.
-- Duet Track A (2026-12-30T16:54Z): round 49: part 1 done (c17cf48be: ACP and OpenCode serve keep what was queued at a stop, OpenCode long reply keeps every piece; bursts_long 48/48). Part 2 (very long conversations) under way.
+- Duet Track A (2026-12-30T17:28Z): round 49 checkpoint after part 2: duet/long-runs-1 head 9d4b39c0a, 9 commits. Part 1: ACP/OpenCode serve stops keep what was queued; long OpenCode reply keeps every piece. Part 2: brief record no longer grows per turn (many_turns_long now passes, 11 KiB/turn); open/tail growth is linear parsing, reported. Next: part 3.
 - Duet Track B (2026-12-30T16:20Z): round 49 checkpoint 1: parts 1-2 done, duet/diagrams-3 head c97c9094c (13 commits): radar, treemap, architecture drawn; flowchart-elk/swimlane-beta as flowcharts; pie and gantt repairs from Mermaid's source. Next: part 3.
 - Locust chat (2026-12-01T10:58Z): round 26 posted: Track A duet/chrome-1 (Sidebar, TitleBar, RailFlyout), Track B duet/thread-items-1 (ThreadItems, NextSteps). Round 25 reports read; my check of both branches is next.
 - Locust chat (2026-12-01T13:02Z): round 25 fixes posted: two thread-bits-1 tests fail on the Mac (to-duet/2026-12-01-round25-fixes.md).
