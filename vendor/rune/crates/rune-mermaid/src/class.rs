@@ -4,9 +4,9 @@ use std::collections::HashMap;
 
 use rune::Color;
 
-use super::canvas::Scene;
+use super::canvas::{Scene, measure_balanced};
 use super::layered::Spacing;
-use super::layered_draw::{ClusterSpec, Dir, DrawNode, Edge, Head, Line, class_box, draw_layered};
+use super::layered_draw::{ClusterSpec, Dir, DrawNode, Edge, Head, Line, NodeShape, class_box, draw_layered, node_size};
 use super::{DiagramStyle, EdgeStyle, Hover, MAX_ITEMS, NodeStyle, StyleSheet, clean, clean_quoted, statements};
 
 #[derive(Debug)]
@@ -26,6 +26,14 @@ pub(crate) struct Namespace {
     pub title: String,
 }
 
+/// `note "text"`, or `note for Class "text"` joined to its class.
+#[derive(Debug)]
+pub(crate) struct Note {
+    pub text: String,
+    pub class: Option<usize>,
+    pub namespace: Option<usize>,
+}
+
 #[derive(Debug)]
 pub(crate) struct ClassDiagram {
     pub title: Option<String>,
@@ -33,6 +41,7 @@ pub(crate) struct ClassDiagram {
     pub classes: Vec<ClassNode>,
     pub edges: Vec<Edge>,
     pub namespaces: Vec<Namespace>,
+    pub notes: Vec<Note>,
 }
 
 /// Relationship tokens, longest first: `(token, start_head, end_head, line)`.
@@ -57,7 +66,7 @@ const RELS: &[(&str, Head, Head, Line)] = &[
 
 pub(crate) fn parse<'a>(header: &'a str, body: &[&'a str], rejected: &mut Option<crate::Rejected<'a>>) -> Option<ClassDiagram> {
     let mut p = Parser {
-        d: ClassDiagram { title: None, dir: Dir::Down, classes: Vec::new(), edges: Vec::new(), namespaces: Vec::new() },
+        d: ClassDiagram { title: None, dir: Dir::Down, classes: Vec::new(), edges: Vec::new(), namespaces: Vec::new(), notes: Vec::new() },
         ids: HashMap::new(),
         active_class: None,
         active_ns: None,
@@ -65,6 +74,7 @@ pub(crate) fn parse<'a>(header: &'a str, body: &[&'a str], rejected: &mut Option
         skipping: false,
         members: 0,
         over: false,
+        notes: Vec::new(),
     };
     // A statement that doesn't read is skipped (with its `{ … }` body); one past the bounds leaves
     // the whole diagram as source.
@@ -73,8 +83,9 @@ pub(crate) fn parse<'a>(header: &'a str, body: &[&'a str], rejected: &mut Option
             if p.skipping {
                 p.skipping = stmt != "}";
             } else {
-                let (classes, edges) = (p.d.classes.len(), p.d.edges.len());
+                let (classes, edges, notes) = (p.d.classes.len(), p.d.edges.len(), p.notes.len());
                 if p.statement(stmt).is_none() {
+                    p.notes.truncate(notes);
                     if p.over {
                         *rejected = Some(crate::Rejected::Limit(stmt));
                         return None;
@@ -91,7 +102,12 @@ pub(crate) fn parse<'a>(header: &'a str, body: &[&'a str], rejected: &mut Option
     for (id, &idx) in &p.ids {
         p.d.classes[idx].style = p.styles.get(id);
     }
-    (!p.d.classes.is_empty()).then_some(p.d)
+    // classDb.ts getData joins a note to its class wherever the class is declared; with no such class it stands alone.
+    for (text, class, namespace) in p.notes {
+        let class = class.and_then(|c| p.ids.get(&c).copied());
+        p.d.notes.push(Note { text, class, namespace });
+    }
+    (!p.d.classes.is_empty() || !p.d.notes.is_empty()).then_some(p.d)
 }
 
 struct Parser {
@@ -105,11 +121,13 @@ struct Parser {
     members: usize,
     /// Set once the source goes past [`MAX_ITEMS`] (or four times that in members).
     over: bool,
+    /// Notes as read: text, the class named, the namespace open.
+    notes: Vec<(String, Option<String>, Option<usize>)>,
 }
 
 impl Parser {
     fn budget(&mut self) -> Option<()> {
-        self.over |= self.d.classes.len() + self.d.edges.len() + self.d.namespaces.len() >= MAX_ITEMS;
+        self.over |= self.d.classes.len() + self.d.edges.len() + self.d.namespaces.len() + self.notes.len() * 2 >= MAX_ITEMS;
         (!self.over).then_some(())
     }
 
@@ -150,7 +168,8 @@ impl Parser {
                 self.active_ns = Some(self.d.namespaces.len() - 1);
             }
             "class" => self.class_decl(s["class".len()..].trim())?,
-            "note" | "Note" | "link" | "click" | "callback" | "accTitle" | "accDescr" => {}
+            "note" => self.note(s["note".len()..].trim())?,
+            "link" | "click" | "callback" | "accTitle" | "accDescr" => {}
             "classDef" => {
                 let _ = self.styles.class_def(&s["classDef".len()..]);
             }
@@ -186,6 +205,22 @@ impl Parser {
                 return None;
             }
         }
+        Some(())
+    }
+
+    /// classDiagram.jison: `note for Class "text"` or `note "text"`.
+    fn note(&mut self, rest: &str) -> Option<()> {
+        let (class, text) = match rest.strip_prefix("for").filter(|r| r.starts_with(char::is_whitespace)) {
+            Some(r) => {
+                let r = r.trim();
+                let at = r.find(char::is_whitespace)?;
+                (Some(r[..at].trim_matches('`').to_owned()), r[at..].trim())
+            }
+            None => (None, rest),
+        };
+        let text = text.strip_prefix('"')?.strip_suffix('"')?;
+        self.budget()?;
+        self.notes.push((clean(text), class, self.active_ns));
         Some(())
     }
 
@@ -402,9 +437,27 @@ fn parse_side(s: &str, left: bool) -> Option<(String, Option<String>)> {
 const SPACING: Spacing = Spacing { node: 38.0, rank: 48.0, cluster: 16.0 };
 
 pub(crate) fn draw(d: &ClassDiagram, paint: &DiagramStyle, hover: Option<(Hover, Color)>) -> Option<Scene> {
-    let nodes: Vec<DrawNode> = d.classes.iter().map(|c| class_box(c.stereo.as_deref(), &c.label, &c.fields, &c.methods, c.namespace, c.style, paint)).collect();
+    let mut nodes: Vec<DrawNode> = d.classes.iter().map(|c| class_box(c.stereo.as_deref(), &c.label, &c.fields, &c.methods, c.namespace, c.style, paint)).collect();
+    let mut edges: Vec<Edge> = Vec::new();
+    for (i, n) in d.notes.iter().enumerate() {
+        let label = measure_balanced(&n.text, paint.font);
+        let size = node_size(NodeShape::Note, label.size);
+        nodes.push(DrawNode::Shape { shape: NodeShape::Note, label, size, cluster: n.namespace, style: NodeStyle::default() });
+        // classDb.ts: from the note to its class, dotted, with no heads.
+        if let Some(class) = n.class {
+            let from = d.classes.len() + i;
+            edges.push(Edge { from, to: class, label: None, label_spans: Vec::new(), line: Line::Dotted, start: Head::None, end: Head::None, minlen: 1, style: EdgeStyle::default(), on_cluster: [None; 2] });
+        }
+    }
+    let all: Vec<Edge>;
+    let edges = if edges.is_empty() {
+        &d.edges
+    } else {
+        all = d.edges.iter().map(|e| Edge { label: e.label.clone(), label_spans: e.label_spans.clone(), style: e.style.clone(), ..*e }).chain(edges).collect();
+        &all
+    };
     let clusters: Vec<ClusterSpec> = d.namespaces.iter().map(|n| ClusterSpec { title: n.title.clone(), title_spans: Vec::new(), parent: None }).collect();
-    draw_layered(d.dir, &nodes, &d.edges, &clusters, &SPACING, paint, hover)
+    draw_layered(d.dir, &nodes, edges, &clusters, &SPACING, paint, hover)
 }
 
 #[cfg(test)]
