@@ -160,3 +160,11 @@ fn a_class_name_in_backticks_may_hold_spaces_and_signs() {
     assert_eq!((c.edges.len(), c.edges[0].end), (1, Head::Arrow));
     assert_eq!(c.classes[1].fields, ["+int wheels"]);
 }
+
+// BQUOTE_STR is `[^`]+`: a name holding a backtick of its own is not one name in backticks, and no class is named with it.
+#[test]
+fn a_backtick_inside_a_name_in_backticks_names_no_class() {
+    if let Some(crate::Parsed { diagram: crate::Diagram::Class(c), .. }) = crate::parse("classDiagram\n    class `a`b`\n    class Plain") {
+        assert!(c.classes.iter().all(|k| !k.id.contains('`') && !k.label.contains('`')), "{:?}", c.classes.iter().map(|k| &k.id).collect::<Vec<_>>());
+    }
+}
