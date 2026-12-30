@@ -220,6 +220,8 @@ fn page(p: &Page, _: &mut rune::Cx<Page>) -> rune::El {
             .link(Link::new(at(RTL, "English"), "english").hover(paint))
             .on_link(|_: &mut Page, _, _| {}))
         .child(chips_of(p.pieces + 30))
+        // A tab right after the last sized, bold and slanted words takes the paragraph's own size.
+        .child(rich("big\tafter\tthat", vec![Span::new(0, 3).size(24.0).bold().italic()]).key("tabs").font(style).w(400.0))
         .child(rich(grown, grown_spans).key("grown").font(style).w(400.0)
             .link(Link::new(0..4.min(p.pieces * 3), "grown").hover(paint))
             .on_link(|_: &mut Page, _, _| {}))

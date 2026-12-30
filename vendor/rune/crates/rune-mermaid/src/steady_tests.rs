@@ -203,3 +203,16 @@ fn a_big_diagram_streaming_in_draws_only_lines_that_change_it_and_stops_reading_
         assert_eq!(draws[1], 0, "{kind}");
     }
 }
+
+/// Past its size with the dates it reads so far, a Gantt chart is read again: a later `dateFormat` drops them.
+#[test]
+fn a_gantt_chart_refused_for_its_size_is_read_again_as_its_date_format_changes() {
+    let mut src = String::from("gantt\ndateFormat DD-MM-YYYY\n");
+    for i in 0..crate::MAX_ITEMS + 5 {
+        src += &format!("Task {i} :25-02-2026, 3d\n");
+    }
+    assert!(growing_scene(&src, &DiagramStyle::neutral(true), None).is_none(), "too many tasks");
+    src += "dateFormat HH:mm\nLast :12:30, 5m\n";
+    assert!(crate::scene(&src, &DiagramStyle::neutral(true), None).is_some(), "the finished chart draws");
+    assert!(growing_scene(&src, &DiagramStyle::neutral(true), None).is_some(), "and so does the arriving one");
+}

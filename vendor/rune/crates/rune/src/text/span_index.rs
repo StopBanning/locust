@@ -144,3 +144,33 @@ impl LatestOver {
         Some(self.levels[k][from].max(self.levels[k][to - (1 << k)]))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every set of three ranges over seven bytes, asked at every byte and over every stretch, against a plain scan:
+    /// a range ends before its last bound, and the later range wins wherever two share a byte.
+    #[test]
+    fn a_lookup_answers_as_a_scan_of_every_range_does() {
+        let ranges: Vec<(u32, u32)> = (0..6).flat_map(|a| (a..7).map(move |b| (a, b))).collect();
+        for &x in &ranges {
+            for &y in &ranges {
+                for &z in &ranges {
+                    let items = [(x.0, x.1, 0), (y.0, y.1, 1), (z.0, z.1, 2)];
+                    let latest = Latest::new(items);
+                    let over = LatestOver::new(items);
+                    for a in 0..8 {
+                        let here = items.iter().rev().find(|i| i.0 <= a && a < i.1).map(|i| i.2);
+                        assert_eq!(latest.at(a), here, "{items:?} at {a}");
+                        for b in a + 1..9 {
+                            let shared = items.iter().rev().find(|i| i.0 < i.1 && i.0 < b && a < i.1).map(|i| i.2);
+                            assert_eq!(latest.any_over(a, b), shared.is_some(), "{items:?} over {a}..{b}");
+                            assert_eq!(over.latest_over(a, b), shared, "{items:?} over {a}..{b}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
