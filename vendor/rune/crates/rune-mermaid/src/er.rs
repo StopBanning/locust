@@ -218,20 +218,12 @@ fn symbolic(s: &str) -> Option<(&str, Head, Line, Head, &str)> {
             b".." => Line::Dotted,
             _ => continue,
         };
-        let left = match &b[i - 2..i] {
-            b"||" => Head::OnlyOne,
-            b"|o" => Head::ZeroOrOne,
-            b"}|" => Head::OneOrMore,
-            b"}o" => Head::ZeroOrMore,
-            _ => continue,
-        };
-        let right = match &b[i + 2..i + 4] {
-            b"||" => Head::OnlyOne,
-            b"o|" => Head::ZeroOrOne,
-            b"|{" => Head::OneOrMore,
-            b"o{" => Head::ZeroOrMore,
-            _ => continue,
-        };
+        // erDiagram.jison lexes each mark as a token of its own, so either side takes any of them; a mark
+        // that begins or ends in `o` is a word of its own there, not the end or start of a name.
+        let (Some(left), Some(right)) = (mark(&b[i - 2..i]), mark(&b[i + 2..i + 4])) else { continue };
+        if b[i - 2] == b'o' && i > 2 && !b[i - 3].is_ascii_whitespace() || b[i + 3] == b'o' && b.get(i + 4).is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_') {
+            continue;
+        }
         let (a, z) = (s[..i - 2].trim(), s[i + 4..].trim());
         if a.is_empty() || z.is_empty() {
             return None;
@@ -239,6 +231,16 @@ fn symbolic(s: &str) -> Option<(&str, Head, Line, Head, &str)> {
         return Some((a, left, line, right, z));
     }
     None
+}
+
+fn mark(m: &[u8]) -> Option<Head> {
+    Some(match m {
+        b"||" => Head::OnlyOne,
+        b"|o" | b"o|" => Head::ZeroOrOne,
+        b"}|" | b"|{" => Head::OneOrMore,
+        b"}o" | b"o{" => Head::ZeroOrMore,
+        _ => return None,
+    })
 }
 
 /// `CAR only one to zero or more DRIVER`, with `optionally to` for a dotted line.
