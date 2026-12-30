@@ -625,3 +625,24 @@ fn a_line_too_long_to_record_is_said_to_be_why_the_run_ended() {
     assert!(failed.payload["message"].as_str().unwrap().contains("more than Locust could record"), "{}", failed.payload);
     assert_eq!(failed.payload["process"]["outputLimitExceeded"], true);
 }
+
+// A long reply streamed in pieces is shown as it came: every piece whole, and a final message cut shorter than what
+// was streamed keeps what was streamed. A turn Copilot names twice, or ends without opening, is one step.
+#[test]
+fn a_long_streamed_reply_keeps_every_piece_and_its_turn_is_one_step() {
+    let piece = "y".repeat(16_000);
+    let mut lines = vec![auto()];
+    lines.push(line(json!({"type":"assistant.turn_start","data":{"turnId":"t1"}})));
+    lines.push(line(json!({"type":"assistant.turn_start","data":{"turnId":"t1"}})));
+    for _ in 0..10 {
+        lines.push(line(json!({"type":"assistant.message_delta","data":{"messageId":"m1","deltaContent":piece}})));
+    }
+    lines.push(line(json!({"type":"assistant.message","data":{"messageId":"m1","content":piece.repeat(10)}})));
+    lines.push(line(json!({"type":"assistant.turn_end","data":{"turnId":"t9"}})));
+    lines.push(line(json!({"type":"assistant.turn_end","data":{"turnId":"t1"}})));
+    let events = run(&lines);
+    let shown = said(&events);
+    assert_eq!(shown.iter().map(String::len).collect::<Vec<_>>(), vec![160_000]);
+    let turn_steps = |kind: &str| of(&events, kind).iter().filter(|e| e.payload["stepKind"] == "turn").count();
+    assert_eq!((turn_steps("step.started"), turn_steps("step.completed")), (1, 1), "{:?}", kinds(&events));
+}
