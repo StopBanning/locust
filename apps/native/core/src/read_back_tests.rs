@@ -377,3 +377,23 @@ fn the_ledgers_own_listing_orders_conversations_by_when_they_happened_however_th
     let expected = conversations_with_times_spelled_otherwise(&folder);
     expect_ordered_by_instant(&ledger::try_list_recent(&folder.0, 50).unwrap(), expected);
 }
+
+/// The time a start failed at is held to the same rule: spelled with an offset it reads as the later word, though it
+/// happened before the last thing the run said.
+#[test]
+fn a_failed_start_written_with_an_offset_does_not_move_its_conversation_up() {
+    for (failed, updated) in [("2026-12-29T10:15:00.000+02:00", "2026-12-29T09:00:00.000Z"), ("2026-12-29T08:30:00.000-02:00", "2026-12-29T10:30:00.000Z")] {
+        let folder = Folder::new();
+        let mut head = header(28);
+        head["occurredAt"] = json!("2026-12-29T07:00:00.000Z");
+        head["metadata"]["createdAt"] = json!("2026-12-29T07:00:00.000Z");
+        let said = record(28, 1, "2026-12-29T09:00:00.000Z", "run.started", &json!({}));
+        let failure = json!({"schemaVersion": 28, "recordType": "mission.host_failure", "ledgerSequence": 3, "occurredAt": failed,
+            "failure": {"code": "runtime-start-failed", "message": "It did not start.", "occurredAt": failed}});
+        fs::write(folder.0.join(format!("{ID}.jsonl")), format!("{head}\n{said}\n{failure}\n")).unwrap();
+        for listed in [ledger::try_list_recent(&folder.0, 50).unwrap(), HistoryCache::new().list_recent_summaries(&folder.0, 50).unwrap()] {
+            let listed: Vec<&str> = listed.iter().map(|s| s.updated.as_str()).collect();
+            assert_eq!(listed, [updated], "failed at {failed}");
+        }
+    }
+}
