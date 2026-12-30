@@ -311,3 +311,94 @@ fn painting_a_paragraph_of_ringed_code_and_struck_words_grows_with_their_number_
     });
     assert!(g < 8.0, "four times the pieces took {g:.1} times the steps");
 }
+
+struct Coded { pieces: usize, pills: bool }
+
+/// A paragraph of `n` pieces: inline code on a rounded background (which reserves its padding with
+/// boxes in the line, as a chip does), struck-out words and highlighted ones; with `pills`, a
+/// selectable paragraph of pills instead.
+fn coded(c: &Coded, _: &mut rune::Cx<Coded>) -> rune::El {
+    use rune::{PillStyle, TextHighlight};
+    let (mut text, mut spans, mut strikes, mut highlights, mut pills) = (String::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for i in 0..c.pieces {
+        let start = text.len();
+        match i % 4 {
+            0 => { text.push_str("code"); spans.push(Span::new(start, text.len()).mono().inline_bg(ink(i), 2.0, 4.0)); }
+            1 => { text.push_str("gone"); strikes.push((start, text.len(), None)); }
+            2 => { text.push_str("seen"); highlights.push(TextHighlight::new(start..text.len(), ink(i))); }
+            _ => text.push_str("word"),
+        }
+        if c.pills && i % 4 == 3 {
+            pills.push((start..text.len(), PillStyle::new().bg(ink(i))));
+        }
+        text.push(' ');
+    }
+    let style = TextStyle::new(14.0, 400.0).lh(20.0);
+    let para = rune::rich(text, spans).key("coded").font(style).w(300.0);
+    if c.pills {
+        para.pills(pills).selectable(true)
+    } else {
+        para.strikes(strikes).text_highlights(highlights)
+    }
+}
+
+fn press_key(rt: &mut rune::Runtime<Coded>, c: char) {
+    rt.key(rune::KeyEvent { key: rune::Key::Command(c), mods: rune::Mods { cmd: true, ..rune::Mods::default() } });
+    rt.frame(1.0 / 60.0);
+}
+
+/// Selects the whole of `coded`: a double-click on its first word, then Cmd+A.
+fn select_all(rt: &mut rune::Runtime<Coded>) {
+    let e = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("coded")).unwrap();
+    let (x, y) = (e.rect[0] + 6.0, e.rect[1] + 10.0);
+    for _ in 0..2 {
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+    }
+    press_key(rt, 'a');
+    assert!(rt.selected_text().is_some_and(|t| t.len() > 20), "{:?}", rt.selected_text());
+}
+
+#[test]
+fn painting_strikes_highlights_and_a_selection_over_inline_code_and_pills_grows_with_their_number_not_its_square() {
+    let g = growth(160, |n| {
+        let mut rt = rune::Runtime::new(Coded { pieces: n, pills: false }, coded, (640.0, 8000.0), rune::Env::new(true, 2.0));
+        rt.frame(0.0);
+        assert!(rt.instances.len() > n, "{} drawn", rt.instances.len());
+    });
+    assert!(g < 8.0, "strikes and highlights: four times the pieces took {g:.1} times the steps");
+    let g = growth(160, |n| {
+        let mut rt = rune::Runtime::new(Coded { pieces: n, pills: true }, coded, (640.0, 8000.0), rune::Env::new(true, 2.0));
+        rt.frame(0.0);
+        select_all(&mut rt);
+        rt.frame(1.0);
+    });
+    assert!(g < 8.0, "a selection over pills: four times the pieces took {g:.1} times the steps");
+}
+
+struct Marked { words: usize }
+
+/// A paragraph of `n` words, each its own highlight with its own letter colour.
+fn marked(m: &Marked, _: &mut rune::Cx<Marked>) -> rune::El {
+    use rune::TextHighlight;
+    let (mut text, mut highlights) = (String::new(), Vec::new());
+    for i in 0..m.words {
+        let start = text.len();
+        text.push_str(["lit", "word", "glow"][i % 3]);
+        highlights.push(TextHighlight::new(start..text.len(), ink(i).alpha(0.3)).color(ink(i + 1)));
+        text.push(' ');
+    }
+    rune::rich(text, Vec::new()).key("marked").font(TextStyle::new(14.0, 400.0).lh(20.0)).w(600.0).text_highlights(highlights)
+}
+
+#[test]
+fn colouring_the_letters_of_many_highlights_grows_with_their_number_not_its_square() {
+    let g = growth(150, |n| {
+        let mut rt = rune::Runtime::new(Marked { words: n }, marked, (640.0, 8000.0), rune::Env::new(true, 2.0));
+        rt.frame(0.0);
+        assert!(rt.instances.len() > 3 * n, "{} drawn", rt.instances.len());
+    });
+    assert!(g < 8.0, "four times the highlights took {g:.1} times the steps");
+}

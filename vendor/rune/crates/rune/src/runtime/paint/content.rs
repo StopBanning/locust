@@ -488,7 +488,7 @@ impl<S: 'static> Runtime<S> {
                     f = premul(c, o, srgb);
                 }
                 if has_hl_fg
-                    && let Some(c) = spec.highlights.iter().rev().find_map(|h| {
+                    && let Some(c) = spec.highlights.iter().rev().inspect(|_| crate::text::step(1)).find_map(|h| {
                         let (a, b) = n.elided.map_or((h.start as usize, h.end as usize), |e| e.mark(h.start as usize, h.end as usize, false));
                         ((q.byte as usize) >= a && (q.byte as usize) < b).then_some(h.fg).flatten()
                     })

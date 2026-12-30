@@ -275,6 +275,7 @@ pub(crate) fn range_boxes(
     let range = a..b;
     let mut rects = Vec::new();
     for (line_ix, line) in layout.lines().enumerate() {
+        step(1);
         let lr = line.text_range();
         if lr.end <= a || lr.start >= b {
             continue;
@@ -310,7 +311,7 @@ pub(crate) fn range_boxes(
                 if let PositionedLayoutItem::InlineBox(ib) = item
                     && ib.id & PILL_BOX != 0
                     && ib.width > 0.0
-                    && layout.inline_boxes().find(|b| b.id == ib.id).is_some_and(|b| {
+                    && layout.inline_boxes().inspect(|_| step(1)).find(|b| b.id == ib.id).is_some_and(|b| {
                         if ib.id & 1 == 0 {
                             range.contains(&b.index)
                         } else {
