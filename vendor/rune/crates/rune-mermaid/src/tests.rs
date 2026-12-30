@@ -260,6 +260,8 @@ fn every_kind_refused_for_its_size_says_it_is_too_big() {
         ("c4 nesting", Box::new(move |n| format!("C4Context\nPerson(p, \"P\")\n{}", lines(n, &|i| format!("Boundary(b{i}, \"B\") {{"))))),
         ("radar", Box::new(move |n| format!("radar-beta\n{}", lines(n, &|i| format!("axis a{i}"))))),
         ("treemap", Box::new(move |n| format!("treemap-beta\n\"s\"\n{}", lines(n, &|i| format!("  \"l{i}\": 1"))))),
+        ("architecture", Box::new(move |n| format!("architecture-beta\n{}", lines(n, &|i| format!("service s{i}(server)[S{i}]"))))),
+        ("architecture nesting", Box::new(move |n| format!("architecture-beta\nservice s(server)\n{}", lines(n, &|i| if i == 0 { "group g0".to_string() } else { format!("group g{i} in g{}", i - 1) })))),
         ("treemap depth", Box::new(move |n| format!("treemap-beta\n{}", lines(n, &|i| format!("{}\"s{i}\"", " ".repeat(i)))))),
     ];
     for (kind, make) in &kinds {
