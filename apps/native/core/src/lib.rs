@@ -510,9 +510,13 @@ pub mod decision_standing;
 #[cfg(test)]
 mod waiting_clock_tests;
 
-pub mod bot_spec;
+pub use locust_bots::bot_spec;
 
-pub mod bot_rig;
+#[cfg(test)]
+#[path = "avatar_seed_tests.rs"]
+mod avatar_seed_tests;
+
+pub use locust_bots::bot_rig;
 
 pub mod buddy_rig;
 

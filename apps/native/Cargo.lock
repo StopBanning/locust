@@ -2801,6 +2801,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "locust-bots"
+version = "0.883.0"
+
+[[package]]
 name = "locust-core"
 version = "0.883.0"
 dependencies = [
@@ -2814,6 +2818,7 @@ dependencies = [
  "hkdf 0.12.4",
  "hmac 0.12.1",
  "libc",
+ "locust-bots",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",

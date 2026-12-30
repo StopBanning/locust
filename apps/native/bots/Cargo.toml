@@ -1,0 +1,14 @@
+[package]
+name = "locust-bots"
+version = "0.883.0"
+edition = "2024"
+license = "MIT"
+description = "Locust's teammate bots: specifications, geometry and the animation rig. Pure, no dependencies. A trial piece split from locust-core."
+publish = false
+
+[features]
+# Test helpers the window's tests use; turned on through locust-core's own `test-hooks`.
+test-hooks = []
+
+[lib]
+path = "src/lib.rs"

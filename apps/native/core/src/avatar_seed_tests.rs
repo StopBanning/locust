@@ -1,6 +1,6 @@
 //! Electron's `avatar.test.ts`, its five seeding cases: a teammate's look is a pure function of its id. (Its two
 //! geometry cases are the PixelFace's CSS box-shadow drawing, retired in Electron and never ported.)
-use super::*;
+use crate::bot_spec::*;
 use crate::look_picker::avatar_from_json;
 use serde_json::json;
 

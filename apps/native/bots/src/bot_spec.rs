@@ -2739,6 +2739,3 @@ mod tests {
     }
 }
 
-#[cfg(test)]
-#[path = "avatar_seed_tests.rs"]
-mod avatar_seed_tests;

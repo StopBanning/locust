@@ -12,9 +12,11 @@ path = "src/lib.rs"
 [features]
 # Test helpers the window's tests use (isolated data folders, synthetic stores). Turned on only by the window's
 # dev-dependency, never in a build that ships.
-test-hooks = []
+test-hooks = ["locust-bots/test-hooks"]
 
 [dependencies]
+# Teammate bots (trial split, duet/split-trial-1).
+locust-bots = { path = "../bots" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
