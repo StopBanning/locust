@@ -2048,6 +2048,27 @@ mod tests {
             );
         }
     }
+    /// A kept copy damaged on the drive since the turn is never written into the folder: the file keeps what the turn
+    /// left, and Undo says why it was left.
+    #[test]
+    fn undo_leaves_a_file_whose_kept_copy_is_damaged() {
+        let (_t, s, w) = setup();
+        let turn = Turn::begin(&s, &w);
+        edit(&w);
+        turn.finish(&s, "run_damaged").unwrap();
+        let kept = base(&s, &w).unwrap().join("blobs").join(hash(b"one\r\ntwo\r\n"));
+        assert!(kept.is_file(), "the copy of notes is kept");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&kept, fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        fs::write(&kept, b"one\r\ntw").unwrap();
+        let r = undo(&s, &w, "run_damaged").unwrap();
+        assert_eq!(fs::read(w.join("notes")).unwrap(), b"one\r\nTWO\r\n", "the damaged copy is not written over the file");
+        assert!(r["leftAlone"].to_string().contains("kept bytes are damaged"), "{r}");
+        assert!(!r["restored"].to_string().contains("\"notes\""), "{r}");
+    }
 }
 
 #[cfg(all(test, unix))]
