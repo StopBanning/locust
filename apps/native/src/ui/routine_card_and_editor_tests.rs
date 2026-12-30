@@ -420,7 +420,19 @@ fn with_no_check_command_says_where_to_set_one_and_cannot_be_chosen() {
     let all = draw(s);
     assert!(any_text(&all, "This folder has no check command yet. Set one in Settings > Project folder"));
     let goal = all.iter().find(|e| e.key.as_deref() == Some("routine-goal")).unwrap();
-    assert!(goal.opacity < 0.5, "drawn off");
+    assert_eq!(goal.opacity, 0.5, "drawn off, at `.lc-button:disabled`'s strength");
+    // Electron lights a choice only `:not(:disabled)`; the control is the one beside it that can be made.
+    let lit = |check: Option<&str>| {
+        let mut s = keeps("accept-edits", false);
+        s.routines.check_command = check.map(str::to_owned);
+        let mut rt = Runtime::new(s, crate::view, (1200.0, 6000.0), Env::new(true, 1.0));
+        rt.frame(0.016);
+        let (x, y) = rt.find("routine-goal").expect("drawn");
+        rt.pointer_move(x, y);
+        for _ in 0..20 { rt.frame(0.05); }
+        rt.elements().iter().find(|e| e.key.as_deref() == Some("routine-goal")).unwrap().hover
+    };
+    assert_eq!((lit(None), lit(Some("npm test"))), (0.0, 1.0));
     // Pressing it chooses nothing; the control: with a check command the same press chooses three fixes.
     let press = |s: State| {
         let mut rt = Runtime::new(s, crate::view, (1200.0, 6000.0), Env::new(true, 1.0));

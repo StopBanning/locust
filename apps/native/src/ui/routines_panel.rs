@@ -2767,17 +2767,16 @@ fn where_and_goal(s: &State, p: &Palette) -> El {
     }));
     // With no check command it cannot be chosen (a goal saved before stays shown, so it can be turned off).
     let can_choose = check.is_some() || tries.is_some();
-    let mut keep_going = segment(&l, "routine-goal", "Keep going until the check passes", tries.is_some())
-        .focusable(can_choose);
-    if can_choose {
-        keep_going = keep_going.on_press(move |s: &mut State| {
+    const KEEP_GOING: &str = "Keep going until the check passes";
+    let keep_going = if can_choose {
+        segment(&l, "routine-goal", KEEP_GOING, tries.is_some()).on_press(move |s: &mut State| {
             // at most 1 to 5 fixes, round again; three first, as RoutineDialog starts.
             let next = match tries { None => 3, Some(5) => 1, Some(n) => n + 1 };
             s.routines.entry["untilCheck"] = json!({"tries": next});
-        });
+        })
     } else {
-        keep_going = keep_going.disabled(true).opacity(0.45);
-    }
+        crate::settings_panel::components::segmented_choice_unavailable(&l, "routine-goal", KEEP_GOING, false)
+    };
     goal.push(keep_going);
     let mut goal = row().gap(4.0).center_y().flex_wrap()
         .child(segments(&l, "routine-goal-track", "When its steps are done", goal));
