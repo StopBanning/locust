@@ -32,6 +32,8 @@ pub(crate) struct XyChart {
     pub y_title: String,
     pub y_range: Option<[f32; 2]>,
     pub series: Vec<Series>,
+    /// Per series, the label given with each point (`25 "Launch"`), empty where none was.
+    pub labels: Vec<Vec<String>>,
 }
 
 pub(crate) fn parse<'a>(header: &str, body: &[&'a str], rejected: &mut Option<crate::Rejected<'a>>) -> Option<XyChart> {
@@ -49,10 +51,22 @@ pub(crate) fn parse<'a>(header: &str, body: &[&'a str], rejected: &mut Option<cr
             (x.y_title, x.y_range) = (title, range);
         } else if let Some((kind, rest)) = word(l, "bar").map(|r| (Kind::Bar, r)).or_else(|| word(l, "line").map(|r| (Kind::Line, r))) {
             let Some(open) = rest.find('[') else { continue };
-            let values: Option<Vec<f32>> = list(&rest[open..]).iter().map(|v| v.parse::<f32>().ok().filter(|f| f.is_finite())).collect();
-            let Some(values) = values.filter(|v| !v.is_empty()) else { continue };
-            items += values.len();
+            // xychart.jison dataPoint: a number, then optionally its label in quotes.
+            let points: Option<Vec<(f32, String)>> = list(&rest[open..])
+                .iter()
+                .map(|v| {
+                    let (n, label) = match v.find('"') {
+                        Some(at) if v.ends_with('"') && at + 1 < v.len() => (v[..at].trim(), clean_quoted(&v[at..])),
+                        _ => (v.as_str(), String::new()),
+                    };
+                    Some((n.parse::<f32>().ok().filter(|f| f.is_finite())?, label))
+                })
+                .collect();
+            let Some(points) = points.filter(|v| !v.is_empty()) else { continue };
+            items += points.len();
+            let (values, labels) = points.into_iter().unzip();
             x.series.push(Series { kind, name: clean_quoted(&rest[..open]), values });
+            x.labels.push(labels);
         }
         if items > MAX_ITEMS {
             *rejected = Some(crate::Rejected::Limit(l));
@@ -245,8 +259,18 @@ pub(crate) fn draw(x: &XyChart, paint: &DiagramStyle) -> Option<Scene> {
         let color = solid(paint, hue(i));
         let pts: Vec<[f32; 2]> = s.values.iter().enumerate().map(|(b, &v)| point((b as f32 + 0.5) * band, v01(v))).collect();
         c.stroke(pts.clone(), false, 2.0, color);
-        for p in pts {
+        for &p in &pts {
             c.shape(ellipse(p, 3.0, 3.0), color, paint.surface, 1.0);
+        }
+        // linePlot.ts: a point's label 10 px above it (beside it on its side), 12 px, in the line's colour.
+        let font = rune::TextStyle { size: 12.0, line_height: 14.4, ..paint.font };
+        for (p, label) in pts.iter().zip(x.labels.get(i).into_iter().flatten()).filter(|(_, l)| !l.is_empty()) {
+            let m = measure(label, font);
+            if x.horizontal {
+                c.label_at(&m, [p[0] + 10.0, p[1] - m.size[1] / 2.0], font, color, Align::Start);
+            } else {
+                c.label(&m, [p[0], p[1] - 10.0], font, color, Align::Center);
+            }
         }
     }
     c.finish_fit(paint)
