@@ -342,3 +342,71 @@ fn refuses_an_event_its_own_reader_would_reject_rather_than_truncating_recovery_
     assert!(issues(&recovered).is_empty());
 }
 
+
+/// What the saved record reads (`recover_mission_from_path`) is what mission-store's `readLedgerFile` reads: a file
+/// written by a newer Locust is unsupported and gives no conversation; a body record of another version than its header
+/// is a bad record, and it and every line after it are left out.
+#[test]
+fn the_saved_record_reads_only_the_versions_the_ledgers_own_reader_reads() {
+    let (_t, store) = temp();
+    let mut writer = create(&store, "mission_1");
+    append(&mut writer, &successful());
+    let path = writer.path.clone();
+    drop(writer);
+    let lines: Vec<Value> =
+        std::fs::read_to_string(&path).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let version = lines[0]["schemaVersion"].as_u64().unwrap();
+    let write = |lines: &[Value]| std::fs::write(&path, lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+
+    // Version 28 is the newest the ledger's reader knows.
+    let mut newer = lines.clone();
+    for line in &mut newer {
+        line["schemaVersion"] = json!(29);
+    }
+    write(&newer);
+    assert!(crate::ledger::read_ledger(&path).unwrap().issues.contains(&crate::ledger::Issue::UnsupportedSchema));
+    assert_eq!(recover_mission_from_path(&path), None, "a newer version's record is not read as this version's");
+
+    let mut mixed = lines.clone();
+    mixed[3]["schemaVersion"] = json!(version - 1);
+    write(&mixed);
+    let recovered = recover_mission_from_path(&path).unwrap();
+    assert_eq!(issues(&recovered), ["invalid-record"]);
+    assert_eq!(recovered["events"].as_array().unwrap().len(), 2, "the events before the record of another version");
+    assert_eq!(recovered["phase"], "interrupted");
+}
+
+/// mission-store's limits hold for the saved record too: a record longer than `MAX_RECORD_BYTES` is a bad record, and a
+/// file longer than `MAX_LEDGER_BYTES` is not read at all.
+#[test]
+fn the_saved_record_keeps_the_ledgers_size_limits() {
+    let (_t, store) = temp();
+    let mut writer = create(&store, "mission_1");
+    append(&mut writer, &successful());
+    let path = writer.path.clone();
+    drop(writer);
+    let text = std::fs::read_to_string(&path).unwrap();
+    let mut lines: Vec<Value> = text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+
+    lines[2]["event"]["payload"]["text"] = json!("x".repeat(crate::ledger::MAX_RECORD_BYTES));
+    std::fs::write(&path, lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+    assert!(crate::ledger::read_ledger(&path).unwrap().issues.contains(&crate::ledger::Issue::InvalidRecord));
+    let recovered = recover_mission_from_path(&path).unwrap();
+    assert_eq!(issues(&recovered), ["invalid-record"]);
+    assert_eq!(recovered["events"].as_array().unwrap().len(), 1, "the event before the oversized record");
+
+    // The first message is the header's: however long it is, the conversation opens, and so it exports.
+    let mut long: Vec<Value> = text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    long[0]["metadata"]["prompt"] = json!("x".repeat(crate::ledger::MAX_RECORD_BYTES));
+    std::fs::write(&path, long.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+    assert!(crate::ledger::read_ledger(&path).unwrap().issues.is_empty());
+    let recovered = recover_mission_from_path(&path).unwrap();
+    assert_eq!(recovered["events"].as_array().unwrap().len(), successful().len());
+
+    let mut file = std::fs::File::create(&path).unwrap();
+    file.write_all(text.as_bytes()).unwrap();
+    file.set_len(crate::ledger::MAX_LEDGER_BYTES + 1).unwrap();
+    drop(file);
+    assert_eq!(crate::ledger::read_ledger(&path).unwrap().issues, [crate::ledger::Issue::FileTooLarge]);
+    assert_eq!(recover_mission_from_path(&path), None, "a file past the ledger's limit is not read");
+}

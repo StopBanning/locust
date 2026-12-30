@@ -7,7 +7,13 @@
 //! Every record carries its number (`<17>`). What the run kept is read back from its events: the distinct numbers seen.
 //! "Every record" is all of 0..n. A run that stopped keeps a whole prefix 0..k (no hole before the stop) and says
 //! Electron's sentence (packages/runtime-adapters: claude-events.ts, codex-app-server-run.ts, acp-run.ts,
-//! opencode-serve-run.ts). "Never hangs": the run ends within `UNDER_LOAD` of the reader starting to read.
+//! opencode-serve-run.ts). "Never hangs": the run ends within `UNDER_LOAD` of the reader starting to read, and a call
+//! into the engine that never returns fails the test too (`bounded`).
+//!
+//! The bounds are Electron's numbers, written here, never read from the engine's own constants: a bound raised or
+//! lowered in the engine has to show. A run under Electron's bound keeps every record. Past it, a held reader that
+//! stops at Electron's bound in Electron (`stops_past_bound`) must stop, keeping no more than the bound; Codex's reader
+//! waits for room instead (the agent's pipe holds the rest), so it may keep every record.
 use super::*;
 use crate::{
     approval::Mode,
@@ -19,6 +25,12 @@ const ELECTRON_CLAUDE: &str = "Claude Code sent output faster than Locust could 
 const ELECTRON_CODEX: &str = "Codex sent output faster than Locust could record it, so the run was stopped rather than leave a gap in its record. Sending it again usually works.";
 const ELECTRON_ACP: &str = "The agent sent output faster than Locust could record it, so the run was stopped rather than leave a gap in its record. Sending it again usually works.";
 const ELECTRON_OPENCODE: &str = "OpenCode sent output faster than Locust could record it, so the run was stopped rather than leave a gap in its record. Sending it again usually works.";
+/// Electron's queue bounds (packages/runtime-adapters): process-runner.ts 2,048, codex-app-server-run.ts 4,096,
+/// acp-run.ts 20,000, opencode-serve-run.ts 20,000.
+const BOUND_CLAUDE: usize = 2_048;
+const BOUND_CODEX: usize = 4_096;
+const BOUND_ACP: usize = 20_000;
+const BOUND_OPENCODE: usize = 20_000;
 
 fn fixture(name: &str) -> String {
     format!("{}/src/soak_tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"))
@@ -127,7 +139,7 @@ fn drive(rt: &mut dyn Runtime, t: &Turn, reader: Reader) -> Outcome {
 }
 
 /// Kept every record, or stopped with Electron's sentence and a whole prefix: the line for the notes, or what is wrong.
-fn judge(who: &str, reader: Reader, n: usize, bound: usize, electron: &str, o: &Outcome) -> Result<String, String> {
+fn judge(who: &str, reader: Reader, n: usize, bound: usize, stops_past_bound: bool, electron: &str, o: &Outcome) -> Result<String, String> {
     let line = format!(
         "{who} {reader:?} n={n} bound={bound}: {} after {:.0} ms reading ({:.0} ms in the engine), {} events (largest {} B), {} records kept{}",
         o.end,
@@ -147,7 +159,13 @@ fn judge(who: &str, reader: Reader, n: usize, bound: usize, electron: &str, o: &
         if o.seen.len() != n {
             return Err(format!("{who}: the run completed without every record: {line}"));
         }
+        if reader == Reader::Held && stops_past_bound && n > bound {
+            return Err(format!("{who}: a held reader kept every record past Electron's bound of {bound}: {line}"));
+        }
         return Ok(line);
+    }
+    if n <= bound {
+        return Err(format!("{who}: the run stopped under Electron's bound of {bound}: {line}"));
     }
     if o.end != "run.failed" || o.seen.len() >= n {
         return Err(format!("{who}: neither every record nor a stop: {line}"));
@@ -163,36 +181,80 @@ fn judge(who: &str, reader: Reader, n: usize, bound: usize, electron: &str, o: &
     Ok(line)
 }
 
+/// Runs one burst on a thread of its own and waits for it no longer than the run itself may take (the reader's
+/// `UNDER_LOAD`, after a held reader's two seconds and the agent's start). `drive` checks the time only between calls,
+/// so a call into the engine that never returns would hold the test for ever; here it fails it. A run that panics
+/// panics here with its own message.
+fn bounded(run: impl FnOnce() -> Result<String, String> + std::marker::Send + 'static) -> Result<String, String> {
+    bounded_within(crate::load_waits::UNDER_LOAD + Duration::from_secs(30), run)
+}
+
+fn bounded_within(limit: Duration, run: impl FnOnce() -> Result<String, String> + std::marker::Send + 'static) -> Result<String, String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let thread = std::thread::spawn(move || {
+        let _ = tx.send(run());
+    });
+    match rx.recv_timeout(limit) {
+        Ok(said) => {
+            let _ = thread.join();
+            said
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => match thread.join() {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(()) => unreachable!("the run ended without an outcome"),
+        },
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            panic!("the run hung inside a call into the engine: no outcome {limit:?} after it started")
+        }
+    }
+}
+
 // ---- the four readers ------------------------------------------------------------------------------------------
 
 fn claude(n: usize, reader: Reader) -> Result<String, String> {
+    bounded(move || claude_run(n, reader))
+}
+
+fn claude_run(n: usize, reader: Reader) -> Result<String, String> {
     let t = Temp::new("burst-claude");
     let mut c = Command::new("python3");
     c.arg(fixture("soak-claude-burst.py")).env("SOAK_RECORDS", n.to_string()).current_dir(t.0.join("work"));
     let mut rt = Claude::spawn(&mut c).unwrap();
     let o = drive(&mut rt, &turn(&t.0.join("work"), "claude"), reader);
-    judge("claude (records.rs)", reader, n, crate::runtime::records::MAX_QUEUED_RECORDS, ELECTRON_CLAUDE, &o)
+    judge("claude (records.rs)", reader, n, BOUND_CLAUDE, true, ELECTRON_CLAUDE, &o)
 }
 
 fn codex(n: usize, reader: Reader) -> Result<String, String> {
+    bounded(move || codex_run(n, reader))
+}
+
+fn codex_run(n: usize, reader: Reader) -> Result<String, String> {
     let t = Temp::new("burst-codex");
     let mut c = Command::new("python3");
     c.arg(FAKE).arg("burst").env("SOAK_RECORDS", n.to_string()).current_dir(t.0.join("work"));
     let mut rt = Codex::spawn(&mut c).unwrap();
     let o = drive(&mut rt, &turn(&t.0.join("work"), "codex"), reader);
-    judge("codex (codex.rs)", reader, n, crate::runtime::codex::MAX_QUEUED_RECORDS, ELECTRON_CODEX, &o)
+    judge("codex (codex.rs)", reader, n, BOUND_CODEX, false, ELECTRON_CODEX, &o)
 }
 
 fn acp(n: usize, reader: Reader) -> Result<String, String> {
+    bounded(move || acp_run(n, reader))
+}
+
+fn acp_run(n: usize, reader: Reader) -> Result<String, String> {
     let t = Temp::new("burst-acp");
     let mut c = Command::new("python3");
     c.arg(fixture("soak-acp-burst.py")).env("SOAK_RECORDS", n.to_string()).current_dir(t.0.join("work"));
     let mut rt = Acp::spawn(&mut c).unwrap();
     let o = drive(&mut rt, &turn(&t.0.join("work"), "acp"), reader);
-    judge("acp (acp.rs)", reader, n, 20_000, ELECTRON_ACP, &o)
+    judge("acp (acp.rs)", reader, n, BOUND_ACP, true, ELECTRON_ACP, &o)
 }
 
 fn opencode(n: usize, reader: Reader) -> Result<String, String> {
+    bounded(move || opencode_run(n, reader))
+}
+
+fn opencode_run(n: usize, reader: Reader) -> Result<String, String> {
     let t = Temp::new("burst-opencode");
     let exe = t.0.join("opencode");
     fs::copy(fixture("soak-opencode-serve-burst.py"), &exe).unwrap();
@@ -207,7 +269,8 @@ fn opencode(n: usize, reader: Reader) -> Result<String, String> {
         "opencode serve (opencode_serve.rs)",
         reader,
         n,
-        crate::runtime::opencode_serve::MAX_QUEUED_EVENTS,
+        BOUND_OPENCODE,
+        true,
         ELECTRON_OPENCODE,
         &o,
     )
@@ -251,10 +314,10 @@ fn bursts_long() {
     let mut lines = Vec::new();
     let mut faults = Vec::new();
     let readers: [(fn(usize, Reader) -> Result<String, String>, usize); 4] = [
-        (claude, crate::runtime::records::MAX_QUEUED_RECORDS),
-        (codex, crate::runtime::codex::MAX_QUEUED_RECORDS),
-        (acp, 20_000),
-        (opencode, crate::runtime::opencode_serve::MAX_QUEUED_EVENTS),
+        (claude, BOUND_CLAUDE),
+        (codex, BOUND_CODEX),
+        (acp, BOUND_ACP),
+        (opencode, BOUND_OPENCODE),
     ];
     for round in 0..3 {
         for (run, bound) in readers {
@@ -285,10 +348,10 @@ fn bursts_long() {
 #[test]
 fn bursts_scale_long() {
     let readers: [(&str, fn(usize, Reader) -> Result<String, String>, usize); 4] = [
-        ("claude", claude, crate::runtime::records::MAX_QUEUED_RECORDS),
-        ("codex", codex, crate::runtime::codex::MAX_QUEUED_RECORDS),
-        ("acp", acp, 20_000),
-        ("opencode", opencode, crate::runtime::opencode_serve::MAX_QUEUED_EVENTS),
+        ("claude", claude, BOUND_CLAUDE),
+        ("codex", codex, BOUND_CODEX),
+        ("acp", acp, BOUND_ACP),
+        ("opencode", opencode, BOUND_OPENCODE),
     ];
     let mut faults = Vec::new();
     for (who, run, bound) in readers {
@@ -342,4 +405,26 @@ fn grows(who: &str, run: fn(usize, Reader) -> Result<String, String>, bound: usi
     );
     eprintln!("{who}: {:.3} ms a record at {} records, {:.3} at {} ({grew:.1}x)", first.1, first.0, last.1, last.0);
     Ok((grew, said))
+}
+
+/// The watchdog itself: a burst whose call into the engine never returns fails within its limit, saying so, instead of
+/// holding the suite (`drive` looks at the time only between calls).
+#[test]
+fn a_burst_whose_engine_call_never_returns_fails_instead_of_holding_the_suite() {
+    let (release, blocked) = std::sync::mpsc::channel::<()>();
+    let (done_tx, done) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let said = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            bounded_within(Duration::from_millis(200), move || {
+                let _ = blocked.recv();
+                Ok("returned".into())
+            })
+        }));
+        let _ = done_tx.send(said.map_err(|panic| panic.downcast_ref::<String>().cloned().unwrap_or_default()));
+    });
+    let said = done.recv_timeout(crate::load_waits::UNDER_LOAD);
+    drop(release);
+    let said = said.expect("the burst was held by a call that never returned");
+    let words = said.expect_err("a call that never returned was taken as an outcome");
+    assert!(words.contains("hung inside a call into the engine"), "{words}");
 }

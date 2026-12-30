@@ -55,7 +55,7 @@ const RELS: &[(&str, Head, Head, Line)] = &[
     ("..", Head::None, Head::None, Line::Dotted),
 ];
 
-pub(crate) fn parse(header: &str, body: &[&str]) -> Option<ClassDiagram> {
+pub(crate) fn parse<'a>(header: &'a str, body: &[&'a str], rejected: &mut Option<crate::Rejected<'a>>) -> Option<ClassDiagram> {
     let mut p = Parser {
         d: ClassDiagram { title: None, dir: Dir::Down, classes: Vec::new(), edges: Vec::new(), namespaces: Vec::new() },
         ids: HashMap::new(),
@@ -76,6 +76,7 @@ pub(crate) fn parse(header: &str, body: &[&str]) -> Option<ClassDiagram> {
                 let (classes, edges) = (p.d.classes.len(), p.d.edges.len());
                 if p.statement(stmt).is_none() {
                     if p.over {
+                        *rejected = Some(crate::Rejected::Limit(stmt));
                         return None;
                     }
                     // Whatever the statement added before it failed goes too.

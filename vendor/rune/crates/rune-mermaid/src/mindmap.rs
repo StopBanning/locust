@@ -34,7 +34,7 @@ pub(crate) struct Mindmap {
     pub nodes: Vec<Node>,
 }
 
-pub(crate) fn parse(body: &[&str], indents: &[usize]) -> Option<Mindmap> {
+pub(crate) fn parse<'a>(body: &[&'a str], indents: &[usize], rejected: &mut Option<crate::Rejected<'a>>) -> Option<Mindmap> {
     let mut nodes: Vec<Node> = Vec::new();
     let mut stack: Vec<(usize, usize)> = Vec::new();
     for (i, line) in body.iter().enumerate() {
@@ -44,6 +44,7 @@ pub(crate) fn parse(body: &[&str], indents: &[usize]) -> Option<Mindmap> {
         }
         let Some((text, look)) = node(l) else { continue };
         if nodes.len() >= MAX_ITEMS {
+            *rejected = Some(crate::Rejected::Limit(line));
             return None;
         }
         let indent = indents.get(i).copied().unwrap_or(0);
@@ -60,6 +61,7 @@ pub(crate) fn parse(body: &[&str], indents: &[usize]) -> Option<Mindmap> {
         let parent = stack.last().map_or(0, |s| s.1);
         let depth = nodes[parent].depth + 1;
         if depth > MAX_DEPTH {
+            *rejected = Some(crate::Rejected::Limit(line));
             return None;
         }
         nodes[parent].children.push(id);

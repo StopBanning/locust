@@ -17,7 +17,7 @@ pub(crate) struct Sankey {
     pub links: Vec<(usize, usize, f32)>,
 }
 
-pub(crate) fn parse(body: &[&str]) -> Option<Sankey> {
+pub(crate) fn parse<'a>(body: &[&'a str], rejected: &mut Option<crate::Rejected<'a>>) -> Option<Sankey> {
     let mut s = Sankey::default();
     let mut ids: HashMap<String, usize> = HashMap::new();
     for &l in body {
@@ -38,6 +38,7 @@ pub(crate) fn parse(body: &[&str]) -> Option<Sankey> {
         let (from, to) = (node(a), node(b));
         s.links.push((from, to, v));
         if s.nodes.len() + s.links.len() > MAX_ITEMS {
+            *rejected = Some(crate::Rejected::Limit(l));
             return None;
         }
     }

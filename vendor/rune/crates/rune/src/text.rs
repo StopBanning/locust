@@ -35,6 +35,10 @@ mod language;
 pub use language::set_language;
 mod line_break;
 mod span;
+mod span_index;
+#[doc(hidden)]
+pub use span_index::{set_plain_span_lookups, span_lookup_steps};
+pub(crate) use span_index::{Latest, LatestOver, plain, step};
 mod system_fonts;
 mod default_fonts;
 #[cfg(all(test, target_os = "macos"))]
@@ -714,12 +718,19 @@ impl TextSystem {
         // Each of the four {math, emoji} × {sans, mono} stacks is built at most once.
         let mut stacks: [Option<Vec<FontFamilyName<'_>>>; 4] = Default::default();
         let mut routed = Vec::new();
+        // Whether a routed range holds code, looked up rather than scanned for every range (an
+        // empty or reversed code span can still touch a range, so their texts scan as before).
+        let mono_cover = (!routes.is_empty() && !plain() && !spans.iter().any(|s| s.mono && s.start >= s.end))
+            .then(|| Latest::new(spans.iter().enumerate().filter(|(_, s)| s.mono).map(|(i, s)| (s.start, s.end, i))));
         for (range, route) in routes {
             let fonts = match route { Route::Math => math, Route::Emoji => emoji };
             if fonts.is_empty() {
                 continue;
             }
-            let mono_span = spans.iter().any(|s| s.mono && (s.start as usize) < range.end && range.start < s.end as usize);
+            let mono_span = match &mono_cover {
+                Some(cover) if range.start < range.end => cover.any_over(range.start as u32, range.end as u32),
+                _ => spans.iter().inspect(|_| step(1)).any(|s| s.mono && (s.start as usize) < range.end && range.start < s.end as usize),
+            };
             let stack = 2 * (route == Route::Emoji) as usize + mono_span as usize;
             stacks[stack].get_or_insert_with(|| {
                 let base = if mono_span { &mono } else { &sans };
@@ -727,7 +738,7 @@ impl TextSystem {
             });
             routed.push((range, stack));
         }
-        let span_range = |s: &Span| (s.start as usize).min(text.len())..(s.end as usize).min(text.len());
+        let span_range = |s: &Span| text.floor_char_boundary(s.start as usize)..text.floor_char_boundary(s.end as usize);
         // `exact` overrides the predicted spacing with each run's own, by byte range.
         // Code never takes ligatures (`->` stays two characters); later features override earlier.
         let off = [b"liga", b"clig", b"calt", b"dlig"].map(|tag| parley::FontFeature::new(parley::setting::Tag::new(tag), 0));
@@ -853,9 +864,20 @@ impl TextSystem {
             layout
         };
         let mut layout = build(&mut self.layout_cx, &mut self.font_cx, &[], &widen);
-        // The spacing each run got, against the spacing its own font needs.
+        // The spacing each run got, against the spacing its own font needs: the latest span over
+        // its first byte that sets one, looked up rather than scanned for every run.
+        // The same bytes `span_range` styles: an end inside a character is at that character's start.
+        let clamped = |(i, s): (usize, &Span)| {
+            let range = span_range(s);
+            (range.start as u32, range.end as u32, i)
+        };
+        let spacing_cover = (!plain()).then(|| Latest::new(spans.iter().enumerate().filter(|&(i, _)| span_spacing[i].is_some()).map(clamped)));
+        let tracking_cover = (!plain()).then(|| Latest::new(spans.iter().enumerate().filter(|(_, s)| s.tracking.is_some()).map(clamped)));
         let given = |at: usize| {
-            spans.iter().zip(&span_spacing).rev().find_map(|(s, v)| v.filter(|_| span_range(s).contains(&at))).unwrap_or(base_spacing)
+            if let Some(cover) = &spacing_cover {
+                return cover.at(at as u32).and_then(|i| span_spacing[i]).unwrap_or(base_spacing);
+            }
+            spans.iter().zip(&span_spacing).rev().inspect(|_| step(1)).find_map(|(s, v)| v.filter(|_| span_range(s).contains(&at))).unwrap_or(base_spacing)
         };
         let has_span_tracking = spans.iter().any(|s| s.tracking.is_some());
         let mut exact: Vec<(std::ops::Range<usize>, f32)> = Vec::new();
@@ -865,8 +887,10 @@ impl TextSystem {
                 let font = run.font();
                 let trak = font_trak(&mut self.traks, &font.data, font.index);
                 let range = run.text_range();
-                let added = if has_span_tracking {
-                    spans.iter().rev().find_map(|s| s.tracking.filter(|_| span_range(s).contains(&range.start))).unwrap_or_default()
+                let added = if let Some(cover) = tracking_cover.as_ref().filter(|_| has_span_tracking) {
+                    cover.at(range.start as u32).and_then(|i| spans[i].tracking).unwrap_or_default()
+                } else if has_span_tracking {
+                    spans.iter().rev().inspect(|_| step(1)).find_map(|s| s.tracking.filter(|_| span_range(s).contains(&range.start))).unwrap_or_default()
                 } else {
                     0.0
                 };
@@ -907,16 +931,29 @@ impl TextSystem {
         let default_family = if mono_style { style.family } else { Family::Mono };
         let mut last_probe: Option<((u32, u32, bool), f32)> = None;
         let mut widen: Vec<(std::ops::Range<usize>, f32)> = Vec::new();
+        // Each tab's size, weight and slant come from the latest spans over it that set them.
+        let cover = |set: fn(&Span) -> bool| {
+            (!plain()).then(|| Latest::new(spans.iter().enumerate().filter(|(_, s)| set(s)).map(|(i, s)| (s.start, s.end, i))))
+        };
+        let (sizes, weights, slants) = (cover(|s| s.size.is_some()), cover(|s| s.weight.is_some()), cover(|s| s.italic));
         for &(at, columns) in tabs {
             if columns <= 1 {
                 continue;
             }
             let (mut sz, mut wt, mut it) = (style.size, style.weight, style.italic);
-            for s in spans {
-                if (s.start as usize) <= at && at < s.end as usize {
-                    if let Some(v) = s.size { sz = v; }
-                    if let Some(v) = s.weight { wt = v; }
-                    if s.italic { it = true; }
+            if let (Some(sizes), Some(weights), Some(slants)) = (&sizes, &weights, &slants) {
+                let at = at as u32;
+                sz = sizes.at(at).and_then(|i| spans[i].size).unwrap_or(sz);
+                wt = weights.at(at).and_then(|i| spans[i].weight).unwrap_or(wt);
+                it |= slants.at(at).is_some();
+            } else {
+                for s in spans {
+                    step(1);
+                    if (s.start as usize) <= at && at < s.end as usize {
+                        if let Some(v) = s.size { sz = v; }
+                        if let Some(v) = s.weight { wt = v; }
+                        if s.italic { it = true; }
+                    }
                 }
             }
             let probe_key = (sz.to_bits(), wt.to_bits(), it);

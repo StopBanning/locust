@@ -456,3 +456,22 @@ fn job211_held_end_reads_keep_the_window_responsive_and_never_invent_an_end() {
     rt.frame(0.0);
     assert_eq!(shown.lock().unwrap().len(), 2, "a mismatched ledger cannot say another mission ended");
 }
+
+/// Only a turn that completed shows its agent works: one that failed or was stopped leaves the agent list as it was.
+#[test]
+fn only_a_completed_turn_marks_its_agent_ready() {
+    for (last, ready) in [("run.completed", true), ("run.failed", false), ("run.cancelled", false)] {
+        let mut s = State::default();
+        s.settings_panel.agents = Some(vec![locust_core::agents::pending_found("claude", "Claude Code")]);
+        let turn = || native::TurnRecords {
+            path: std::path::PathBuf::new(),
+            metadata: json!({"missionId": "ended", "runtime": "claude", "resolvedRouteId": "claude-account:default"}),
+            events: vec![json!({"type": "run.started", "payload": {}}), json!({"type": last, "payload": {}})],
+            checkpoints: 0,
+            incomplete: false,
+        };
+        let ended = classify_end("ended".into(), chrono::Utc::now(), None, &[], &|_| Some(turn()));
+        land_words(&mut s, ended, false, &mut |_, _, _| {});
+        assert_eq!(s.settings_panel.agents.as_ref().unwrap()[0].ready, ready, "{last}");
+    }
+}

@@ -219,7 +219,7 @@ pub(super) fn section(s: &State, p: &Palette) -> Option<El> {
         .fill(l.c("text-primary").alpha(0.035)).border(0.5, l.c("text-primary").alpha(0.07))
         .child(row().key("remote-control-row").w_full().gap(l.t.px("space-6")).min_h(44.0).py(11.0).center_y()
             .child(col().grow(1.0).shrink().min_w(0.0).gap(1.0)
-                .child(text(REMOTE_CONTROL_LABEL).font(type_::REPLY_LIST).color(l.c("text-primary")))
+                .child(text(REMOTE_CONTROL_LABEL).font(type_::REPLY_LIST).color(l.c("text-primary")).wrap())
                 .children(managed.then(|| note("Set by your organization").key("remote-control-managed")))
                 // The base paragraph's bottom margin still applies: .lc-settingrow is not .lc-settingline.
                 .child(note(&lede).mb(l.t.px("space-4"))

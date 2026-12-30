@@ -264,6 +264,13 @@ fn job210_expanded_cloud_row_age_ticks_and_hiding_stops_its_deadline() {
         if ready(&rt) { rt.frame(0.0); }
     }
     assert_eq!(words(&rt), "Updated 1 min ago");
+    // What the window reads at its start asks for quick looks until its workers have answered: wait for them, with the
+    // window's own clock standing still.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while rt.wake_deadline().is_some_and(|due| due < 1.0) && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        rt.frame(0.0);
+    }
     let due = rt.wake_deadline().expect("a visible reading has a minute wake");
     assert!((due - 60.0).abs() < 0.001, "one minute: {due}");
     rt.frame(59.999);

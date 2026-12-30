@@ -442,6 +442,8 @@ impl<S: 'static> Runtime<S> {
     /// Wheel or trackpad delta in points (positive `dy` moves content down, like a browser's
     /// negative deltaY). Applied 1:1: the platform supplies its own momentum phases.
     pub fn wheel(&mut self, x: f32, y: f32, dy: f32) {
+        // A delta that is not a number would leave the offset one for good.
+        if !dy.is_finite() { return; }
         self.release_hover_hold();
         self.drop_scroll_holds();
         self.dismiss_help();

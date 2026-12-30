@@ -322,6 +322,7 @@ pub(crate) enum Rejected<'a> {
     Limit(&'a str),
 }
 
+#[derive(Debug)]
 pub(crate) enum Diagram {
     Flowchart(flowchart::Flowchart),
     Sequence(sequence::Sequence),
@@ -345,6 +346,7 @@ pub(crate) enum Diagram {
     C4(c4::C4),
 }
 
+#[derive(Debug)]
 pub(crate) struct Parsed {
     pub title: Option<String>,
     pub diagram: Diagram,
@@ -434,39 +436,73 @@ pub(crate) fn parse(src: &str) -> Option<Parsed> {
     parse_recording(src, &mut None)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Sources read on this thread, and diagrams drawn from them.
+    pub(crate) static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static DRAWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn parse_recording<'a>(src: &'a str, rejected: &mut Option<Rejected<'a>>) -> Option<Parsed> {
+    #[cfg(test)]
+    READS.with(|n| n.set(n.get() + 1));
     let (mut fm_title, mut lines) = cleaned(src);
     let (_, header) = lines.next()?;
     let (kind, rest) = header_parts(header);
     let (indents, body): (Vec<usize>, Vec<&str>) = lines.unzip();
     let (body_title, diagram) = match kind {
         "graph" | "flowchart" => flowchart::parse(rest, &body, rejected).map(|f| (f.title.clone(), Diagram::Flowchart(f)))?,
-        "sequenceDiagram" => sequence::parse(rest, &body).map(|s| (s.title.clone(), Diagram::Sequence(s)))?,
-        "stateDiagram" | "stateDiagram-v2" => state::parse(rest, &body).map(|s| (s.title.clone(), Diagram::State(s)))?,
-        "classDiagram" | "classDiagram-v2" => class::parse(rest, &body).map(|c| (c.title.clone(), Diagram::Class(c)))?,
-        "erDiagram" => er::parse(rest, &body).map(|e| (e.title.clone(), Diagram::Er(e)))?,
-        "gantt" => gantt::parse(rest, &body).map(|g| (g.title.clone(), Diagram::Gantt(g)))?,
+        "sequenceDiagram" => sequence::parse(rest, &body, rejected).map(|s| (s.title.clone(), Diagram::Sequence(s)))?,
+        "stateDiagram" | "stateDiagram-v2" => state::parse(rest, &body, rejected).map(|s| (s.title.clone(), Diagram::State(s)))?,
+        "classDiagram" | "classDiagram-v2" => class::parse(rest, &body, rejected).map(|c| (c.title.clone(), Diagram::Class(c)))?,
+        "erDiagram" => er::parse(rest, &body, rejected).map(|e| (e.title.clone(), Diagram::Er(e)))?,
+        "gantt" => gantt::parse(rest, &body, rejected).map(|g| (g.title.clone(), Diagram::Gantt(g)))?,
         "kanban" => kanban::parse(src, rest, &body, &indents, rejected).map(|k| (None, Diagram::Kanban(k)))?,
-        "pie" => pie::parse(rest, &body).map(|p| (p.title.clone(), Diagram::Pie(p)))?,
-        "mindmap" => mindmap::parse(&body, &indents).map(|m| (None, Diagram::Mindmap(m)))?,
-        "timeline" => timeline::parse(rest, &body).map(|t| (t.title.clone(), Diagram::Timeline(t)))?,
-        "journey" => journey::parse(&body).map(|j| (j.title.clone(), Diagram::Journey(j)))?,
-        "gitGraph" | "gitGraph:" => git::parse(rest, &body).map(|g| (None, Diagram::Git(g)))?,
-        "quadrantChart" => quadrant::parse(&body).map(|q| (q.title.clone(), Diagram::Quadrant(q)))?,
-        "xychart-beta" | "xychart" => xychart::parse(rest, &body).map(|x| (x.title.clone(), Diagram::XyChart(x)))?,
-        "sankey-beta" | "sankey" => sankey::parse(&body).map(|s| (None, Diagram::Sankey(s)))?,
-        "block-beta" | "block" => block::parse(&body).map(|b| (None, Diagram::Block(b)))?,
+        "pie" => pie::parse(rest, &body, rejected).map(|p| (p.title.clone(), Diagram::Pie(p)))?,
+        "mindmap" => mindmap::parse(&body, &indents, rejected).map(|m| (None, Diagram::Mindmap(m)))?,
+        "timeline" => timeline::parse(rest, &body, rejected).map(|t| (t.title.clone(), Diagram::Timeline(t)))?,
+        "journey" => journey::parse(&body, rejected).map(|j| (j.title.clone(), Diagram::Journey(j)))?,
+        "gitGraph" | "gitGraph:" => git::parse(rest, &body, rejected).map(|g| (None, Diagram::Git(g)))?,
+        "quadrantChart" => quadrant::parse(&body, rejected).map(|q| (q.title.clone(), Diagram::Quadrant(q)))?,
+        "xychart-beta" | "xychart" => xychart::parse(rest, &body, rejected).map(|x| (x.title.clone(), Diagram::XyChart(x)))?,
+        "sankey-beta" | "sankey" => sankey::parse(&body, rejected).map(|s| (None, Diagram::Sankey(s)))?,
+        "block-beta" | "block" => block::parse(&body, rejected).map(|b| (None, Diagram::Block(b)))?,
         "packet" | "packet-beta" => packet::parse(src, rest, &body, fm_title.take(), rejected).map(|p| (None, Diagram::Packet(p)))?,
         "treeView-beta" => {let _ = fm_title.take(); tree_view::parse(src, rest, &body, &indents, rejected).map(|t| (None, Diagram::TreeView(t)))?},
-        "requirementDiagram" => requirement::parse(&body).map(|r| (None, Diagram::Requirement(r)))?,
-        "C4Context" | "C4Container" | "C4Component" | "C4Dynamic" | "C4Deployment" => c4::parse(kind, &body).map(|c| (c.title.clone(), Diagram::C4(c)))?,
+        "requirementDiagram" => requirement::parse(&body, rejected).map(|r| (None, Diagram::Requirement(r)))?,
+        "C4Context" | "C4Container" | "C4Component" | "C4Dynamic" | "C4Deployment" => c4::parse(kind, &body, rejected).map(|c| (c.title.clone(), Diagram::C4(c)))?,
         _ => return None,
     };
     Some(Parsed { title: body_title.or(fm_title), diagram })
 }
 
+/// What reading a source came to: a diagram, one refused for its size, or neither.
+pub(crate) enum Read {
+    Parsed(Parsed),
+    /// Past its bounds, so any longer source is too.
+    TooBig,
+    Unread,
+}
+
+pub(crate) fn read(src: &str) -> Read {
+    let mut rejected = None;
+    match parse_recording(src, &mut rejected) {
+        Some(parsed) => Read::Parsed(parsed),
+        // A Gantt chart reads its tasks once its `dateFormat` is known, which a later line may still change.
+        None if matches!(rejected, Some(Rejected::Limit(_))) && cleaned(src).1.next().is_some_and(|(_, h)| header_parts(h).0 != "gantt") => {
+            Read::TooBig
+        }
+        None => Read::Unread,
+    }
+}
+
 pub(crate) fn scene(src: &str, paint: &DiagramStyle, hover: Option<(Hover, Color)>) -> Option<Scene> {
-    let parsed = parse(src)?;
+    draw(&parse(src)?, paint, hover)
+}
+
+pub(crate) fn draw(parsed: &Parsed, paint: &DiagramStyle, hover: Option<(Hover, Color)>) -> Option<Scene> {
+    #[cfg(test)]
+    DRAWS.with(|n| n.set(n.get() + 1));
     let s = match &parsed.diagram {
         Diagram::Flowchart(f) => flowchart::draw(f, paint, hover),
         Diagram::Sequence(s) => sequence::draw(s, paint),
@@ -489,7 +525,7 @@ pub(crate) fn scene(src: &str, paint: &DiagramStyle, hover: Option<(Hover, Color
         Diagram::Requirement(r) => requirement::draw(r, paint, hover),
         Diagram::C4(c) => c4::draw(c, paint, hover),
     }?;
-    Some(s.with_title(parsed.title))
+    Some(s.with_title(parsed.title.clone()))
 }
 
 /// Strips one pair of surrounding `"…"` quotes (unescaping `\"`), then runs [`clean`].

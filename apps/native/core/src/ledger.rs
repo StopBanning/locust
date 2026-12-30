@@ -433,10 +433,16 @@ pub fn read_plan(value: &Value) -> Vec<PlanStep> {
 /// time, or when it was made for a run that has said nothing. Never earlier than when it was made: a runtime clock
 /// behind the host's would otherwise sort a live run below where it was a moment ago.
 pub fn last_activity_at<'a>(created_at: &str, events: impl DoubleEndedIterator<Item = &'a Value>) -> String {
-    let last = events.rev().find_map(|e| e.get("occurredAt").and_then(Value::as_str));
-    match last {
-        Some(last) if last > created_at => last.to_owned(),
-        _ => created_at.to_owned(),
+    latest_moment(created_at, events.rev().find_map(|e| e.get("occurredAt").and_then(Value::as_str)))
+}
+
+/// The later of two times, compared as instants and written one way, so a list sorted by the words is sorted by when it
+/// happened (Electron's `Date.parse`), whatever offset or precision a record spelled its time with.
+pub(crate) fn latest_moment(first: &str, second: Option<&str>) -> String {
+    let instant = |at: &str| chrono::DateTime::parse_from_rfc3339(at).ok();
+    match [instant(first), second.and_then(instant)].into_iter().flatten().max() {
+        Some(at) => at.with_timezone(&chrono::Utc).to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        None => second.filter(|second| *second > first).unwrap_or(first).to_owned(),
     }
 }
 
@@ -2780,7 +2786,7 @@ pub fn try_list_recent(dir: &Path, limit: usize) -> io::Result<Vec<Summary>> {
         }
         let host = records.iter().rev().find_map(host_failure);
         let updated = last_activity_at(&m.created_at, events.values().copied());
-        let updated = if let Some((_, when)) = host { updated.max(when.to_owned()) } else { updated };
+        let updated = if let Some((_, when)) = host { latest_moment(&updated, Some(when)) } else { updated };
         let title = stored_mission_title(&m.prompt);
         let run_end = RunEnd::with_host_failure(RunEnd::latest(events.values().copied()), host.map(|(message, _)| message));
         if host.is_some() && matches!(run_end, Some(RunEnd::Failed { .. })) {

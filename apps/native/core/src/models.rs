@@ -1273,10 +1273,7 @@ static LAST_READ: std::sync::Mutex<Vec<Value>> = std::sync::Mutex::new(Vec::new(
 
 /// The catalog for this computer, read once and kept ten minutes (CACHE_MS): models change on release, not hourly.
 pub fn local() -> Vec<Value> {
-    if REFRESH_CATALOG.swap(false, std::sync::atomic::Ordering::AcqRel) {
-        *crate::invariants::lock(&LOCAL_CATALOG) = None;
-    }
-    local_over(&LOCAL_CATALOG, || {
+    local_after(&REFRESH_CATALOG, &LOCAL_CATALOG, || {
         let at = Instant::now();
         let read = read_listed_checked();
         let (listed, incomplete) = &read;
@@ -1288,6 +1285,15 @@ pub fn local() -> Vec<Value> {
         }
         read
     })
+}
+
+/// `local_over`, with the kept catalog dropped first when a refresh was asked for.
+fn local_after(refresh: &std::sync::atomic::AtomicBool, cache: &std::sync::Mutex<Option<(Instant, Vec<Value>)>>,
+    read: impl FnOnce() -> (Listed, bool)) -> Vec<Value> {
+    if refresh.swap(false, std::sync::atomic::Ordering::AcqRel) {
+        *crate::invariants::lock(cache) = None;
+    }
+    local_over(cache, read)
 }
 
 /// `local` over its cache and its sweep (apart so a test can hand it a sweep that runs no agent's CLI).

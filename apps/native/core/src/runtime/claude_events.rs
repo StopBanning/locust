@@ -400,9 +400,11 @@ pub struct ClaudeNormalizer {
     open_tools: HashMap<String, OpenTool>,
     /// Thinking blocks by their index in the streaming message, in the order they opened (indices into `thinking`).
     open_thinking: Vec<(i64, usize)>,
-    /// Every thinking block of the run (claude-events.ts ThinkingBlock), and the last 500 by message and index, so a
-    /// whole block after its stream fills the open one and an echo after the stop adds no second row.
-    thinking: Vec<ThinkingBlock>,
+    /// The thinking blocks that can still be reached (claude-events.ts ThinkingBlock), by number: the open ones and the
+    /// last 500 by message and index, so a whole block after its stream fills the open one and an echo after the stop
+    /// adds no second row. A block neither open nor among those 500 is let go, as Electron's are.
+    thinking: HashMap<usize, ThinkingBlock>,
+    next_thinking: usize,
     thinking_by_message: HashMap<String, usize>,
     thinking_order: std::collections::VecDeque<String>,
     text_block_id: Option<String>,
@@ -603,6 +605,12 @@ impl ClaudeNormalizer {
     pub fn take_commands(&mut self) -> Option<Vec<crate::runtime_commands::CommandInfo>> {
         self.learned_commands.take()
     }
+    /// How many thinking blocks are kept, for tests of a long turn.
+    #[cfg(test)]
+    pub(crate) fn thinking_blocks(&self) -> usize {
+        self.thinking.len()
+    }
+
     fn remember_thinking(&mut self, key: String, block: usize) {
         if self.thinking_by_message.insert(key.clone(), block).is_none() {
             self.thinking_order.push_back(key);
@@ -611,7 +619,22 @@ impl ClaudeNormalizer {
             && let Some(oldest) = self.thinking_order.pop_front()
         {
             self.thinking_by_message.remove(&oldest);
+            self.let_go_of_thinking();
         }
+    }
+
+    /// Keeps a new thinking block and gives its number.
+    fn keep_thinking(&mut self, block: ThinkingBlock) -> usize {
+        let at = self.next_thinking;
+        self.next_thinking += 1;
+        self.thinking.insert(at, block);
+        at
+    }
+
+    /// Lets go of the thinking blocks that are neither open nor among the last 500 by message.
+    fn let_go_of_thinking(&mut self) {
+        let reached: HashSet<usize> = self.open_thinking.iter().map(|(_, b)| *b).chain(self.thinking_by_message.values().copied()).collect();
+        self.thinking.retain(|at, _| reached.contains(at));
     }
 
     fn open_thinking_at(&self, index: i64) -> Option<usize> {
@@ -984,6 +1007,7 @@ impl ClaudeNormalizer {
                 }
                 if !from_subagent(parsed) {
                     self.open_thinking.clear();
+                    self.let_go_of_thinking();
                     self.message_ordinal += 1;
                     self.text_block_id = None;
                     self.streaming_message_id =
@@ -1014,8 +1038,7 @@ impl ClaudeNormalizer {
                     let item_id = format!("m{}_thinking_{}", self.message_ordinal, index);
                     let redacted = block_type == "redacted_thinking";
                     let shown = if redacted { String::new() } else { text(s(block, "thinking"), 16384) };
-                    self.thinking.push(ThinkingBlock { item_id: item_id.clone(), text: shown, redacted, completed: false });
-                    let at = self.thinking.len() - 1;
+                    let at = self.keep_thinking(ThinkingBlock { item_id: item_id.clone(), text: shown, redacted, completed: false });
                     self.open_thinking.retain(|(i, _)| *i != index);
                     self.open_thinking.push((index, at));
                     if let Some(message) = self.streaming_message_id.clone() {
@@ -1081,10 +1104,11 @@ impl ClaudeNormalizer {
                 if delta_type == "thinking_delta" {
                     if !from_subagent(parsed)
                         && let Some(at) = self.open_thinking_at(inner["index"].as_i64().unwrap_or(0))
-                        && !self.thinking[at].redacted
+                        && let Some(block) = self.thinking.get_mut(&at)
+                        && !block.redacted
                     {
-                        let joined = format!("{}{}", self.thinking[at].text, super::events::redact_secrets(s(delta, "thinking")));
-                        self.thinking[at].text = text(&joined, 16384);
+                        let joined = format!("{}{}", block.text, super::events::redact_secrets(s(delta, "thinking")));
+                        block.text = text(&joined, 16384);
                     }
                     return vec![];
                 }
@@ -1117,9 +1141,10 @@ impl ClaudeNormalizer {
                 if from_subagent(parsed) {
                     return vec![];
                 }
-                if let Some(at) = self.open_thinking_at(index) {
+                if let Some(at) = self.open_thinking_at(index)
+                    && let Some(block) = self.thinking.get_mut(&at)
+                {
                     self.open_thinking.retain(|(i, _)| *i != index);
-                    let block = &mut self.thinking[at];
                     block.completed = true;
                     let said = text(block.text.trim(), 16384);
                     let mut payload = json!({"stepKind":"reasoning","itemId":block.item_id,"evidence":evidence});
@@ -1133,6 +1158,7 @@ impl ClaudeNormalizer {
             if inner_type == "message_stop" {
                 if !from_subagent(parsed) {
                     self.open_thinking.clear();
+                    self.let_go_of_thinking();
                 }
                 return vec![self.event(
                     "step.completed",
@@ -1231,13 +1257,15 @@ impl ClaudeNormalizer {
                 // Captures send the whole block BEFORE its content_block_stop: it fills the open block of this message,
                 // whatever its index in this record.
                 let open = (message_id == self.streaming_message_id)
-                    .then(|| self.open_thinking.iter().map(|(_, b)| *b).find(|b| !self.thinking[*b].completed))
+                    .then(|| self.open_thinking.iter().map(|(_, b)| *b).find(|b| self.thinking.get(b).is_some_and(|t| !t.completed)))
                     .flatten()
                     .or_else(|| self.thinking_by_message.get(&key).copied());
                 let said = if kind == "thinking" { text(s(block, "thinking").trim(), 16384) } else { String::new() };
-                if let Some(at) = open {
+                if let Some(at) = open
+                    && self.thinking.contains_key(&at)
+                {
                     self.remember_thinking(key, at);
-                    let held = &mut self.thinking[at];
+                    let Some(held) = self.thinking.get_mut(&at) else { continue };
                     if held.completed {
                         // A whole echo after the stop must not add another row.
                         continue;
@@ -1253,13 +1281,12 @@ impl ClaudeNormalizer {
                     held.text = said;
                     continue;
                 }
-                self.thinking.push(ThinkingBlock {
+                let at = self.keep_thinking(ThinkingBlock {
                     item_id: key.clone(),
                     text: said.clone(),
                     redacted: kind == "redacted_thinking",
                     completed: true,
                 });
-                let at = self.thinking.len() - 1;
                 self.remember_thinking(key.clone(), at);
                 restated.push(self.event("step.started", json!({"stepKind":"reasoning","itemId":key,"evidence":evidence})));
                 let mut payload = json!({"stepKind":"reasoning","itemId":key,"evidence":evidence});

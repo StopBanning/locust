@@ -74,9 +74,9 @@ fn the_regular_signed_in_row_shows_its_own_usage_windows_with_electrons_layout_a
     let column_gap: f32 = column_gap.split_once("px").unwrap().0.parse().unwrap();
     let first_track = element(&els, "settings-meter-0-track");
     for (i, (label, figure, used, ink, fill)) in [
-        ("5-hour", "65% left", 0.35, "text-muted", "text-secondary"),
-        ("Weekly", "14% left", 0.86, "amber-text", "amber"),
-        ("Monthly", "0% left", 1.0, "red-text", "red"),
+        ("5-hour", "35% used", 0.35, "text-muted", "text-secondary"),
+        ("Weekly", "86% used", 0.86, "amber-text", "amber"),
+        ("Monthly", "100% used", 1.0, "red-text", "red"),
     ].into_iter().enumerate() {
         let name = element(&els, &format!("settings-meter-{i}-name"));
         let number = element(&els, &format!("settings-meter-{i}-figure"));

@@ -47,7 +47,7 @@ pub(crate) struct Quadrant {
     pub points: Vec<Point>,
 }
 
-pub(crate) fn parse(body: &[&str]) -> Option<Quadrant> {
+pub(crate) fn parse<'a>(body: &[&'a str], rejected: &mut Option<crate::Rejected<'a>>) -> Option<Quadrant> {
     let mut q = Quadrant::default();
     let mut classes: HashMap<String, Look> = HashMap::new();
     let mut pending: Vec<(String, [f32; 2], Look, Option<String>)> = Vec::new();
@@ -75,6 +75,7 @@ pub(crate) fn parse(body: &[&str]) -> Option<Quadrant> {
             classes.insert(name.to_owned(), look(props));
         } else if let Some(p) = point(l) {
             if pending.len() >= MAX_ITEMS {
+                *rejected = Some(crate::Rejected::Limit(l));
                 return None;
             }
             pending.push(p);

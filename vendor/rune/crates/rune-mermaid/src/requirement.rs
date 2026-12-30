@@ -40,7 +40,7 @@ const KINDS: [(&str, &str); 7] = [
 
 const RELATIONS: [&str; 7] = ["contains", "copies", "derives", "satisfies", "verifies", "refines", "traces"];
 
-pub(crate) fn parse(body: &[&str]) -> Option<Requirements> {
+pub(crate) fn parse<'a>(body: &[&'a str], rejected: &mut Option<crate::Rejected<'a>>) -> Option<Requirements> {
     let mut d = Requirements { dir: Dir::Down, nodes: Vec::new(), edges: Vec::new() };
     let mut ids: HashMap<String, usize> = HashMap::new();
     let mut styles = StyleSheet::default();
@@ -105,6 +105,7 @@ pub(crate) fn parse(body: &[&str]) -> Option<Requirements> {
             });
         }
         if d.nodes.len() + d.edges.len() > MAX_ITEMS {
+            *rejected = Some(crate::Rejected::Limit(l));
             return None;
         }
     }
