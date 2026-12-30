@@ -3,7 +3,7 @@
 
 use rune::{Align, Color, Span, TextStyle};
 
-use super::canvas::{Canvas, Measured, Scene, ellipse, measure_spans, measure_spans_balanced, measure_wrap, over_color, room, rounded_rect};
+use super::canvas::{Canvas, Measured, Scene, ellipse, measure_spans, measure_spans_balanced, measure_spans_wrap, measure_wrap, over_color, room, rounded_rect};
 use super::chart::small;
 use super::connector::{self, label_box, title_box};
 use super::layered::{GCluster, GEdge, Graph, Spacing, layout};
@@ -415,13 +415,40 @@ pub(crate) const PERSON: f32 = 30.0;
 
 /// A box of a stereotype, a name and two sections of rows (class members, requirement fields).
 pub(crate) fn class_box(stereo: Option<&str>, name: &str, fields: &[String], methods: &[String], cluster: Option<usize>, style: NodeStyle, paint: &DiagramStyle) -> DrawNode {
+    class_box_marked(stereo, name, [fields, methods], [&[], &[]], cluster, style, paint)
+}
+
+/// [`class_box`] with each member's classifier (`[fields, methods]`): `*` italic, `$` underlined (classTypes.ts
+/// parseClassifier); a member past the end of its list has none.
+pub(crate) fn class_box_marked(
+    stereo: Option<&str>,
+    name: &str,
+    members: [&[String]; 2],
+    marks: [&[Option<char>]; 2],
+    cluster: Option<usize>,
+    style: NodeStyle,
+    paint: &DiagramStyle,
+) -> DrawNode {
     let head_font = TextStyle { weight: 600.0, ..paint.font };
     let mem_font = TextStyle { size: paint.font.size - 1.0, line_height: paint.font.line_height - 2.0, ..paint.font };
     let stereo_font = TextStyle { size: paint.font.size - 2.0, line_height: paint.font.line_height - 4.0, italic: true, ..paint.font };
     let stereo = stereo.map(|s| measure_wrap(&format!("«{s}»"), stereo_font, 240.0));
     let name = measure_wrap(name, head_font, 240.0);
-    let fields: Vec<Measured> = fields.iter().map(|f| measure_wrap(f, mem_font, 240.0)).collect();
-    let methods: Vec<Measured> = methods.iter().map(|m| measure_wrap(m, mem_font, 240.0)).collect();
+    let section = |k: usize| -> Vec<Measured> {
+        members[k]
+            .iter()
+            .enumerate()
+            .map(|(i, m)| {
+                let span = match marks[k].get(i).copied().flatten() {
+                    Some('*') => Some(Span::new(0, m.len()).italic()),
+                    Some('$') => Some(Span { underline: Some(paint.text), ..Span::new(0, m.len()) }),
+                    _ => None,
+                };
+                measure_spans_wrap(m, span.as_slice(), mem_font, 240.0)
+            })
+            .collect()
+    };
+    let (fields, methods) = (section(0), section(1));
     let mut w = name.size[0].max(stereo.as_ref().map_or(0.0, |s| s.size[0]));
     for m in fields.iter().chain(&methods) {
         w = w.max(m.size[0]);

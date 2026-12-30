@@ -6,7 +6,7 @@ use rune::Color;
 
 use super::canvas::{Scene, measure_balanced};
 use super::layered::Spacing;
-use super::layered_draw::{ClusterSpec, Dir, DrawNode, Edge, Head, Line, NodeShape, class_box, draw_layered, node_size};
+use super::layered_draw::{ClusterSpec, Dir, DrawNode, Edge, Head, Line, NodeShape, class_box_marked, draw_layered, node_size};
 use super::{DiagramStyle, EdgeStyle, Hover, MAX_ITEMS, NodeStyle, StyleSheet, clean, clean_quoted, statements};
 
 #[derive(Debug)]
@@ -17,6 +17,8 @@ pub(crate) struct ClassNode {
     pub stereo: Option<String>,
     pub fields: Vec<String>,
     pub methods: Vec<String>,
+    /// Each field's and each method's classifier, `$` or `*`.
+    pub marks: [Vec<Option<char>>; 2],
     pub namespace: Option<usize>,
     pub style: NodeStyle,
 }
@@ -278,12 +280,15 @@ impl Parser {
         }
         self.members += 1;
         self.over |= self.members > MAX_ITEMS * 4;
-        let cleaned = clean(&tilde_generics(t));
-        if cleaned.contains('(') && cleaned.contains(')') {
-            self.d.classes[idx].methods.push(cleaned);
+        let (text, method, mark) = member(t);
+        let class = &mut self.d.classes[idx];
+        let k = usize::from(method);
+        if method {
+            class.methods.push(clean(&text));
         } else {
-            self.d.classes[idx].fields.push(cleaned);
+            class.fields.push(clean(&text));
         }
+        class.marks[k].push(mark);
     }
 
     fn try_relation(&mut self, s: &str) -> Option<()> {
@@ -337,13 +342,13 @@ impl Parser {
                 self.d.classes[idx].namespace = ns;
             }
             if let Some(g) = generic {
-                self.d.classes[idx].label = format!("{id}<{g}>");
+                self.d.classes[idx].label = format!("{id}<{}>", generics(g));
             }
             return Some(idx);
         }
         self.budget()?;
         let label = match generic {
-            Some(g) => format!("{id}<{g}>"),
+            Some(g) => format!("{id}<{}>", generics(g)),
             None => id.to_owned(),
         };
         self.d.classes.push(ClassNode {
@@ -352,6 +357,7 @@ impl Parser {
             stereo: None,
             fields: Vec::new(),
             methods: Vec::new(),
+            marks: [Vec::new(), Vec::new()],
             namespace: ns,
             style: NodeStyle::default(),
         });
@@ -365,18 +371,78 @@ fn valid_class_id(s: &str) -> bool {
     !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))
 }
 
-fn tilde_generics(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut open = false;
-    for ch in s.chars() {
-        if ch == '~' {
-            out.push(if open { '>' } else { '<' });
-            open = !open;
-        } else {
-            out.push(ch);
+/// A member as classTypes.ts ClassMember shows it: its text, whether it is a method (classDb.ts addMember: a `)` past
+/// the start), and its classifier.
+fn member(t: &str) -> (String, bool, Option<char>) {
+    let classifier = |c: Option<char>| c.filter(|c| matches!(c, '$' | '*'));
+    let vis = t.chars().next().filter(|c| matches!(c, '#' | '+' | '~' | '-'));
+    let rest = &t[vis.map_or(0, char::len_utf8)..];
+    let vis = vis.map(String::from).unwrap_or_default();
+    if t.find(')').is_some_and(|at| at > 0)
+        && let Some(close) = rest.rfind(')')
+        && let Some(open) = rest[..close].rfind('(').filter(|&o| o > 0)
+    {
+        // `name(params)` then an optional space or classifier, then the return type, which may end in the classifier.
+        let after = &rest[close + 1..];
+        let mut mark = classifier(after.chars().next());
+        let skip = after.chars().next().filter(|c| c.is_whitespace() || mark.is_some()).map_or(0, char::len_utf8);
+        let mut ret = after[skip..].trim();
+        if mark.is_none()
+            && let Some(m) = classifier(ret.chars().next_back())
+        {
+            mark = Some(m);
+            ret = &ret[..ret.len() - 1];
+        }
+        let mut text = format!("{vis}{}({})", generics(rest[..open].trim()), generics(rest[open + 1..close].trim()));
+        if !ret.is_empty() {
+            text = format!("{text} : {}", generics(ret));
+        }
+        return (text.trim().to_owned(), true, mark);
+    }
+    let mark = classifier(rest.chars().next_back());
+    let id = &rest[..rest.len() - mark.map_or(0, char::len_utf8)];
+    (format!("{vis}{}", generics(id.trim())).trim().to_owned(), t.find(')').is_some_and(|at| at > 0), mark)
+}
+
+/// common.ts parseGenericTypes: within each comma-separated piece (two neighbours with one tilde each read as one),
+/// the outermost pair of tildes becomes `<`…`>`, then the next pair in, and so on; an odd tilde at the start stays.
+fn generics(s: &str) -> String {
+    let mut pieces: Vec<String> = Vec::new();
+    let parts: Vec<&str> = s.split(',').collect();
+    let tildes = |p: &str| p.matches('~').count();
+    let mut i = 0;
+    while i < parts.len() {
+        let mut piece = parts[i].to_owned();
+        if i + 1 < parts.len() && tildes(parts[i]) == 1 && tildes(parts[i + 1]) == 1 {
+            piece = format!("{},{}", parts[i], parts[i + 1]);
+            i += 1;
+        }
+        pieces.push(pair_tildes(&piece));
+        i += 1;
+    }
+    pieces.join(",")
+}
+
+fn pair_tildes(s: &str) -> String {
+    let n = s.matches('~').count();
+    if n <= 1 {
+        return s.to_owned();
+    }
+    let keep_first = n % 2 == 1 && s.starts_with('~');
+    let mut chars: Vec<char> = s.chars().collect();
+    let from = usize::from(keep_first);
+    loop {
+        let first = chars[from..].iter().position(|&c| c == '~').map(|p| p + from);
+        let last = chars[from..].iter().rposition(|&c| c == '~').map(|p| p + from);
+        match (first, last) {
+            (Some(a), Some(b)) if a != b => {
+                chars[a] = '<';
+                chars[b] = '>';
+            }
+            _ => break,
         }
     }
-    out
+    chars.into_iter().collect()
 }
 
 fn find_colon_outside_quotes(s: &str) -> Option<usize> {
@@ -437,7 +503,11 @@ fn parse_side(s: &str, left: bool) -> Option<(String, Option<String>)> {
 const SPACING: Spacing = Spacing { node: 38.0, rank: 48.0, cluster: 16.0 };
 
 pub(crate) fn draw(d: &ClassDiagram, paint: &DiagramStyle, hover: Option<(Hover, Color)>) -> Option<Scene> {
-    let mut nodes: Vec<DrawNode> = d.classes.iter().map(|c| class_box(c.stereo.as_deref(), &c.label, &c.fields, &c.methods, c.namespace, c.style, paint)).collect();
+    let mut nodes: Vec<DrawNode> = d
+        .classes
+        .iter()
+        .map(|c| class_box_marked(c.stereo.as_deref(), &c.label, [&c.fields, &c.methods], [&c.marks[0], &c.marks[1]], c.namespace, c.style, paint))
+        .collect();
     let mut edges: Vec<Edge> = Vec::new();
     for (i, n) in d.notes.iter().enumerate() {
         let label = measure_balanced(&n.text, paint.font);
