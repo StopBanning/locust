@@ -60,8 +60,10 @@ fn engine_child() {
         let a = Instant::now();
         window.poll().unwrap();
         let idle_ms = since(a);
+        // What each turn reads and writes again of the record of what its session was told (brief_sessions.rs).
+        let briefed = fs::read(t.native().join(crate::brief_sessions::BRIEF_SESSIONS_FILE)).map_or(0, |b| b.len());
         println!(
-            "SOAK turn={turn} turn_ms={turn_ms:.2} list_ms={list_ms:.2} open_ms={open_ms:.2} tail_ms={tail_ms:.2} idle_ms={idle_ms:.2}"
+            "SOAK turn={turn} turn_ms={turn_ms:.2} list_ms={list_ms:.2} open_ms={open_ms:.2} tail_ms={tail_ms:.2} idle_ms={idle_ms:.2} briefed_bytes={briefed}"
         );
     }
 }
@@ -78,7 +80,7 @@ fn soak(turns: usize) -> Vec<(&'static str, f64, f64, f64)> {
     assert_eq!(rows.len(), turns);
     let third = turns / 3;
     let mut result = Vec::new();
-    for key in ["list_ms", "open_ms", "tail_ms", "idle_ms", "turn_ms"] {
+    for key in ["list_ms", "open_ms", "tail_ms", "idle_ms", "turn_ms", "briefed_bytes"] {
         let band = |from: usize, to: usize| median(rows[from..to].iter().map(|r| field::<f64>(r, key)).collect());
         let (first, middle, last) = (band(0, third), band(third, 2 * third), band(2 * third, turns));
         eprintln!(
@@ -108,6 +110,18 @@ fn assert_no_worse_than_three_times(result: &[(&str, f64, f64, f64)], keys: &[&s
 fn long_conversation_list_short() {
     let result = soak(60);
     assert_no_worse_than_three_times(&result, &["list_ms"]);
+    the_brief_record_does_not_grow(&result);
+}
+
+/// Every turn reads the record of what each session was told and writes it again whole (brief_sessions.rs). A follow-up
+/// runs in the session of the turn before it, so the conversation's record is that one session's: it is the same size
+/// after the last turn as after the first few, not one more entry with every turn.
+fn the_brief_record_does_not_grow(result: &[(&str, f64, f64, f64)]) {
+    let (_, first, _, last) = result.iter().find(|r| r.0 == "briefed_bytes").unwrap();
+    assert!(
+        last <= first,
+        "the brief record grows with the conversation: {first:.0} bytes in the first third of the turns, {last:.0} in the last"
+    );
 }
 
 /// FAULT (SOAK-NOTES row 5): reading a long conversation grows faster than its turns. The window's reader now reads
