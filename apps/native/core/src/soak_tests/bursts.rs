@@ -503,3 +503,11 @@ fn a_held_acp_burst_of_thoughts_and_words_keeps_both_up_to_the_stop() {
 fn a_held_opencode_serve_burst_stopped_at_its_bound_keeps_what_was_queued() {
     opencode_kept(N, Reader::Held).unwrap();
 }
+
+/// A reply far longer than the 262,144 UTF-16 units the driver held of a growing part (50,000 records, about 340,000
+/// units), read as it comes: every piece is passed on, in order. Electron's driver holds the whole text and passes on
+/// what is new each time (opencode-serve-run.ts `held.text += delta`, `sendPartial`), so nothing in its middle is lost.
+#[test]
+fn a_slow_read_opencode_serve_reply_longer_than_a_held_part_keeps_every_piece() {
+    opencode_kept(N, Reader::Slow).unwrap();
+}
