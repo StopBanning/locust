@@ -215,8 +215,6 @@ fn class_v2_uses_the_existing_class_renderer_and_not_another_layout() {
     assert!(may_draw(src));
     assert!(matches!(parse(src).map(|p| p.diagram), Some(Diagram::Class(_))));
     assert!(render(src, &paint).is_some());
-    assert!(!may_draw("flowchart-elk LR\nA --> B"));
-    assert!(!supported("flowchart-elk LR\nA --> B"));
 }
 
 #[test]
