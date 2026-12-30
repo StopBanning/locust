@@ -99,10 +99,15 @@
 //! **Treemaps** (`treemap-beta`): `"Section"` and `"Leaf": value` rows nested by indentation,
 //! squarified as d3 does, with `classDef` and `:::class` colours.
 //!
+//! **Architecture diagrams** (`architecture-beta`): `group`, `service` and `junction` with `in`
+//! nesting, Mermaid's five built-in icons (`?` for others) or `"text"`, edges `a:R --> L:b` with
+//! arrowheads, titles and `{group}` ends, and `align` hints (read and left out). Laid out on
+//! Mermaid's grid walk from each edge's sides.
+//!
 //! **Leniency.** A statement that doesn't read is skipped and the rest still draws; a shape opener
 //! without its closer (`B[/items split view]`) is a plain rectangle holding the text as written;
 //! blocks left open close at the end. [`render`] returns `None`, so callers can show the source,
-//! only for a diagram type it doesn't know (architecture, treemap, …), when nothing reads,
+//! only for a diagram type it doesn't know (ZenUML, …), when nothing reads,
 //! or past the size bounds (400 items, nesting 8 deep).
 //!
 //! **Streaming.** Each node, edge, participant, message and frame is its own element, keyed by
@@ -115,6 +120,7 @@
 //! [`render_with_hover`] do (they draw everything the frame it mounts), so a diagram settles in
 //! one glide once it has all arrived and doesn't move after.
 
+mod architecture;
 mod block;
 mod c4;
 mod canvas;
@@ -355,6 +361,7 @@ pub(crate) enum Diagram {
     C4(c4::C4),
     Radar(radar::Radar),
     Treemap(treemap::Treemap),
+    Architecture(architecture::Architecture),
 }
 
 #[derive(Debug)]
@@ -384,7 +391,7 @@ const KINDS: &[&str] = &[
     "sankey", "block-beta", "block", "packet", "packet-beta", "treeView-beta", "requirementDiagram", "C4Context", "C4Container", "C4Component", "C4Dynamic",
     "C4Deployment",
     "kanban",
-    "radar-beta", "radar-beta:", "treemap-beta", "treemap",
+    "radar-beta", "radar-beta:", "treemap-beta", "treemap", "architecture-beta",
 ];
 
 /// `src`'s front-matter title, and its lines with their indents, without comments, directives
@@ -485,6 +492,7 @@ fn parse_recording<'a>(src: &'a str, rejected: &mut Option<Rejected<'a>>) -> Opt
         "C4Context" | "C4Container" | "C4Component" | "C4Dynamic" | "C4Deployment" => c4::parse(kind, &body, rejected).map(|c| (c.title.clone(), Diagram::C4(c)))?,
         "radar-beta" | "radar-beta:" => radar::parse(header, &body, rejected).map(|r| (r.title.clone(), Diagram::Radar(r)))?,
         "treemap-beta" | "treemap" => treemap::parse(&body, &indents, rejected).map(|t| (t.title.clone(), Diagram::Treemap(t)))?,
+        "architecture-beta" => architecture::parse(&body, rejected).map(|a| (a.title.clone(), Diagram::Architecture(a)))?,
         _ => return None,
     };
     Some(Parsed { title: body_title.or(fm_title), diagram })
@@ -540,6 +548,7 @@ pub(crate) fn draw(parsed: &Parsed, paint: &DiagramStyle, hover: Option<(Hover, 
         Diagram::C4(c) => c4::draw(c, paint, hover),
         Diagram::Radar(r) => radar::draw(r, paint),
         Diagram::Treemap(t) => treemap::draw(t, paint),
+        Diagram::Architecture(a) => architecture::draw(a, paint),
     }?;
     Some(s.with_title(parsed.title.clone()))
 }

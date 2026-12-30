@@ -27,7 +27,7 @@ pub fn picture(source:&str,paint:&DiagramStyle)->Option<Picture>{
         "mindmap"=>"mindmap","timeline"=>"timeline","journey"=>"journey","gitGraph"|"gitGraph:"=>"gitGraph",
         "quadrantChart"=>"quadrantChart","xychart"|"xychart-beta"=>"xychart","sankey"|"sankey-beta"=>"sankey",
         "block"|"block-beta"=>"block","packet"|"packet-beta"=>"packet","treeView-beta"=>"treeView","requirementDiagram"=>"requirement",
-        "kanban"=>"kanban","radar-beta"|"radar-beta:"=>"radar","treemap-beta"|"treemap"=>"treemap",
+        "kanban"=>"kanban","radar-beta"|"radar-beta:"=>"radar","treemap-beta"|"treemap"=>"treemap","architecture-beta"=>"architecture",
         "C4Context"|"C4Container"|"C4Component"|"C4Dynamic"|"C4Deployment"=>"c4",_=>return None,
     };
     let scene=crate::scenes::built(source,paint,None,None).0?;
