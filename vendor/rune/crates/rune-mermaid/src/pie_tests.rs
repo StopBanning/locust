@@ -39,3 +39,10 @@ fn draws_percentages_and_a_legend() {
     let budget = format!("pie\n{}", (0..=MAX_ITEMS).map(|i| format!("\"s{i}\" : 1")).collect::<Vec<_>>().join("\n"));
     assert!(crate::parse(&budget).is_none());
 }
+
+#[test]
+fn a_label_used_again_keeps_its_first_slice() {
+    // pieDb.ts addSection: a section whose label is already there is left out.
+    let p = pie("pie\n\"Dogs\" : 10\n\"Cats\" : 5\n\"Dogs\" : 99");
+    assert_eq!(p.slices, [("Dogs".to_owned(), 10.0), ("Cats".to_owned(), 5.0)]);
+}
