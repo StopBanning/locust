@@ -514,6 +514,16 @@ impl Acp {
     }
     fn receive(&mut self) -> io::Result<Option<Value>> {
         if let Some(e) = crate::invariants::lock(&self.failure).clone() {
+            // acp-run.ts `lose` ends the queue, and its reader still yields every record queued before the end: what the
+            // agent said before the stop is kept, then the stop is said. A request in it goes unanswered (the agent is
+            // stopped), and the end of its stream is the stop itself.
+            while let Some(record) = self.held.pop_front().or_else(|| self.lines.try_recv().ok()) {
+                if let Ok(v) = record
+                    && !(v["method"].is_string() && !v["id"].is_null())
+                {
+                    return Ok(Some(v));
+                }
+            }
             return Err(err(e));
         }
         let next = match self.held.pop_front() {
