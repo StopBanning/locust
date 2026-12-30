@@ -12,7 +12,7 @@ fn clean_turns_markup_into_text() {
 
 #[test]
 fn other_diagram_types_and_garbage_are_unsupported() {
-    for src in ["", "architecture-beta\n  service todo(server)[Todo]", "pie title Pets", "gantt\ntitle x", "erDiagram", "hello", "%% only a comment"] {
+    for src in ["", "zenuml\n  title Todo", "pie title Pets", "gantt\ntitle x", "erDiagram", "hello", "%% only a comment"] {
         assert!(!supported(src), "{src:?}");
     }
     let with_title = scene("---\ntitle: Hi\n---\ngraph TD\nA-->B", &DiagramStyle::neutral(true), None).unwrap();
@@ -187,7 +187,7 @@ fn reason_names_the_original_line_after_front_matter_and_comments() {
     let src = "---\ntitle: Test\n---\n%% comment\ngraph TD\n  A -->> ??";
     assert_eq!(unreadable_reason(src).as_deref(), Some("Line 6: could not read ‘A --›› ??’"));
     assert!(unreadable_reason("graph TD\n  A -->> ??\n  A --> B").is_none());
-    assert!(unreadable_reason("architecture-beta\n  service todo(server)[Todo]").is_none());
+    assert!(unreadable_reason("zenuml\n  title Todo").is_none());
 }
 
 #[test]

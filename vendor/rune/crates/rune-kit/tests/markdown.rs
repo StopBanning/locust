@@ -514,7 +514,7 @@ fn a_mermaid_block_draws_a_diagram_or_falls_back_to_its_source() {
     assert!(keys(&rt).iter().any(|k| k == "diagram"));
     assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("/split view")));
 
-    for bad in ["architecture-beta\n  service todo(server)[Todo]", "graph TD\n  this is not valid", "sequenceDiagram\n  A->>"] {
+    for bad in ["zenuml\n  title Todo", "graph TD\n  this is not valid", "sequenceDiagram\n  A->>"] {
         let rt = laid_out(&format!("```mermaid\n{bad}\n```\n"));
         let k = keys(&rt);
         assert!(k.iter().any(|k| k == "source") && !k.iter().any(|k| k == "hint") && !k.iter().any(|k| k == "diagram"), "{bad:?}: {k:?}");

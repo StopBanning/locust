@@ -84,7 +84,7 @@ fn job224_c_labels_are_actual_measured_text_with_escaped_words_and_ink(){
 #[test]
 fn job224_c_svg_refuses_unknown_huge_and_unbounded_scene(){
     let paint=DiagramStyle::neutral(true);
-    for source in ["","architecture-beta\nservice todo(server)[Todo]","flowchart TD\n"]{assert!(picture(source,&paint).is_none());}
+    for source in ["","zenuml\ntitle Todo","flowchart TD\n"]{assert!(picture(source,&paint).is_none());}
     assert!(picture(&format!("flowchart TD\nA[{}]","a".repeat(MAX_SOURCE)),&paint).is_none());
     let mut scene=crate::scene(EXAMPLES[0].1,&paint,None).unwrap();
     scene.size[0]=MAX_SIDE+1.0;
