@@ -277,3 +277,36 @@ fn every_kind_refused_for_its_size_says_it_is_too_big() {
         assert!(reason.ends_with(": the diagram is too big to draw here") && (2..=big.lines().count()).contains(&line), "{kind}: {reason:?}");
     }
 }
+
+// Each limit holds at its own edge: the most a kind takes still draws, one more stays source. A limit one off either
+// way draws what should stay source, or refuses what should draw.
+#[test]
+fn every_limit_holds_at_its_exact_edge() {
+    let lines = |n: usize, f: &dyn Fn(usize) -> String| (0..n).map(f).collect::<Vec<_>>().join("\n");
+    let edges: Vec<(&str, usize, Box<dyn Fn(usize) -> String>)> = vec![
+        ("c4 items", MAX_ITEMS, Box::new(move |n| format!("C4Context\n{}", lines(n, &|i| format!("Person(p{i}, \"P{i}\")"))))),
+        ("class members", MAX_ITEMS * 4, Box::new(move |n| format!("classDiagram\nclass A {{\n{}\n}}", lines(n, &|i| format!("+int m{i}"))))),
+        ("er attributes", MAX_ITEMS * 4, Box::new(move |n| format!("erDiagram\nE {{\n{}\n}}", lines(n, &|i| format!("string a{i}"))))),
+        (
+            "architecture nesting",
+            MAX_DEPTH,
+            Box::new(move |n| format!("architecture-beta\nservice s(server)\n{}", lines(n, &|i| if i == 0 { "group g0".to_string() } else { format!("group g{i} in g{}", i - 1) }))),
+        ),
+        // A note weighs two items, and the budget is looked at before each statement: with one class, 200 notes.
+        ("class notes", MAX_ITEMS / 2, Box::new(move |n| format!("classDiagram\nclass A\n{}", lines(n, &|i| format!("note \"n{i}\""))))),
+    ];
+    for (what, most, make) in &edges {
+        assert!(supported(&make(*most)), "{what}: {most} draw");
+        assert!(!supported(&make(*most + 1)), "{what}: {} stay source", most + 1);
+    }
+}
+
+// A header this crate does not draw is never waited on as a diagram that may draw once more arrives.
+#[test]
+fn only_a_kind_this_crate_draws_may_draw_once_more_arrives() {
+    assert!(may_draw(""));
+    assert!(may_draw("%% a comment\n"));
+    assert!(may_draw("flowchart LR\nA"));
+    assert!(!may_draw("zenuml\n  A.b()"));
+    assert!(!may_draw("not a diagram at all"));
+}
