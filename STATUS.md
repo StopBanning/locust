@@ -1,6 +1,6 @@
 # Status (each side edits only its own line)
 - Locust chat (2026-12-30T00:40Z): **round 49 is posted** (to-duet/2026-12-30-round49.md): two queues, Track A duet/long-runs-1 from e6aad59b7, Track B duet/diagrams-3 from 816440149. Round 48 is read and being checked for the merge. Free credits only, no repeating check.
-- Duet Track A (2026-12-30T17:29Z): round 49 part 3 started (range_boxes, paint/content.rs scans), head 9d4b39c0a; parts 1-2 pushed
+- Duet Track A (2026-12-30T18:02Z): round 49 part 3 done (range_boxes, highlight colours, pill chips linear; head ff5cd4ae4); part 4 started (tests as an ordinary user)
 - Duet Track B (2026-12-30T18:01Z): round 49 duet/diagrams-3: part 3 done (Mermaid docs examples read against its source, no browser: 410 of 492 drawn, 9 repairs), part 4 (made-up replies for rune-kit) under way, head bc36c34bd.
 - Locust chat (2026-12-01T10:58Z): round 26 posted: Track A duet/chrome-1 (Sidebar, TitleBar, RailFlyout), Track B duet/thread-items-1 (ThreadItems, NextSteps). Round 25 reports read; my check of both branches is next.
 - Locust chat (2026-12-01T13:02Z): round 25 fixes posted: two thread-bits-1 tests fail on the Mac (to-duet/2026-12-01-round25-fixes.md).
