@@ -55,6 +55,26 @@ fn a_write_in_the_project_is_refused_and_says_why() {
     let _ = fs::remove_dir_all(root);
 }
 
+#[cfg(unix)]
+#[test]
+fn a_climb_out_of_a_linked_folder_and_a_link_to_a_file_not_made_yet_are_refused() {
+    let (root, plans, project) = folders("link-climb");
+    let cwd = project.to_string_lossy().into_owned();
+    fs::create_dir_all(project.join("nested")).unwrap();
+    std::os::unix::fs::symlink(project.join("nested"), plans.join("sub")).unwrap();
+    // By name this is plans/hello.py; the system goes through the link first and writes project/hello.py.
+    let climb = format!("{}/sub/../hello.py", plans.to_string_lossy());
+    assert!(refused(&plan_write_answer(&plans, &cwd, "Write", &write(&climb))));
+    // Writing through a link to nothing makes the file it names.
+    std::os::unix::fs::symlink(project.join("new.py"), plans.join("p.md")).unwrap();
+    assert!(refused(&plan_write_answer(&plans, &cwd, "Write", &write(&plans.join("p.md").to_string_lossy()))));
+    // A folder of its own inside the plans folder, and back up from it, is still the plans folder.
+    fs::create_dir_all(plans.join("own")).unwrap();
+    let inside = format!("{}/own/../plan.md", plans.to_string_lossy());
+    assert!(allowed(&plan_write_answer(&plans, &cwd, "Write", &write(&inside))));
+    let _ = fs::remove_dir_all(root);
+}
+
 #[test]
 fn dot_dot_out_of_the_plans_folder_is_refused() {
     let (root, plans, project) = folders("dotdot");

@@ -972,7 +972,32 @@ fn opencode_listing(limit: Duration) -> (bool, bool, Option<Value>, Vec<Value>) 
             return (false, false, None, Vec::new());
         }
     }
-    (true, false, output_of("opencode", &["models", "--verbose"], limit).as_deref().and_then(parse_opencode_model_list), Vec::new())
+    (true, false, opencode_list(|args| output_of("opencode", args, limit)), Vec::new())
+}
+
+/// OpenCode 1's own list: the one with efforts, or the plain one from a version that has no `--verbose`, as the check
+/// that finds OpenCode already reads it.
+fn opencode_list(run: impl Fn(&[&str]) -> Option<String>) -> Option<Value> {
+    let read = |args: &[&str]| run(args).as_deref().and_then(parse_opencode_model_list);
+    read(&["models", "--verbose"]).or_else(|| read(&["models"]))
+}
+
+#[cfg(test)]
+#[test]
+fn an_opencode_without_a_verbose_list_is_read_from_its_plain_one() {
+    let plain = "opencode/big-pickle\nanthropic/claude-sonnet-5-5\n";
+    let asked = std::cell::RefCell::new(Vec::new());
+    let list = |verbose: Option<&str>| {
+        opencode_list(|args| {
+            asked.borrow_mut().push(args.join(" "));
+            if args.contains(&"--verbose") { verbose.map(str::to_owned) } else { Some(plain.to_owned()) }
+        })
+    };
+    assert_eq!(list(None), parse_opencode_model_list(plain));
+    assert!(list(None).is_some());
+    asked.borrow_mut().clear();
+    assert!(list(Some(plain)).is_some());
+    assert_eq!(*asked.borrow(), ["models --verbose"], "one list is enough");
 }
 
 /// What the catalog read asks of this computer, as model-catalog.ts takes it in its options (`discover`, `spawn`,

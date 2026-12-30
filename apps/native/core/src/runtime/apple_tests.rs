@@ -220,7 +220,8 @@ fn runs_in_ask_only_because_it_has_no_tools() {
     assert_eq!(refuse_mode(Mode::Plan), None);
     for mode in [Mode::AcceptEdits, Mode::ApproveEach, Mode::Auto] {
         assert!(refuse_mode(mode).is_some_and(|w| w.contains("Ask mode only")), "{mode:?}");
-        assert!(apple::command(mode).is_err(), "{mode:?}");
+        let refused = apple::command(mode).unwrap_err();
+        assert!(refused.to_string().contains("Ask mode only"), "{mode:?}: {refused}");
     }
     assert!(crate::mode_facts::runs_on("ask", "apple"));
     assert!(crate::mode_facts::runs_on("plan", "apple"));
@@ -362,11 +363,35 @@ fn stopping_it_mid_answer_cancels_the_turn() {
 #[test]
 fn a_mode_with_tools_is_refused_before_anything_is_sent() {
     let temp = Temp::new();
+    let saw = temp.0.join("saw.jsonl");
     let mut command = Command::new("python3");
-    command.arg(fake()).arg("echo").current_dir(&temp.0);
+    command.arg(fake()).arg("echo").env("LOCUST_FAKE_APPLE_SAW", &saw).current_dir(&temp.0);
     let mut rt = Apple::spawn(&mut command).unwrap();
     let refused = rt.start(&turn(temp.0.clone(), "Fix the bug", Mode::AcceptEdits)).unwrap_err();
     assert!(refused.to_string().contains("Ask mode only"), "{refused}");
+    drop(rt);
+    assert!(!saw.exists(), "prompt was written to helper stdin before mode refusal");
+}
+
+/// What cannot be read is said, even after an answer: the record would have a gap in it otherwise.
+#[test]
+fn a_line_too_long_to_read_ends_the_turn_in_words() {
+    for done in ["", "print(json.dumps({'type': 'done', 'text': 'ok'}), flush=True)"] {
+        let temp = Temp::new();
+        let store = Store::new(temp.0.join("native"), temp.0.join("electron")).unwrap();
+        std::fs::create_dir_all(store.electron()).unwrap();
+        let mut command = Command::new("python3");
+        let script = format!("import json, sys\nsys.stdin.read()\n{done}\nprint('x' * (1024 * 1024 + 10), flush=True)\n");
+        command.arg("-c").arg(script).current_dir(&temp.0);
+        let mut rt = Apple::spawn(&mut command).unwrap();
+        let t = turn(temp.0.clone(), "Hello", Mode::Ask);
+        let mut writer =
+            LedgerWriter::create_runtime(&store, "apple_long", &t.prompt, apple::APPLE_MODEL, "fake-apple", "apple", &[], None)
+                .unwrap();
+        rt.start(&t).unwrap();
+        let events = drive(&mut rt, &mut writer);
+        assert_eq!(failure(&events), "Apple's on-device model sent a line longer than 1 MiB, so the run was stopped.");
+    }
 }
 
 // case: a helper that says nothing and exits is a failure

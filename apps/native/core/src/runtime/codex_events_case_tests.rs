@@ -280,3 +280,13 @@ fn draws_a_sub_agent_as_a_tool_named_by_its_tool_settled_on_completion() {
     let settled = &of(&events, "tool.completed")[0].payload;
     assert_eq!((&settled["itemId"], &settled["name"], &settled["status"]), (&json!("item_1"), &json!("subagent:spawnAgent"), &json!("completed")));
 }
+
+// Rust's own: the name's 512 letters count the "subagent:" before it.
+#[test]
+fn a_sub_agents_name_keeps_within_what_the_ledger_takes() {
+    let item = json!({"id": "item_1", "type": "collabAgentToolCall", "tool": "t".repeat(600), "status": "inProgress"});
+    let events = run(&[line("item/started", json!({"threadId": "thread_9", "item": item})), completed()]);
+    let name = of(&events, "tool.started")[0].payload["name"].as_str().unwrap().to_owned();
+    assert_eq!(name.chars().count(), 512);
+    assert!(name.starts_with("subagent:t"));
+}

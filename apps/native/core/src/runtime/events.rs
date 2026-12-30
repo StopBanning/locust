@@ -484,7 +484,7 @@ impl Normalizer {
                         "commandExecution" => "shell".into(),
                         "fileChange" => "apply_patch".into(),
                         "webSearch" => "web_search".into(),
-                        "collabAgentToolCall" => format!("subagent:{}", identity(i, "tool")),
+                        "collabAgentToolCall" => identity(&json!({"name": format!("subagent:{}", s(i, "tool"))}), "name"),
                         _ => {
                             // A name is an identity the ledger caps at 512 (app-server-events.ts `identityValue`).
                             if !s(i, "server").is_empty() && !s(i, "tool").is_empty() {
