@@ -39,7 +39,11 @@ pub(crate) fn parse<'a>(header: &'a str, body: &[&'a str], rejected: &mut Option
                 *rejected = Some(crate::Rejected::Limit(stmt));
                 return None;
             }
-            p.slices.push((clean_quoted(label), v));
+            // pieDb.ts addSection: a label already there keeps its first value.
+            let label = clean_quoted(label);
+            if !p.slices.iter().any(|s| s.0 == label) {
+                p.slices.push((label, v));
+            }
         }
     }
     (!p.slices.is_empty()).then_some(p)
