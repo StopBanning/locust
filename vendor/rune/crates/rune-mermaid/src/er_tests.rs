@@ -81,3 +81,18 @@ fn draws_tables_and_feet() {
     let budget = format!("erDiagram\n{}", (0..MAX_ITEMS).map(|i| format!("E{i} ||--o{{ F{i} : r")).collect::<Vec<_>>().join("\n"));
     assert!(crate::parse(&budget).is_none(), "past the bounds stays source");
 }
+
+// erDiagram.jison lexes each of the eight marks as its own token wherever it stands, and a relationship
+// takes any cardinality on either side: `PERSON o{--|| HOUSE` (Mermaid's own documentation) is zero or
+// more houses' worth of people to one house. Read as nothing, the line used to leave HOUSE out of the diagram.
+#[test]
+fn a_crows_foot_reads_on_either_side_of_the_line() {
+    let d = er("erDiagram\n\
+         PERSON o{--|| HOUSE : has\n\
+         A |{..}| B\n\
+         C o|--|o D : maybe");
+    assert_eq!(ends(&d, 0), ("PERSON", Head::ZeroOrMore, Line::Solid, Head::OnlyOne, "HOUSE"));
+    assert_eq!(d.edges[0].label.as_deref(), Some("has"));
+    assert_eq!(ends(&d, 1), ("A", Head::OneOrMore, Line::Dotted, Head::OneOrMore, "B"));
+    assert_eq!(ends(&d, 2), ("C", Head::ZeroOrOne, Line::Solid, Head::ZeroOrOne, "D"));
+}
