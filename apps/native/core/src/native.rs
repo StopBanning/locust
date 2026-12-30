@@ -2076,7 +2076,7 @@ fn start_shutdown(limit: Duration, stop_chat: bool) {
             let mut local = HashMap::new();
             for (key, flag) in m.iter() {
                 if !cloud.as_ref().is_some_and(|cloud| cloud.contains(&(Arc::as_ptr(flag) as usize))) {
-                    flag.store(true, Ordering::Relaxed);
+                    flag.store(true, Ordering::Release);
                     local.insert(key.clone(), flag.clone());
                 }
             }
@@ -6247,7 +6247,9 @@ fn drive_loop(
             return DriveEnd::Unknown;
         }
         pass_on_denials(runtime, channel, mission_id);
-        if !stopped && flag.load(Ordering::Relaxed) {
+        // Closing Locust raises every turn's flag too, after `closing`: that is not the person's Stop, which ends a cloud
+        // task where it runs.
+        if !stopped && flag.load(Ordering::Acquire) && !closing.is_some_and(|closing| closing.load(Ordering::Acquire)) {
             stopped = true;
             let _ = runtime.stop();
         }

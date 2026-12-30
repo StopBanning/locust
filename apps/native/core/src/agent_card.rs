@@ -42,7 +42,7 @@ pub enum CardWindow {
     /// Its reset has passed since the reading: what it said is no longer true, so no bar (0.406). `resets` is the
     /// clock time the reading gave.
     Reset { label: String, resets: Option<String> },
-    /// A bar. `value` is "35%" or, for a window reported as quota remaining, "85% left"; `fill` is the share of the bar
+    /// A bar. `value` is "35% used", also for a window reported as quota remaining; `fill` is the share of the bar
     /// drawn (always consumption, even when the runtime reported what is left).
     Bar { label: String, value: String, fill: u32, tone: Tone, resets: Option<String> },
 }
@@ -97,7 +97,7 @@ pub fn agent_card(name: &str, state: &str, usage: Option<&str>, now: DateTime<Ut
             if w.expired {
                 return CardWindow::Reset { label, resets: w.resets };
             }
-            let value = format!("{}%{}", w.remaining.unwrap_or(w.percent), if w.remaining.is_some() { " left" } else { "" });
+            let value = format!("{}{}", w.percent, crate::usage::USAGE_PERCENT_USED);
             CardWindow::Bar { label, value, fill: w.percent, tone: tone_of(w.percent), resets: w.resets }
         })
         .collect();
@@ -201,7 +201,7 @@ mod tests {
         assert_eq!(card.windows[0].label(), "5-hour window");
         match (&card.windows[0], &card.windows[1]) {
             (CardWindow::Bar { value: a, fill: fa, .. }, CardWindow::Bar { fill: fb, .. }) => {
-                assert_eq!((a.as_str(), *fa, *fb), ("35%", 35, 12));
+                assert_eq!((a.as_str(), *fa, *fb), ("35% used", 35, 12));
             }
             other => panic!("{other:?}"),
         }
@@ -243,7 +243,7 @@ mod tests {
 
     // antigravity-shows-remaining-not-used: names the remaining percentage, bars and tone use consumption.
     #[test]
-    fn a_window_of_remaining_quota_names_what_is_left_and_draws_what_is_used() {
+    fn a_window_of_remaining_quota_names_and_draws_what_is_used() {
         let reading = "Gemini: 5-hour window 95% left · Gemini: weekly window 67% left · Claude and GPT: 5-hour window 100% left · Claude and GPT: weekly window 20% left · resets 2099-10-10T19:09:25Z · as of 2026-10-07T04:00:00Z";
         let now = at("2026-10-08T00:00:00Z");
         let card = agent_card("Antigravity", "Ready", Some(reading), now);
@@ -255,12 +255,12 @@ mod tests {
                 other => panic!("{other:?}"),
             })
             .collect();
-        assert_eq!(rows[0], ("95% left".to_owned(), 5, Tone::Calm));
-        assert_eq!(rows[3], ("20% left".to_owned(), 80, Tone::Pressing));
+        assert_eq!(rows[0], ("5% used".to_owned(), 5, Tone::Calm));
+        assert_eq!(rows[3], ("80% used".to_owned(), 80, Tone::Pressing));
         assert!(card.read.as_deref().unwrap().starts_with("Read from your account at"));
         let sentence = usage_window_sentence(reading, now);
-        assert!(sentence.contains("95% of the Gemini: 5-hour window left"), "{sentence}");
-        assert!(sentence.contains("20% of the Claude and GPT: weekly window left"), "{sentence}");
+        assert!(sentence.contains("5% of the Gemini: 5-hour window used"), "{sentence}");
+        assert!(sentence.contains("80% of the Claude and GPT: weekly window"), "{sentence}");
     }
 
     // antigravity-shows-remaining-not-used, "does not carry an expired reading into the current warning".
@@ -276,7 +276,7 @@ mod tests {
     #[test]
     fn existing_used_readings_are_left_unchanged() {
         let windows = usage_windows_of("5-hour window 35% used", Utc::now());
-        assert_eq!(windows, vec![crate::usage_words::UsageWindow { name: "5-hour window".into(), percent: 35, remaining: None, resets: None, expired: false }]);
+        assert_eq!(windows, vec![crate::usage_words::UsageWindow { name: "5-hour window".into(), percent: 35, resets: None, expired: false }]);
         assert_eq!(usage_window_sentence("5-hour window 35% used", Utc::now()), "35% of the 5-hour window used");
         assert_eq!(usage_percent("Gemini: 5-hour window 95% left · Gemini: weekly window 67% left · Claude and GPT: 5-hour window 100% left · Claude and GPT: weekly window 20% left · resets 2099-10-10T19:09:25Z · as of 2026-10-07T04:00:00Z", Utc::now()), Some(80));
     }
@@ -294,7 +294,7 @@ mod tests {
                 other => panic!("{other:?}"),
             })
             .collect();
-        assert_eq!(rows, vec![("Weekly window", "64%"), ("5-hour window", "12%")]);
+        assert_eq!(rows, vec![("Weekly window", "64% used"), ("5-hour window", "12% used")]);
     }
 
     // The chip reads its account's usage aloud as its description, with a word more from 80% and at 100%.

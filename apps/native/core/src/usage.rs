@@ -646,49 +646,6 @@ pub fn day_label(date: &str) -> String {
     format!("{} {}", dt.format("%b"), dt.day())
 }
 
-/// Plan meter reading — Electron UsageMeters parse.
-#[derive(Clone, Debug, PartialEq)]
-pub struct PlanWindow {
-    pub name: String,
-    pub percent_left: u32,
-    pub resets: Option<String>,
-    pub expired: bool,
-}
-
-pub fn parse_plan_windows(reading: &str, now: chrono::DateTime<chrono::Utc>) -> Vec<PlanWindow> {
-    // Electron's pattern uses a lookahead the `regex` crate cannot express.
-    // Same capture groups without `(?= · |$)`: middle-dot bounds keep matches apart.
-    let re = regex::Regex::new(r"([^·]+?) window (\d{1,3})% (used|left)(?: · resets ([^·]+))?")
-        .expect("static meter regex");
-    let mut out = Vec::new();
-    for cap in re.captures_iter(reading) {
-        let label = cap.get(1).map(|m| m.as_str().trim()).unwrap_or("");
-        let percent: u32 = cap
-            .get(2)
-            .and_then(|m| m.as_str().parse().ok())
-            .unwrap_or(0);
-        let kind = cap.get(3).map(|m| m.as_str()).unwrap_or("used");
-        let percent_left = if kind == "left" {
-            percent.min(100)
-        } else {
-            100u32.saturating_sub(percent.min(100))
-        };
-        let resets = cap.get(4).map(|m| m.as_str().trim().to_owned());
-        let expired = resets
-            .as_ref()
-            .and_then(|r| chrono::DateTime::parse_from_rfc3339(r).ok())
-            .map(|t| t.with_timezone(&chrono::Utc) <= now)
-            .unwrap_or(false);
-        out.push(PlanWindow {
-            name: format!("{label} window"),
-            percent_left,
-            resets,
-            expired,
-        });
-    }
-    out
-}
-
 pub const USAGE_TITLE: &str = "Usage";
 pub const USAGE_SUBTITLE: &str = "every agent and model, on this machine";
 pub const USAGE_ADDING: &str = "Adding it up…";
@@ -703,7 +660,8 @@ pub const USAGE_MODELS: &str = "Models";
 pub const USAGE_MODELS_NOTE: &str = "most turns first";
 pub const USAGE_COUNTED: &str = "Counted from Locust's record on this machine.";
 pub const USAGE_FOOT_TITLE: &str = "Locust's own turns, and the terminal sessions it opened or brought in. What you do in an agent's own app is not here.";
-pub const USAGE_PERCENT_LEFT: &str = "% left";
+/// A limit's figure says what its bar shows: what is used.
+pub const USAGE_PERCENT_USED: &str = "% used";
 pub const USAGE_RESET_SINCE: &str = "reset since";
 
 #[cfg(test)]
@@ -848,16 +806,6 @@ mod tests {
         assert_eq!(streak_text(0), "none");
         assert_eq!(streak_text(1), "1 day");
         assert_eq!(streak_text(2), "2 days");
-    }
-
-    #[test]
-    fn plan_windows_say_percent_left() {
-        let now = chrono::Utc::now();
-        let windows = parse_plan_windows("5-hour window 40% used · week window 10% left", now);
-        assert_eq!(windows[0].percent_left, 60);
-        assert_eq!(windows[0].name, "5-hour window");
-        assert_eq!(windows[1].percent_left, 10);
-        assert_eq!(USAGE_PERCENT_LEFT, "% left");
     }
 }
 

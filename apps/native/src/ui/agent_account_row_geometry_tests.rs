@@ -231,9 +231,9 @@ fn named_account_uses_the_regular_meter_grid_and_all_four_window_states() {
         let typography = rune::TextStyle { size: figure_size, ..l.ty.mono }.features("'tnum' 1");
         let grid_item = |suffix: &str| by_key(&els, &format!("settings-meter-{suffix}"), &account.path).unwrap();
         for (i, (name, figure, used, modifier)) in [
-            ("5-hour", "65% left", 0.35, ""),
-            ("Weekly", "14% left", 0.86, ".is-pressing"),
-            ("Monthly", "0% left", 1.0, ".is-spent"),
+            ("5-hour", "35% used", 0.35, ""),
+            ("Weekly", "86% used", 0.86, ".is-pressing"),
+            ("Monthly", "100% used", 1.0, ".is-spent"),
         ].into_iter().enumerate() {
             let label = grid_item(&format!("{i}-name"));
             let track = grid_item(&format!("{i}-track"));

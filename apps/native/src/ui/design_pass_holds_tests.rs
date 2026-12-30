@@ -95,7 +95,7 @@ fn usage_meters_draw_one_per_window_with_tooltip_and_only_pressing_amber() {
 
     let words: String = elements.iter().filter_map(|e| e.text.as_deref()).collect::<Vec<_>>().join("\n");
     assert!(words.contains("Claude and GPT: weekly"), "{words}");
-    assert!(words.contains("20% left"), "{words}");
+    assert!(words.contains("80% used"), "{words}");
     assert!(words.contains("as of"), "{words}");
 
     let container = elements

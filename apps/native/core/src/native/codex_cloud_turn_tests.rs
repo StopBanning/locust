@@ -243,3 +243,30 @@ fn a_cloud_task_sent_over_the_engines_socket_still_goes_to_the_cloud() {
     assert_eq!(said(&turn.events), ["Done"]);
     assert!(rig.args().starts_with("exec\n--cloud\n--json\n"), "{}", rig.args());
 }
+
+/// Closing Locust raises every turn's flag as Stop does, and that must not end a task that goes on in the cloud: here it
+/// closes just after the run loop looked whether it was closing.
+#[test]
+fn closing_locust_is_never_a_stop_in_the_cloud() {
+    struct Closes { closing: Arc<AtomicBool>, flag: Arc<AtomicBool>, stopped: Arc<AtomicBool> }
+    impl crate::runtime::Runtime for Closes {
+        fn start(&mut self, _: &Turn) -> io::Result<()> { Ok(()) }
+        fn asks_next(&self) -> bool {
+            self.closing.store(true, Ordering::SeqCst);
+            self.flag.store(true, Ordering::SeqCst);
+            false
+        }
+        fn next_event(&mut self) -> io::Result<Option<crate::runtime::Event>> { Ok(None) }
+        fn stop(&mut self) -> io::Result<()> { self.stopped.store(true, Ordering::SeqCst); Ok(()) }
+    }
+    let rig = Rig::new();
+    let store = rig.store();
+    let mission = "mission_cloud_closing";
+    let mut writer = LedgerWriter::create_runtime(&store, mission, "Look at it", "account-default", "codex", "codex", &[], None).unwrap();
+    let [closing, flag, stopped] = std::array::from_fn(|_| Arc::new(AtomicBool::new(false)));
+    let mut runtime = Closes { closing: closing.clone(), flag: flag.clone(), stopped: stopped.clone() };
+    let pipe = Pipe { max_waiting: MAX_WAITING_EVENTS, before_append: &|_| {} };
+    let end = drive_runtime_controlled(&mut runtime, &mut writer, &flag, &mut None, &Channel::new(), mission, &store, pipe, Some(&closing));
+    assert_eq!(end, DriveEnd::Detached);
+    assert!(!stopped.load(Ordering::SeqCst));
+}

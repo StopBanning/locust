@@ -1580,6 +1580,133 @@ fn a_message_whose_place_cannot_be_saved_waits() {
     assert_eq!(events.offset(), Some(42));
 }
 
+/// The organization turns chat off, and the link's own look sees it, while the next place is being written. What comes
+/// back says when the link has stopped.
+fn refused_while_writing(h: &Harness) -> std::sync::mpsc::Receiver<()> {
+    let (link, refusal, looked) = (h.link.clone(), h.refusal.clone(), h.link.looking());
+    let (done, stopped) = std::sync::mpsc::channel();
+    crate::chat_link::WRITING_THE_PLACE.with(|hook| *hook.borrow_mut() = Some(Box::new(move || {
+        *refusal.lock().unwrap() = Some("Disabled by org.".into());
+        std::thread::spawn(move || {
+            link.stop_as_refused(&looked);
+            let _ = done.send(());
+        });
+        // Long enough for it to have stopped by now, if it were let.
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    })));
+    stopped
+}
+
+/// The same with a place that is saved: the message is not asked for again, so whoever sent it is told, not left waiting.
+#[test]
+fn a_message_taken_while_the_link_stops_is_answered() {
+    let h = make_harness("place-saved-stopping", two_mates());
+    pair_chat(&h);
+    let events = h.app.events.lock().unwrap().clone().unwrap();
+    let now = h.clock.load(Ordering::SeqCst);
+    let before = h.app.transport.sent.lock().unwrap().len();
+    let stopping = refused_while_writing(&h);
+    assert!(events.message_at(incoming("user_1", "chat_1", "q", Some("/ada go"), now), 42));
+    stopping.recv().unwrap();
+    let words: Vec<String> = sent_after(&h, before).into_iter().map(|(_, text)| text).collect();
+    assert_eq!(words, ["Disabled by org."]);
+    assert!(h.started.lock().unwrap().is_empty());
+    assert_eq!(events.offset(), None, "and then it stopped");
+}
+
+/// Locust lets the link go just before a message's place is looked at: neither the place nor the message is taken, so
+/// the next look is given it again.
+#[test]
+fn a_message_whose_link_is_let_go_first_is_left_for_the_next_look() {
+    let h = make_harness("place-let-go", two_mates());
+    pair_chat(&h);
+    let events = h.app.events.lock().unwrap().clone().unwrap();
+    let now = h.clock.load(Ordering::SeqCst);
+    events.set_offset(41);
+    let link = h.link.clone();
+    crate::chat_link::BEFORE_THE_PLACE.with(|hook| *hook.borrow_mut() = Some(Box::new(move || link.stop_transport())));
+    assert!(events.message_at(incoming("user_1", "chat_1", "q", Some("/ada go"), now), 42));
+    assert!(h.started.lock().unwrap().is_empty());
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(h.dir.join("fake-chat.json")).unwrap()).unwrap();
+    assert_eq!(saved["offset"], 41);
+}
+
+/// The organization turns chat off while a place is being refused by the disk. On again, the message is still asked for.
+#[test]
+fn a_place_refused_while_the_link_stops_is_asked_for_again() {
+    let h = make_harness("place-refused-stopping", two_mates());
+    pair_chat(&h);
+    let before = h.app.events.lock().unwrap().clone().unwrap();
+    let now = h.clock.load(Ordering::SeqCst);
+    before.set_offset(41);
+    let blocked = h.dir.join("fake-chat.json.tmp");
+    std::fs::create_dir(&blocked).unwrap();
+    let stopping = refused_while_writing(&h);
+    assert!(!before.message_at(incoming("user_1", "chat_1", "q", Some("/ada go"), now), 42));
+    stopping.recv().unwrap();
+    assert_eq!(before.offset(), None, "the old look is over");
+    assert!(h.started.lock().unwrap().is_empty());
+
+    std::fs::remove_dir(&blocked).unwrap();
+    *h.refusal.lock().unwrap() = None;
+    h.link.start_if_allowed();
+    let after = h.app.events.lock().unwrap().clone().unwrap();
+    assert_eq!(after.offset(), Some(41), "the message nobody took is asked for again");
+    assert!(after.message_at(incoming("user_1", "chat_1", "q", Some("/ada go"), now), 42));
+    assert_eq!(h.started.lock().unwrap().len(), 1);
+}
+
+/// The link is let go while the disk refuses a place: the place it had is the one it keeps, also in what is saved next.
+#[test]
+fn a_place_refused_as_the_link_is_let_go_is_not_kept_in_memory() {
+    let h = make_harness("place-refused-let-go", two_mates());
+    pair_chat(&h);
+    let events = h.app.events.lock().unwrap().clone().unwrap();
+    let now = h.clock.load(Ordering::SeqCst);
+    events.set_offset(41);
+    let blocked = h.dir.join("fake-chat.json.tmp");
+    std::fs::create_dir(&blocked).unwrap();
+    let link = h.link.clone();
+    crate::chat_link::WRITING_THE_PLACE.with(|hook| *hook.borrow_mut() = Some(Box::new(move || link.stop_transport())));
+    assert!(!events.message_at(incoming("user_1", "chat_1", "q", Some("/ada go"), now), 42));
+    std::fs::remove_dir(&blocked).unwrap();
+    h.link.set_alerts(true);
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(h.dir.join("fake-chat.json")).unwrap()).unwrap();
+    assert_eq!((&saved["offset"], &saved["alerts"]), (&serde_json::json!(41), &serde_json::json!(true)));
+}
+
+/// Chat is refused while a message is in hand, and by the time that is done the person has removed the link, or chat is
+/// allowed again: the late stop leaves what it finds as it is.
+#[test]
+fn a_late_stop_leaves_a_removed_link_and_an_allowed_one_alone() {
+    for removed in [true, false] {
+        let h = make_harness("late-stop", two_mates());
+        pair_chat(&h);
+        let events = h.app.events.lock().unwrap().clone().unwrap();
+        let now = h.clock.load(Ordering::SeqCst);
+        let (link, refusal, looked) = (h.link.clone(), h.refusal.clone(), h.link.looking());
+        let (done, stopped) = std::sync::mpsc::channel();
+        crate::chat_link::BEFORE_THE_PLACE.with(|hook| *hook.borrow_mut() = Some(Box::new(move || {
+            *refusal.lock().unwrap() = Some("Disabled by org.".into());
+            let late = link.clone();
+            std::thread::spawn(move || {
+                let _ = done.send(late.stop_as_refused(&looked));
+            });
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            if removed {
+                link.remove();
+            } else {
+                *refusal.lock().unwrap() = None;
+            }
+        })));
+        assert!(events.message_at(incoming("user_1", "chat_1", "q", Some("/ada go"), now), 42));
+        assert!(!stopped.recv().unwrap(), "removed: {removed}");
+        assert_eq!(h.link.settings().message, None, "removed: {removed}");
+        assert_eq!(events.offset(), (!removed).then_some(42));
+        assert_eq!(h.started.lock().unwrap().len(), usize::from(!removed));
+    }
+}
+
 /// Each good look at the chat asks for the answers that waited: a second look does not send past the first.
 #[test]
 fn a_second_look_does_not_send_a_later_answer_past_an_earlier_one() {

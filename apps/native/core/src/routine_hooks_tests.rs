@@ -139,6 +139,8 @@ impl HookRelay for FakeRelay {
     }
     fn hook_close(&self, hook: &str) -> Result<bool, String> {
         self.hashes.lock().unwrap().remove(hook);
+        // As the relay does: a closed link's calls go with it.
+        self.boxes.lock().unwrap().retain(|letter| letter.hook != hook);
         Ok(true)
     }
     fn hook_letters(&self, hook: &str) -> Result<Option<HookLettersPage>, String> {
@@ -1154,6 +1156,8 @@ fn a_held_link_run_saved_by_the_earlier_version_is_not_cleared_without_naming_it
     assert!(!matches!(f.runner.recover(&request), Ok(Ok(()))));
     drop(elsewhere);
     assert_eq!(kept("pending")["ids"], json!([letter]));
+    // One more is at the relay, which has not been told that it was collected.
+    f.call("a call the relay still holds");
     f.runner.recover(&request).unwrap().unwrap();
     // Its link closes at once, so a look that comes before the schedule is seen to be off collects nothing more.
     assert!(kept("pending").is_null());
@@ -1168,6 +1172,63 @@ fn a_held_link_run_saved_by_the_earlier_version_is_not_cleared_without_naming_it
     f.hooks.sync().unwrap();
     let _ = f.runner.tick(now);
     assert_eq!(f.host.starts.lock().unwrap().len(), started, "the call from before is not run again when the schedule is put back");
+}
+
+/// The link of a routine that was put down could not be closed at the time, and its schedule is back before the next
+/// look: that look still closes it first, so the calls from before start nothing.
+#[test]
+fn a_link_that_could_not_be_closed_is_closed_before_it_is_opened_again() {
+    let f = Fixture::new(&["Summarize the event."]);
+    f.hooks.sync().unwrap();
+    f.call("a call from before");
+    f.hooks.sync().unwrap();
+    assert!(f.hooks.ready(&f.routine_id).unwrap().is_some());
+    f.secrets.available.store(false, Ordering::SeqCst);
+    assert!(f.hooks.drop_waiting(&f.routine_id).is_err());
+    f.secrets.available.store(true, Ordering::SeqCst);
+    f.hooks.sync().unwrap();
+    assert!(f.hooks.ready(&f.routine_id).unwrap().is_none());
+    assert!(f.tick().is_empty());
+    // Opened again, it takes the calls that come from now on.
+    f.call("a new call");
+    f.hooks.sync().unwrap();
+    assert_eq!(f.hooks.ready(&f.routine_id).unwrap().unwrap().count, 1);
+}
+
+/// The same when even the turn to write could not be had, and the first to look is the next sync, a run about to start,
+/// or the person making the link again.
+#[test]
+fn a_link_nobody_could_write_to_is_still_closed_first() {
+    for first in ["sync", "run", "editor"] {
+        let f = Fixture::new(&["Summarize the event."]);
+        f.hooks.sync().unwrap();
+        f.call("a call from before");
+        f.hooks.sync().unwrap();
+        assert!(f.hooks.ready(&f.routine_id).unwrap().is_some());
+        // Nobody can take the lock while a folder stands where its file goes.
+        let lock = f.hooks_file.parent().unwrap().join("routine-hooks-write.lock");
+        std::fs::remove_file(&lock).unwrap();
+        std::fs::create_dir(&lock).unwrap();
+        assert!(f.hooks.drop_waiting(&f.routine_id).is_err());
+        std::fs::remove_dir(&lock).unwrap();
+        let mut made = None;
+        match first {
+            "sync" => f.hooks.sync().unwrap(),
+            "editor" => made = Some(f.hooks.state(&f.routine_id, true).unwrap().url.expect("a new link")),
+            _ => {}
+        }
+        assert!(f.hooks.ready(&f.routine_id).unwrap().is_none(), "{first}");
+        f.hooks.sync().unwrap();
+        assert!(f.hooks.ready(&f.routine_id).unwrap().is_none(), "{first}");
+        assert!(f.tick().is_empty(), "{first}");
+        // The link made then is the one that stays, and takes what comes from now on.
+        if made.is_some() {
+            assert_eq!(f.hooks.state(&f.routine_id, false).unwrap().url, made);
+        }
+        f.call("a new call");
+        f.hooks.sync().unwrap();
+        assert_eq!(f.hooks.ready(&f.routine_id).unwrap().unwrap().count, 1, "{first}");
+    }
 }
 
 #[test]

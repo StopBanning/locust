@@ -39,6 +39,11 @@ pub(crate) const ENDED_WITHOUT_WORD: &str =
 /// Codex's view of a conversation, as drawn; None when it could not be opened.
 pub(crate) type Look = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
+/// How long Codex has to stop its task in the cloud (measured: 2 s) before Locust says it does not know.
+const STOP_WAIT: Duration = Duration::from_secs(10);
+/// What Codex's view says of a turn somebody stopped, here or in Codex.
+const INTERRUPTED: &str = "Conversation interrupted";
+
 const FIRST_LOOK: Duration = Duration::from_secs(2);
 /// Between looks, longer each time nothing new was said.
 const LOOKS: [Duration; 4] = [Duration::from_secs(20), Duration::from_secs(40), Duration::from_secs(90), Duration::from_secs(180)];
@@ -115,7 +120,8 @@ pub struct CodexCloud {
     unread: usize,
     quiet: usize,
     told: Vec<&'static str>,
-    stopping: bool,
+    /// The person pressed Stop: until then Codex may still say that it stopped the task.
+    stopping: Option<Instant>,
     ended: bool,
 }
 
@@ -124,7 +130,7 @@ impl CodexCloud {
         Self {
             program, env, on_thread: None, look, line: None, prompt: String::new(), thread: None, follows: false, taken: false,
             said: Vec::new(), items: 0, queued: VecDeque::new(), looking: None, next_look: None,
-            looks_without_news: 0, unread: 0, quiet: 0, told: Vec::new(), stopping: false, ended: false,
+            looks_without_news: 0, unread: 0, quiet: 0, told: Vec::new(), stopping: None, ended: false,
         }
     }
 
@@ -266,6 +272,47 @@ impl CodexCloud {
         self.next_look = Some(Instant::now() + FIRST_LOOK);
     }
 
+    /// Stop was pressed. Codex stops its task in the cloud when its command is interrupted, and then ends by itself: only
+    /// that counts as stopped. A command that had to be ended, or none to interrupt, leaves the task to itself.
+    fn stopping(&mut self, until: Instant) {
+        let mut stopped_there = false;
+        if let Some(line) = &mut self.line {
+            let told = line.lines.recv_timeout(line_wait());
+            if let Ok(told) = told {
+                return self.heard_stopping(&told);
+            }
+            match line.exited() {
+                Ok(None) if Instant::now() < until => {
+                    if told == Err(RecvTimeoutError::Disconnected) { std::thread::sleep(line_wait()); }
+                    return;
+                }
+                Ok(Some(code)) if code >= 0 => {
+                    line.stderr_settled(Duration::from_secs(1));
+                    let stderr = crate::invariants::lock(&line.stderr).clone();
+                    stopped_there = !stderr.lines().any(|line| line.trim().starts_with("Error: "));
+                    // Its last words can come with its end.
+                    if let Ok(told) = line.lines.recv_timeout(line_wait()) {
+                        return self.heard_stopping(&told);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if self.thread.is_none() {
+            self.note("warning", "codex.cloud_not_followed", START_UNCERTAIN);
+        } else if !stopped_there {
+            self.note("warning", "codex.cloud_not_followed", STOPPED_FOLLOWING);
+        }
+        self.end("run.cancelled", json!({}));
+    }
+
+    /// The interrupted turn's own ending is not a failure.
+    fn heard_stopping(&mut self, told: &str) {
+        if !matches!(cloud_exec_event(told), Some(CloudExecEvent::Failed(_))) {
+            self.heard(told);
+        }
+    }
+
     fn start_look(&mut self) {
         let Some(thread) = self.thread.clone() else { return };
         let (tx, rx) = mpsc::channel();
@@ -301,6 +348,7 @@ impl CodexCloud {
                 self.quiet = if seen.standing == Standing::Quiet && !news { self.quiet + 1 } else { 0 };
                 match seen.standing {
                     Standing::Done => return self.end("run.completed", json!({})),
+                    Standing::Failed(why) if why.starts_with(INTERRUPTED) => return self.end("run.cancelled", json!({})),
                     Standing::Failed(why) => return self.fail(&why),
                     // Twice, since the view says idle before it has drawn a conversation that is still going.
                     Standing::Quiet if self.quiet >= 2 => return self.fail(ENDED_WITHOUT_WORD),
@@ -331,9 +379,8 @@ impl Runtime for CodexCloud {
         if self.ended {
             return Ok(None);
         }
-        if self.stopping {
-            self.note("warning", "codex.cloud_not_followed", if self.thread.is_some() { STOPPED_FOLLOWING } else { START_UNCERTAIN });
-            self.end("run.cancelled", json!({}));
+        if let Some(until) = self.stopping {
+            self.stopping(until);
             return Ok(self.queued.pop_front());
         }
         if let Some(line) = &self.line {
@@ -369,8 +416,11 @@ impl Runtime for CodexCloud {
             }
             heard.iter().for_each(|line| self.heard(line));
         }
-        self.line = None;
-        self.stopping = true;
+        if self.ended || self.stopping.is_some() {
+            return Ok(());
+        }
+        let asked = self.line.as_mut().is_some_and(Process::interrupt_once);
+        self.stopping = Some(Instant::now() + if asked { STOP_WAIT } else { Duration::ZERO });
         Ok(())
     }
 }

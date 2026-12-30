@@ -56,10 +56,10 @@ fn the_usage_dialog_shows_the_catalogs_antigravity_reading() {
     let at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     locust_core::antigravity_usage::store_cached_usage_text(format!("Gemini: weekly window 67% left \u{b7} as of {at}"));
     let (_dirs, said) = opened();
-    // UsageDialog.tsx:142–169 separates the runtime display name, the window name and its left figure.
+    // UsageDialog.tsx:142–169 separates the runtime display name, the window name and its figure.
     assert!(said.iter().any(|t| t == "Antigravity"), "{said:?}");
     assert!(
-        said.windows(2).any(|parts| parts == ["Gemini: weekly window", "67% left"])
+        said.windows(2).any(|parts| parts == ["Gemini: weekly window", "33% used"])
             && said.iter().any(|t| t.starts_with("Read from your account at ")),
         "the catalog's reading is not in the Limits: {said:?}"
     );
@@ -96,7 +96,7 @@ fn job231_a_late_antigravity_answer_wakes_the_open_usage_dialog_without_a_press(
     }
     while woke.try_recv().is_ok() {}
     let words = |rt: &Runtime<State>| rt.elements().into_iter().filter_map(|e| e.text).collect::<Vec<_>>();
-    assert!(!words(&rt).iter().any(|word| word == "67% left"));
+    assert!(!words(&rt).iter().any(|word| word == "33% used"));
     let before = late_usage_revision();
     let found = AgyFound {
         command_name: "agy".into(), ready: true,
@@ -114,7 +114,7 @@ fn job231_a_late_antigravity_answer_wakes_the_open_usage_dialog_without_a_press(
     loop {
         woke.recv_timeout(deadline.saturating_duration_since(Instant::now())).expect("the late usage receipt wakes the resting window");
         rt.frame(0.0);
-        if late_usage_revision() != before && words(&rt).iter().any(|word| word == "67% left") { break; }
+        if late_usage_revision() != before && words(&rt).iter().any(|word| word == "33% used") { break; }
         assert!(Instant::now() < deadline, "the wake did not reveal the real reading");
     }
     assert!(rt.state.usage_readings.get("antigravity").is_some_and(|said| said.contains("67% left")),
