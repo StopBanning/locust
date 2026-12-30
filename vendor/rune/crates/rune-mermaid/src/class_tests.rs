@@ -149,3 +149,14 @@ fn a_relation_takes_any_type_at_either_end_and_the_lollipop() {
         ]
     );
 }
+
+// classDiagram.jison BQUOTE_STR: a class name in backticks may hold spaces and signs (Mermaid's documentation
+// writes `Animal Class!`); it did not read, so the diagram stayed source.
+#[test]
+fn a_class_name_in_backticks_may_hold_spaces_and_signs() {
+    let c = cls("classDiagram\n    class `Animal Class!`\n    class `Car Class`\n    `Animal Class!` --> `Car Class`\n    `Car Class` : +int wheels");
+    let names: Vec<(&str, &str)> = c.classes.iter().map(|k| (k.id.as_str(), k.label.as_str())).collect();
+    assert_eq!(names, [("Animal Class!", "Animal Class!"), ("Car Class", "Car Class")]);
+    assert_eq!((c.edges.len(), c.edges[0].end), (1, Head::Arrow));
+    assert_eq!(c.classes[1].fields, ["+int wheels"]);
+}
