@@ -176,3 +176,39 @@ fn job230_opened_cpp_and_dockerfile_words_use_the_real_viewers_ink() {
         }
     }
 }
+
+// The viewer can be narrower than its requested 420-point pane at real
+// 200%. Electron contains its code in its own horizontal overflow surface
+// (FileViewer.tsx:369, shell.css:21484–21492); Native's existing intentional
+// wrapped numbered lines must fit the actual row, not a pre-shrink width.
+#[inline(never)]
+fn job259_file_code_state()->State {
+    let mut s=State::default();
+    let (_,seed)=crate::SCENES.iter().find(|(name,_)|*name=="file-viewer").expect("real file viewer fixture");
+    seed(&mut s);s.demo=true;s.browser.initialized=true;
+    s.settings_panel.view_zoom.set(2.0f64.ln()/1.2f64.ln());
+    s
+}
+#[test]
+fn job259_zoomed_code_view_wraps_inside_its_actual_drawn_row(){
+    let _engine=locust_core::native::hooks::no_saved_rules();
+    let _families=rune::text::with_families(crate::look::FAMILIES.0,crate::look::FAMILIES.1);
+    let mut rt=Box::new(rune::Runtime::with_text(job259_file_code_state(),crate::view,(1120.,720.),
+        rune::Env::new(true,1.),rune::text::TextSystem::new(crate::look::BASE_FONTS,crate::look::FAMILIES)));
+    rt.set_view_zoom(2.);
+    rt.set_system_reduced_motion(true);
+    for _ in 0..12{rt.frame(0.05);}
+    assert_eq!(rt.window_viewport(),(1120.,720.));assert_eq!(rt.view_zoom(),2.);
+    let els=rt.elements();
+    let row=els.iter().find(|e|e.key.as_deref()==Some("file-reader/line-9")).expect("actual numbered code row");
+    let words=els.iter().find(|e|e.key.as_deref()==Some("file-reader/text-9")).expect("actual code words");
+    assert!(row.visible[2]>0.&&words.visible[2]>0.);
+    assert!(words.text.as_deref().is_some_and(|s|s.contains("synthetic file reader fixture")));
+    assert!(words.rect[0]+words.rect[2]<=row.rect[0]+row.rect[2]+0.5,
+        "file text extends past its actual row: {:?} vs {:?}",words.rect,row.rect);
+    let probe=rt.layout_audit().into_iter().find(|p|p.path==words.path).unwrap();
+    let (line,space)=probe.text_width.expect("actual laid-out line");
+    assert!(line<=space+1.0);
+    assert!(words.rect[3]>words.text_style.unwrap().line_px()*1.5,
+        "ordinary line at this large zoom must wrap, not clip");
+}
