@@ -682,9 +682,10 @@ fn view_at(s:&State,files:&[HandedFile],refused:&[RefusedFileLine],scope:&str,p:
         && err_scope == scope
     {
         container = container.child(
+            // Thread.tsx:209–213; shell.css:1300–1304: readable amber words.
             text(err.clone())
                 .font(l.ty.label)
-                .color(p.amber)
+                .color(l.c("amber-text"))
                 .wrap_anywhere(),
         );
     }

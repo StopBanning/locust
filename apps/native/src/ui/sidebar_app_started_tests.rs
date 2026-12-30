@@ -229,3 +229,62 @@ fn the_quiet_source_picker_lines_up_with_the_search_box() {
     assert_eq!(words.rect[0], search.rect[0], "the words align with search's leading edge");
     assert_eq!(words.text_color, Some(crate::look::controls::Look::new(true).c("text-muted")));
 }
+
+// Job 259: Sidebar.tsx:1136–1142, Select.tsx:333, shell.css:13476–13480.
+// The quiet source combobox has no layout border; the focus-only 3-point
+// glow is still present in Electron. Prove the actual keyboard seat and the
+// pixels outside the drawn trigger, not a declared style.
+#[inline(never)]
+fn render_source_focus(
+    folder: &std::path::Path,
+    name: &str,
+    keys: Option<serde_json::Value>,
+) -> (rune::text::pixel_compare::Image, serde_json::Value) {
+    fn closed(s: &mut State) { crate::scenes::sidebar_sources_scene(s); s.appearance=Some(false); }
+    fn open(s: &mut State) { crate::scenes::sidebar_sources_open_scene(s); s.appearance=Some(false); }
+    const SCENES: &[(&str, fn(&mut State))] = &[("closed",closed),("open",open)];
+    let png=folder.join(format!("{name}.png"));let tree=folder.join(format!("{name}.json"));
+    let mut args=vec!["--scene".into(),if keys.is_some() {"open".into()} else {"closed".into()},
+        "--theme".into(),"light".into(),"--size".into(),"1240x860".into(),"--scale".into(),"1".into(),
+        "--at".into(),"1".into(),"--snap".into(),png.to_string_lossy().into_owned(),
+        "--tree".into(),tree.to_string_lossy().into_owned()];
+    if let Some(keys)=keys {
+        let script=folder.join(format!("{name}-keys.json"));
+        std::fs::write(&script,serde_json::to_vec(&keys).unwrap()).unwrap();
+        args.extend(["--script".into(),script.to_string_lossy().into_owned()]);
+    }
+    crate::picture_render(SCENES,args);
+    (rune::text::pixel_compare::Image::read_png(&png).unwrap(),serde_json::from_slice(&std::fs::read(tree).unwrap()).unwrap())
+}
+
+#[test]
+fn the_source_selector_paints_a_glow_when_real_tab_closes_its_list_and_focuses_it() {
+    struct Temp(std::path::PathBuf);
+    impl Drop for Temp {fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+    static NEXT:std::sync::atomic::AtomicUsize=std::sync::atomic::AtomicUsize::new(0);
+    let i=NEXT.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
+    let tmp=Temp(std::env::temp_dir().join(format!("locust-source-focus-{}-{i}",std::process::id())));
+    std::fs::create_dir(&tmp.0).unwrap();
+    let (normal,nt)=render_source_focus(&tmp.0,"normal",None);
+    let (focused,ft)=render_source_focus(&tmp.0,"focused",Some(serde_json::json!([{"t":0.25,"type":"key","name":"Tab"}])));
+    let (away,at)=render_source_focus(&tmp.0,"away",Some(serde_json::json!([{"t":0.25,"type":"key","name":"Tab"},{"t":0.55,"type":"key","name":"Tab"}])));
+    let trigger=|t:&serde_json::Value| t["elements"].as_array().unwrap().iter()
+        .find(|e| e["key"]=="sidebar-source-trigger").unwrap().clone();
+    let n=trigger(&nt);let f=trigger(&ft);let a=trigger(&at);
+    assert_eq!(n["rect"], f["rect"]);assert_eq!(n["rect"], a["rect"]);
+    assert_eq!(f["focused"], true);assert_eq!(f["focusVisible"],true);assert_eq!(f["expanded"],false);
+    assert_eq!(n["focused"],false);assert_eq!(a["focused"],false);
+    let rect:[f64;4]=std::array::from_fn(|i|f["rect"][i].as_f64().unwrap());
+    let pixel=|im:&rune::text::pixel_compare::Image,x:usize,y:usize| {
+        let at=(y*im.width as usize+x)*3;[im.rgb[at],im.rgb[at+1],im.rgb[at+2]]
+    };
+    let y=rect[1].round() as usize-2;let x=(rect[0]+rect[2]*0.5).round() as usize;
+    let mut matching=0;
+    for xx in x-8..=x+8 {
+        let before=pixel(&normal,xx,y);let actual=pixel(&focused,xx,y);
+        let expected: [u8;3]=std::array::from_fn(|i| (f64::from(before[i])*0.95+[28.0,30.0,29.0][i]*0.05).round() as u8);
+        assert_eq!(pixel(&away,xx,y),before,"focus glow goes away when Tab moves on");
+        if actual!=before && actual.iter().zip(expected).all(|(&a,b)|a.abs_diff(b)<=2){matching+=1;}
+    }
+    assert!(matching>=12,"the actual three-point focus glow must appear over the normal sidebar plate; matched {matching} of 17 pixels");
+}

@@ -69,7 +69,7 @@ impl crate::cold::Empty for NodeCold {
         above: None,
         scroll: None,
         scroll_axes: crate::el::ScrollAxes::Y,
-        scroll_edges: crate::el::ScrollEdges { fade: 0.0, fade_style: crate::el::FadeStyle::SMOOTH, margin: 0.0, anchor: false, scrollbar_lane: 0.0, wheel_soft_stop: false },
+        scroll_edges: crate::el::ScrollEdges { fade: 0.0, fade_style: crate::el::FadeStyle::SMOOTH, margin: 0.0, anchor: false, scrollbar_lane: 0.0, wheel_soft_stop: false, textarea: None },
         sticky: None,
         growth: None,
         glide: None,

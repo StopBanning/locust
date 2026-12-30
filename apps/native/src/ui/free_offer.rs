@@ -21,12 +21,17 @@ fn opencode_models(s: &State, teammate_id: &str) -> Vec<locust_core::engine::Mod
 /// waiting. Electron's `setHandBack` (App.tsx:6427-6434) writes over both.
 pub(super) fn hand_back(s: &mut State, prompt: &str) {
     let (words, files) = locust_core::attachments::split_attachments(prompt);
+    hand_back_words(s, &words);
+    composer::drafts::add_unique_files(&mut s.attached, files);
+}
+
+/// Words the person typed go back as they are, above what is being written.
+pub(super) fn hand_back_words(s: &mut State, words: &str) {
     let there = s.draft.text == words || s.draft.text.starts_with(&format!("{words}\n\n"));
     if !words.is_empty() && !there {
-        let both = composer::Drafts::restored_text(&words, &s.draft.text);
+        let both = composer::Drafts::restored_text(words, &s.draft.text);
         s.draft.replace_text(both);
     }
-    composer::drafts::add_unique_files(&mut s.attached, files);
     s.draft.focused = true;
 }
 

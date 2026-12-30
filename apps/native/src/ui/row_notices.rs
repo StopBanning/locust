@@ -96,3 +96,22 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
         .children(s.row_notices.terminal_error.as_ref().map(|receipt| line(p, receipt, true)))
         .children(s.row_notices.row.as_ref().map(|receipt| line(p, receipt, false))))
 }
+
+pub(super) fn status_banner(
+    l: &look::controls::Look,
+    key: &'static str,
+    words: El,
+    actions: impl IntoIterator<Item = El>,
+) -> El {
+    row()
+        .key(key)
+        .role("status")
+        .live_region(rune::LiveRegion::Polite)
+        .w_full()
+        .center_y()
+        .gap(l.t.px("space-3"))
+        .px(l.t.px("space-5"))
+        .py(l.t.px("space-2"))
+        .child(words.grow(1.0).shrink().wrap())
+        .children(actions)
+}

@@ -18,6 +18,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 pub const ROUTINE_HOOKS_FILE: &str = "routine-hooks.json";
+/// Another window of this profile runs the routines, so the press belongs there.
+pub const RUN_BY_ANOTHER_WINDOW: &str = "Another Locust window is running your routines. Do this there.";
 pub const ROUTINE_HOOK_READ: &str = "routine:hook-read";
 pub const ROUTINE_HOOK_NEW: &str = "routine:hook-new";
 
@@ -720,7 +722,7 @@ impl RoutineHooks {
     }
 
     pub fn state(&self, id: &str, replace: bool) -> Result<RoutineHookState, String> {
-        if replace && !self.owns_arrivals() { return Err("Routines are owned by another Locust window.".into()); }
+        if replace && !self.owns_arrivals() { return Err(RUN_BY_ANOTHER_WINDOW.into()); }
         let _gate = self.write_gate()?;
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         self.state_inner(&mut inner, id, replace)
@@ -969,7 +971,7 @@ impl RoutineHooks {
 
     /// Called after the runner has saved dispatch intent, before it starts anything: an uncertain run is never replayed.
     pub fn fired(&self, id: &str, batch: &HookBatch) -> Result<(), String> {
-        if !self.owns_arrivals() { return Err("Routines are owned by another Locust window.".into()); }
+        if !self.owns_arrivals() { return Err(RUN_BY_ANOTHER_WINDOW.into()); }
         let _gate = self.write_gate()?;
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         self.load(&mut inner)?;
@@ -999,7 +1001,7 @@ impl RoutineHooks {
     /// Recovery does not send. Retire only these exact ids, including a crash
     /// after the dispatch intent but before the pending receipt was consumed.
     pub(crate) fn retire_claim(&self, id: &str, ids: &[String]) -> Result<(), String> {
-        if !self.owns_arrivals() { return Err("Routines are owned by another Locust window.".into()); }
+        if !self.owns_arrivals() { return Err(RUN_BY_ANOTHER_WINDOW.into()); }
         let _gate = self.write_gate()?;
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         self.load(&mut inner)?;
@@ -1016,9 +1018,27 @@ impl RoutineHooks {
         self.put(&mut inner, id, entry)
     }
 
+    pub(crate) fn owned(&self) -> Result<(), String> {
+        if self.owns_arrivals() { Ok(()) } else { Err(RUN_BY_ANOTHER_WINDOW.into()) }
+    }
+
+    /// A held run that names no calls was put down: the calls that wait may be the ones it took, so none starts later.
+    /// Its link closes with them, or one more look could still collect from it before the schedule is seen to be off.
+    pub(crate) fn drop_waiting(&self, id: &str) -> Result<(), String> {
+        if !self.owns_arrivals() { return Err(RUN_BY_ANOTHER_WINDOW.into()); }
+        let _gate = self.write_gate()?;
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        self.load(&mut inner)?;
+        let Some(mut entry) = inner.saved.entries.get(id).cloned().filter(|entry| !entry.closed) else { return Ok(()) };
+        entry.retired = retiring(&entry.retired, Some((&entry.secret, entry.sealed.as_deref())), self.now_ms());
+        entry.pending = None;
+        entry.closed = true;
+        self.put(&mut inner, id, entry)
+    }
+
     /// A proven preflight refusal dispatched nothing; keep its data for the next permitted start.
     pub fn restore(&self, id: &str, batch: &HookBatch) -> Result<(), String> {
-        if !self.owns_arrivals() { return Err("Routines are owned by another Locust window.".into()); }
+        if !self.owns_arrivals() { return Err(RUN_BY_ANOTHER_WINDOW.into()); }
         let _gate = self.write_gate()?;
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         self.load(&mut inner)?;

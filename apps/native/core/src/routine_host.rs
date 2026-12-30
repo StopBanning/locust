@@ -150,7 +150,7 @@ impl LiveHost {
     }
 
     fn change_arrivals<T>(&self, action: impl FnOnce(&mut FileArrivals) -> Result<T, String>) -> Result<T, String> {
-        if !self.arrival_owner.owns() { return Err("Routines are owned by another Locust window.".into()); }
+        if !self.arrival_owner.owns() { return Err(crate::routine_hooks::RUN_BY_ANOTHER_WINDOW.into()); }
         let mut held = self.arrivals.lock().unwrap_or_else(|e| e.into_inner());
         self.load_arrivals(&mut held)?;
         let mut next = held.clone();
@@ -444,6 +444,14 @@ impl Host for LiveHost {
 
     fn retire_hook_claim(&self, routine: &str, ids: &[String]) -> Result<(), String> {
         self.hooks.retire_claim(routine, ids)
+    }
+
+    fn drop_waiting_calls(&self, routine: &str) -> Result<(), String> {
+        self.hooks.drop_waiting(routine)
+    }
+
+    fn owns_waiting_calls(&self) -> Result<(), String> {
+        self.hooks.owned()
     }
 
     fn opened_at(&self) -> Option<DateTime<Utc>> {
@@ -785,7 +793,7 @@ mod tests {
         let other = LiveHost::new(store.clone(), Utc::now());
         let now = Utc::now().timestamp_millis();
         assert!(other.arrival_file_receipt(&id, &names).is_err());
-        assert_eq!(other.consume_file_receipt(&id, &receipt, now, true).unwrap_err(), "Routines are owned by another Locust window.");
+        assert_eq!(other.consume_file_receipt(&id, &receipt, now, true).unwrap_err(), crate::routine_hooks::RUN_BY_ANOTHER_WINDOW);
         assert!(other.restore_file_receipt(&id, &receipt, now).is_err());
         assert_eq!(saved(), before);
         owner.consume_file_receipt(&id, &receipt, now, false).unwrap();

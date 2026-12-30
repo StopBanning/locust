@@ -4,6 +4,7 @@
 //! reach Locust from anywhere. Every request and answer is sealed end-to-end (`relay_crypto.rs`);
 //! the relay passes along what it cannot read and keeps only hashes of tokens.
 
+use crate::chat_sleep::{PHONE_GRACE, SAMPLE_EVERY, SleepCheck};
 use crate::desk::{DeskJoiner, DeskPart, READ_CHANNELS, desk_fits, desk_parts};
 use crate::phone_alerts::{AlertKind, PhoneAlert};
 use crate::phone_host::{MAX_BODY, PhoneCalls, answer_phone};
@@ -22,7 +23,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[path="phone_github.rs"]
 mod github;
@@ -460,10 +461,13 @@ struct InnerState {
     // Alerts refused before any transport attempt, for this exact link
     // and the registrations that owned them at the time.
     deferred_alerts: VecDeque<DeferredPhoneAlert>,
+    slept_connections: HashSet<u64>,
+    deferred_replies: VecDeque<DeferredPhoneReply>,
     pairing: Option<PairingState>,
     message: Option<String>,
     attempt: u32,
     retry_scheduled: bool,
+    retry_wake_only: bool,
     disposed: bool,
     desk_session: String,
     desk_sent: u64,
@@ -486,6 +490,18 @@ struct DeferredPhoneAlert {
     alert: PhoneAlert,
 }
 
+struct DeferredPhoneReply {
+    device: String,
+    room: String,
+    link: LinkKeys,
+    frame: Value,
+    /// How many lines did not take it.
+    refused: u8,
+}
+
+/// A reply this many lines did not take is let go, so the ones behind it are sent.
+const REPLY_LINES: u8 = 3;
+
 struct DeviceMessage {
     connection: u64,
     room: String,
@@ -494,13 +510,23 @@ struct DeviceMessage {
     c: String,
 }
 
+fn device_still_linked(st: &InnerState, device: &str, room: &str, link: &LinkKeys) -> bool {
+    !st.disposed
+        && !st.refused_by_relay
+        && st.saved.as_ref().is_some_and(|held| !held.closing && held.room == room
+            && held.devices.iter().any(|d| d.id == device))
+        && st.keys.get(device) == Some(link)
+}
+
 impl DeviceMessage {
     fn current(&self, st: &InnerState, device: &str) -> bool {
-        !st.disposed && st.connected
-            && st.socket.as_ref().is_some_and(|(id, _)| *id == self.connection)
-            && st.saved.as_ref().is_some_and(|held| !held.closing && held.room == self.room
-                && held.devices.iter().any(|d| d.id == device))
-            && st.keys.get(device) == Some(&self.link)
+        st.connected && st.socket.as_ref().is_some_and(|(id, _)| *id == self.connection)
+            && device_still_linked(st, device, &self.room, &self.link)
+    }
+
+    fn can_finish(&self, st: &InnerState, device: &str) -> bool {
+        self.current(st, device) || (st.slept_connections.contains(&self.connection)
+            && device_still_linked(st, device, &self.room, &self.link))
     }
 }
 
@@ -1047,10 +1073,13 @@ impl PhoneAnywhere {
                     mcp_room_occupied: false,
                     online: HashSet::new(),
                     deferred_alerts: VecDeque::new(),
+                    slept_connections: HashSet::new(),
+                    deferred_replies: VecDeque::new(),
                     pairing: None,
                     message: None,
                     attempt: 0,
                     retry_scheduled: false,
+                    retry_wake_only: false,
                     disposed: false,
                     desk_session: random_text(9),
                     desk_sent: 0,
@@ -1288,6 +1317,8 @@ impl PhoneAnywhere {
                 held.devices.clear();
                 held.closing = true;
                 st.keys.clear();
+                st.slept_connections.clear();
+                st.deferred_replies.clear();
                 st.pairing = None;
                 st.message = None;
             }
@@ -1502,6 +1533,7 @@ impl PhoneAnywhere {
                     held.pending_removals.push(device.to_owned());
                 }
                 st.keys.remove(device);
+                st.deferred_replies.retain(|reply| reply.device != device);
                 st.online.remove(device);
             }
             found
@@ -2102,6 +2134,10 @@ impl PhoneAnywhereInner {
     }
 
     fn reconnect_later(self: &Arc<Self>) {
+        self.schedule_reconnect(false, false);
+    }
+
+    fn schedule_reconnect(self: &Arc<Self>, wake_only: bool, first_after_wake: bool) {
         struct RetryGuard {
             inner: Arc<PhoneAnywhereInner>,
             active: bool,
@@ -2121,11 +2157,19 @@ impl PhoneAnywhereInner {
 
         let attempt = {
             let mut st = self.state.lock().unwrap();
-            if st.disposed || st.saved.is_none() || st.refused_by_relay || st.retry_scheduled {
+            if st.disposed || st.saved.is_none() || st.refused_by_relay
+                || (wake_only && st.saved.as_ref().is_some_and(|held| held.closing))
+            {
+                return;
+            }
+            if st.retry_scheduled {
+                // An explicit removal can take over an already scheduled retry to reset its room.
+                st.retry_wake_only &= wake_only;
                 return;
             }
             st.attempt += 1;
             st.retry_scheduled = true;
+            st.retry_wake_only = wake_only;
             st.attempt
         };
         let guard = RetryGuard {
@@ -2139,23 +2183,37 @@ impl PhoneAnywhereInner {
             .as_ref()
             .map(|f| f(attempt))
             .unwrap_or(default_delay);
+        let mut sleep = SleepCheck::start();
         self.spawn_tracked(move |this| {
             // Whole, not its flag alone: a closure takes only the fields it names, and the guard would end here.
             let mut guard = guard;
-            if !this.wait_retry(Duration::from_millis(delay), |st| {
-                st.disposed || st.saved.is_none() || st.refused_by_relay
-            }) {
-                return;
+            let mut next = Instant::now() + if first_after_wake { PHONE_GRACE } else { Duration::from_millis(delay) };
+            let mut woke = wake_only;
+            loop {
+                let wait = next.saturating_duration_since(Instant::now()).min(SAMPLE_EVERY);
+                if !this.wait_retry(wait, |st| st.disposed || st.saved.is_none() || st.refused_by_relay) {
+                    return;
+                }
+                let now = Instant::now();
+                if sleep.slept().is_some() {
+                    let closing = this.state.lock().unwrap().saved.as_ref().is_some_and(|held| held.closing);
+                    if !closing {
+                        next = now + PHONE_GRACE;
+                        woke = true;
+                    }
+                }
+                if now >= next { break; }
             }
-            {
+            let wake_only = {
                 let mut st = this.state.lock().unwrap();
                 st.retry_scheduled = false;
                 guard.active = false;
                 if st.disposed || st.saved.is_none() || st.refused_by_relay {
                     return;
                 }
-            }
-            this.connect();
+                st.retry_wake_only || (woke && !st.saved.as_ref().is_some_and(|held| held.closing))
+            };
+            this.connect_for(wake_only);
         });
     }
 
@@ -2213,6 +2271,8 @@ impl PhoneAnywhereInner {
             let mut st = self.state.lock().unwrap();
             st.saved = None;
             st.deferred_alerts.clear();
+            st.deferred_replies.clear();
+            st.slept_connections.clear();
             st.keys.clear();
             st.pairing = None;
             st.message = None;
@@ -2252,6 +2312,10 @@ impl PhoneAnywhereInner {
     }
 
     fn connect(self: &Arc<Self>) {
+        self.connect_for(false);
+    }
+
+    fn connect_for(self: &Arc<Self>, wake_only: bool) {
         if self.refusal().is_some() {
             return;
         }
@@ -2265,6 +2329,7 @@ impl PhoneAnywhereInner {
                 return;
             }
             let held = st.saved.as_ref().unwrap();
+            if wake_only && held.closing { return; }
             let ws_base = if let Some(rest) = held.relay.strip_prefix("https://") {
                 format!("wss://{rest}")
             } else if let Some(rest) = held.relay.strip_prefix("http://") {
@@ -2279,7 +2344,7 @@ impl PhoneAnywhereInner {
         })) {
             Ok(Ok(s)) => s,
             Ok(Err(_)) | Err(_) => {
-                self.reconnect_later();
+                self.schedule_reconnect(wake_only, false);
                 return;
             }
         };
@@ -2288,7 +2353,7 @@ impl PhoneAnywhereInner {
         {
             let mut st = self.state.lock().unwrap();
             if st.disposed || st.socket.is_some() || st.refused_by_relay
-                || st.saved.as_ref().is_none_or(|held| held.token != token)
+                || st.saved.as_ref().is_none_or(|held| held.token != token || (wake_only && held.closing))
             {
                 drop(st);
                 made.close();
@@ -2321,7 +2386,7 @@ impl PhoneAnywhereInner {
             };
             if cleared {
                 made.close();
-                self.reconnect_later();
+                self.schedule_reconnect(wake_only, false);
             }
             return;
         }
@@ -2339,17 +2404,51 @@ impl PhoneAnywhereInner {
                 return;
             }
         }
+        let mut sleep = SleepCheck::start();
         self.spawn_tracked(move |this| {
-            let mut next = std::time::Instant::now() + Duration::from_millis(PING_MS);
+            let mut next = Instant::now() + Duration::from_millis(PING_MS);
             loop {
-                let delay = next.saturating_duration_since(std::time::Instant::now());
+                let delay = next.saturating_duration_since(Instant::now()).min(SAMPLE_EVERY);
                 if !this.wait_retry(delay, |st| st.disposed || st.socket.as_ref().is_none_or(|(id, _)| *id != conn_id)) {
                     return;
                 }
-                next = std::time::Instant::now() + Duration::from_millis(PING_MS);
-                if !this.heartbeat_tick(conn_id) { return; }
+                if sleep.slept().is_some() && this.after_sleep(conn_id) {
+                    return;
+                }
+                let now = Instant::now();
+                if now >= next {
+                    next = now + Duration::from_millis(PING_MS);
+                    if !this.heartbeat_tick(conn_id) { return; }
+                }
             }
         });
+    }
+
+    fn after_sleep(self: &Arc<Self>, conn_id: u64) -> bool {
+        if self.refusal().is_some() {
+            return false;
+        }
+        let socket = {
+            let mut st = self.state.lock().unwrap();
+            if st.disposed || self.disposed_flag.load(Ordering::SeqCst) || st.refused_by_relay
+                || st.saved.as_ref().is_none_or(|held| held.closing)
+                || st.socket.as_ref().is_none_or(|(id, _)| *id != conn_id)
+            {
+                return false;
+            }
+            st.slept_connections.insert(conn_id);
+            st.connected = false;
+            st.online.clear();
+            self.pending.lock().unwrap().fail_all();
+            self.wake.notify_all();
+            st.socket.take().map(|(_, socket)| socket)
+        };
+        if let Some(socket) = socket {
+            self.schedule_reconnect(true, true);
+            socket.close();
+            self.tell();
+        }
+        true
     }
 
     fn heartbeat_tick(self: &Arc<Self>, conn_id: u64) -> bool {
@@ -2481,6 +2580,9 @@ impl PhoneAnywhereInner {
                     self.spawn_tracked(move |_| mcp.sync());
                 }
                 self.trigger_collect_notes();
+                if !self.state.lock().unwrap().deferred_replies.is_empty() {
+                    self.spawn_tracked(move |this| this.flush_device_replies(conn_id));
+                }
                 if !self.state.lock().unwrap().deferred_alerts.is_empty() {
                     self.spawn_tracked(move |this|this.flush_deferred_alerts(conn_id));
                 }
@@ -2993,7 +3095,7 @@ impl PhoneAnywhereInner {
             let before = self.before_device_message.lock().unwrap().take();
             if let Some(before) = before { before(); }
         }
-        if self.disposed_flag.load(Ordering::SeqCst) || !message.current(&self.state.lock().unwrap(), device) { return; }
+        if self.disposed_flag.load(Ordering::SeqCst) || !message.can_finish(&self.state.lock().unwrap(), device) { return; }
         let (room, link, n, c) = (&message.room, message.link, &message.n, &message.c);
         let Ok(mut said) = open_json(&link.open, n, c, &aad_of(room, device, Direction::DeviceToPc))
         else {
@@ -3064,7 +3166,7 @@ impl PhoneAnywhereInner {
         let now = self.now();
         {
             let mut st = self.state.lock().unwrap();
-            if !message.current(&st, device) { return; }
+            if !message.can_finish(&st, device) { return; }
             let Some(held) = st.saved.as_mut() else {
                 return;
             };
@@ -3136,7 +3238,74 @@ impl PhoneAnywhereInner {
             &json!({ "v": 1, "kind": "res", "id": req_id, "status": status, "data": data }),
             &aad_of(room, device, Direction::PcToDevice),
         ) {
-            self.send_frame_on(json!({ "t": "send", "to": device, "n": boxed.n, "c": boxed.c }), Some(message.connection));
+            self.send_device_reply(device, message, json!({ "t": "send", "to": device, "n": boxed.n, "c": boxed.c }));
+        }
+    }
+
+    fn send_device_reply(&self, device: &str, message: &DeviceMessage, frame: Value) {
+        let socket = {
+            let st = self.state.lock().unwrap();
+            if !message.can_finish(&st, device) {
+                return;
+            }
+            if st.connected { st.socket.clone() } else { None }
+        };
+        let tried = socket.as_ref().map(|(id, _)| *id);
+        // A reply the line did not take waits for the next line. The phone asked by number, so one that did arrive after
+        // all is only answered twice.
+        if socket.is_some_and(|(_, socket)| socket.send(frame.to_string()).is_ok()) {
+            // This line takes replies again: what an earlier refusal left behind goes too.
+            let waiting = !self.state.lock().unwrap().deferred_replies.is_empty();
+            if let Some(line) = tried.filter(|_| waiting) {
+                self.flush_device_replies(line);
+            }
+            return;
+        }
+        let mut st = self.state.lock().unwrap();
+        if device_still_linked(&st, device, &message.room, &message.link) {
+            st.deferred_replies.push_back(DeferredPhoneReply {
+                device: device.to_owned(),
+                room: message.room.clone(),
+                link: message.link,
+                frame,
+                refused: u8::from(tried.is_some()),
+            });
+        }
+        // The next line can be up already, its own look at the waiting replies behind it.
+        let line = st.socket.as_ref().filter(|_| st.connected).map(|(id, _)| *id);
+        drop(st);
+        if let Some(line) = line.filter(|line| Some(*line) != tried) {
+            self.flush_device_replies(line);
+        }
+    }
+
+    fn flush_device_replies(&self, mut connection: u64) {
+        loop {
+            let (socket, mut reply) = {
+                let mut st = self.state.lock().unwrap();
+                if !st.connected || st.disposed { return; }
+                let Some((id, socket)) = &st.socket else { return };
+                if *id != connection { return; }
+                let socket = socket.clone();
+                let Some(reply) = st.deferred_replies.pop_front() else { return };
+                if !device_still_linked(&st, &reply.device, &reply.room, &reply.link) {
+                    continue;
+                }
+                (socket, reply)
+            };
+            if socket.send(reply.frame.to_string()).is_err() {
+                reply.refused += 1;
+                let mut st = self.state.lock().unwrap();
+                if reply.refused < REPLY_LINES && device_still_linked(&st, &reply.device, &reply.room, &reply.link) {
+                    st.deferred_replies.push_front(reply);
+                    // A line that came while this one was failing found nothing waiting: it is this worker's to use.
+                    match st.socket.as_ref().filter(|(id, _)| st.connected && *id != connection) {
+                        Some((id, _)) => connection = *id,
+                        None => return,
+                    }
+                }
+                // One that was given up lets the next have its turn.
+            }
         }
     }
 

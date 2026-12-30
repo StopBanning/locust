@@ -105,6 +105,7 @@ fn typing_below_saved_approvals_shows_each_answer_without_running_anything() {
     let refused = shown("Wren in shop: it is refused, because of the rule");
     assert_eq!(refused.text_color, Some(Palette::new(true).red));
     shown("Nothing runs here. It asks the saved rules the same question a card would.");
+    shown("A never rule reads the command line. It can\u{2019}t see inside a script file.");
     assert!(rt.find("try-saved-rule-answers").is_some());
 }
 

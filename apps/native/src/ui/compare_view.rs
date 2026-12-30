@@ -1066,7 +1066,18 @@ pub(super) fn held_launch_panel(s:&State,p:&Palette)->Option<El>{
             .child(text(one.words.clone()).key(format!("compare-held-words-{id}"))
                 .font(type_::BODY).color(p.text).min_w(0.0).wrap_anywhere().selectable(true))
             .children((one.files>0).then(|| text(composer::attachment_label(one.files)).font(type_::LABEL).color(p.muted)))
-            .child(row().justify_end().child(crate::look::controls::ghost_button(&l,"Discard")
+            .child(row().justify_end().child(crate::look::controls::ghost_button(&l,"Put back in the box")
+                .key(format!("compare-held-restore-{id}"))
+                .on_press(move |s:&mut State| {
+                    let key=crate::composer_wiring::conversation_draft_key(s);
+                    if let Some(at)=s.compare.held_launches.iter().position(|one|one.id==id&&one.here(s,key.as_deref())){
+                        let held=s.compare.held_launches.remove(at);
+                        crate::free_offer::hand_back_words(s,&held.words);
+                        if held.files>0 {
+                            s.composer_note=Some(if held.files==1 {"Its file is not in the box. Add it again before you send."} else {"Its files are not in the box. Add them again before you send."}.into());
+                        }
+                    }
+                })).child(crate::look::controls::ghost_button(&l,"Discard")
                 .key(format!("compare-held-discard-{id}")).label("Discard this unconfirmed comparison message")
                 .on_press(move |s:&mut State| {
                     let key=crate::composer_wiring::conversation_draft_key(s);

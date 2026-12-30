@@ -63,3 +63,63 @@ fn a_lighting_cover_asks_one_wake_a_frame_step() {
     assert!(steps_per_second >= 28.0, "the lighting still plays at 30 a second: {steps_per_second:.1}");
     COVER_CLOCK.with(|cover| cover.set(None));
 }
+
+#[test]
+fn lighting_steps_keep_the_rebuilt_picture_without_rebuilding_home() {
+    fn picture_bits(i: &rune::render::Instance) -> ([[u32; 4]; 7], [u32; 4]) {
+        (
+            [i.rect, i.radii, i.fill, i.border, i.params, i.uv, i.clip].map(|lane| lane.map(f32::to_bits)),
+            i.fade,
+        )
+    }
+
+    fn rebuild_lighting(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+        let previous = s.home.cover_power_frame;
+        crate::poll(s, now, tx) || s.home.cover_power_frame != previous
+    }
+
+    for (kind, size) in [(Lighting::Power, (1215.0, 1600.0)), (Lighting::Relight, (1050.0, 800.0))] {
+        COVER_CLOCK.with(|clock| clock.set(Some(BASE)));
+        let mut live = home("subtle", false, size);
+        COVER_STATIC_LIGHTING.with(|reference| reference.set(true));
+        let mut rebuilt = home("subtle", false, size);
+        rebuilt.poll = Some(rebuild_lighting);
+        for rt in [&mut live, &mut rebuilt] {
+            let lit_at = BASE + rt.clock;
+            rt.update(move |s, _| {
+                // Hold the bots and their beats so only a lighting step asks to draw.
+                s.window_focused = false;
+                s.home.cover_lit_at = Some(lit_at);
+                s.home.cover_lighting_kind = Some(kind);
+            });
+        }
+        let (mut live_clock, mut rebuilt_clock) = (live.clock, rebuilt.clock);
+        let start = live_clock;
+        COVER_STATIC_LIGHTING.with(|reference| reference.set(false));
+        frame_at(&mut live, &mut live_clock, start);
+        COVER_STATIC_LIGHTING.with(|reference| reference.set(true));
+        frame_at(&mut rebuilt, &mut rebuilt_clock, start);
+        let (mut built_at, mut rebuilt_builds) = (Vec::new(), 0);
+        let samples = 24u32;
+        // Losing the focus just above rebuilds Home once by itself.
+        for step in 0..=samples {
+            let at = start + f64::from(step + 1) / 30.0;
+            COVER_STATIC_LIGHTING.with(|reference| reference.set(false));
+            HOME_BUILDS.with(|n| n.set(0));
+            frame_at(&mut live, &mut live_clock, at);
+            if step > 0 && HOME_BUILDS.with(std::cell::Cell::get) > 0 { built_at.push(step); }
+            COVER_STATIC_LIGHTING.with(|reference| reference.set(true));
+            HOME_BUILDS.with(|n| n.set(0));
+            frame_at(&mut rebuilt, &mut rebuilt_clock, at);
+            rebuilt_builds += HOME_BUILDS.with(std::cell::Cell::get);
+            assert_eq!(live.instances.len(), rebuilt.instances.len(), "{kind:?} at {at}");
+            for (i, (actual, expected)) in live.instances.iter().zip(&rebuilt.instances).enumerate() {
+                assert_eq!(picture_bits(actual), picture_bits(expected), "{kind:?} at {at}, instance {i}");
+            }
+        }
+        assert!(built_at.is_empty(), "{kind:?}: Home was built again at steps {built_at:?}");
+        assert!(rebuilt_builds >= samples as usize, "{kind:?} reference builds");
+    }
+    COVER_STATIC_LIGHTING.with(|reference| reference.set(false));
+    COVER_CLOCK.with(|clock| clock.set(None));
+}

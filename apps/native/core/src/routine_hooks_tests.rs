@@ -225,6 +225,9 @@ impl Host for FakeRunnerHost {
     fn hook_restore(&self, routine: &str, batch: &HookBatch) {
         let _ = self.hooks.restore(routine, batch);
     }
+    fn drop_waiting_calls(&self, routine: &str) -> Result<(), String> {
+        self.hooks.drop_waiting(routine)
+    }
     fn now(&self) -> DateTime<Utc> {
         DateTime::from_timestamp_millis(self.now_ms.load(Ordering::SeqCst)).unwrap_or(DateTime::<Utc>::UNIX_EPOCH)
     }
@@ -1134,7 +1137,36 @@ fn a_held_link_run_saved_by_the_earlier_version_is_not_cleared_without_naming_it
         routine_id: f.routine_id.clone(), attempt_id: attempt, step: 1, decision: crate::routine_runner::Decision::Keep,
     };
     let refused = f.runner.recover(&request).unwrap().unwrap_err();
-    assert!(refused.contains("old arrival receipt"), "{refused}");
+    assert_eq!(refused, "This may already have started, and Locust can't tell which call or file it was for. Check what it did, then abandon this attempt.");
+    // The call can still be waiting in the links' own file, under a name the receipt does not give.
+    let mut links: Value = serde_json::from_str(&std::fs::read_to_string(&f.hooks_file).unwrap()).unwrap();
+    let at = f.now_ms.load(Ordering::SeqCst) - 1_000;
+    let letter = format!("{at:013}-{}", random_base64url(6).unwrap());
+    links["entries"][&f.routine_id]["pending"] = json!({"ids": [letter], "count": 1, "at": at, "body": "the old call", "contentType": "text/plain"});
+    std::fs::write(&f.hooks_file, links.to_string()).unwrap();
+    // Abandon takes the schedule away, so it is the way out; the old call does not start anything afterwards.
+    let schedule = crate::routines::progress::get(&f.store, &f.routine_id).unwrap().unwrap()["schedule"].clone();
+    let request = crate::routine_runner::RecoveryRequest { decision: crate::routine_runner::Decision::Abandon, ..request };
+    // An Abandon that cannot be saved leaves the call where it is: the routine is still held, with its schedule.
+    let kept = |what: &str| serde_json::from_str::<Value>(&std::fs::read_to_string(&f.hooks_file).unwrap()).unwrap()["entries"][&f.routine_id][what].clone();
+    let elsewhere = crate::shared_write::lock(&f.store, "routines.json").unwrap();
+    assert!(!matches!(f.runner.recover(&request), Ok(Ok(()))));
+    drop(elsewhere);
+    assert_eq!(kept("pending")["ids"], json!([letter]));
+    f.runner.recover(&request).unwrap().unwrap();
+    // Its link closes at once, so a look that comes before the schedule is seen to be off collects nothing more.
+    assert!(kept("pending").is_null());
+    assert_eq!(kept("closed"), true);
+    let after = crate::routines::progress::get(&f.store, &f.routine_id).unwrap().unwrap();
+    assert_eq!(after["execution"]["status"], "abandoned");
+    assert!(after.get("schedule").is_none());
+    let started = f.host.starts.lock().unwrap().len();
+    let mut file = crate::routines::list(&f.store).unwrap();
+    file["routines"][0]["schedule"] = schedule;
+    f.store.save_json("routines.json", &file).unwrap();
+    f.hooks.sync().unwrap();
+    let _ = f.runner.tick(now);
+    assert_eq!(f.host.starts.lock().unwrap().len(), started, "the call from before is not run again when the schedule is put back");
 }
 
 #[test]

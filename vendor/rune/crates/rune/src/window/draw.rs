@@ -19,6 +19,7 @@ impl<S: 'static> Host<S> {
         let Some(l) = self.win.as_mut() else { return };
         l.timer_frame.drawn();
         l.presented = None;
+        l.quiet = false;
         let now = Instant::now();
         if missed == Missed::Unconfigured { l.discard_surface(); }
         if missed == Missed::Occluded {
@@ -49,6 +50,7 @@ impl<S: 'static> Host<S> {
         let Some(l) = self.win.as_mut() else { return };
         l.timer_frame.drawn();
         l.presented = None;
+        l.quiet = false;
         l.stop_pacing();
         let shown = l.visible;
         l.first_frame.skipped(Instant::now());
@@ -75,6 +77,7 @@ impl<S: 'static> Host<S> {
         // A missed frame's retry, or the timer pacing unpaced motion: input waits for it, and
         // `new_events` runs due timers meanwhile.
         if !resizing && l.backing_off(Instant::now()) { return; }
+        let paced_timer = !self.idle && l.paced();
         // The frame a due timer asked for is here, drawing or running covered below.
         l.timer_frame.drawn();
         if l.surface.get().is_none() {
@@ -153,9 +156,10 @@ impl<S: 'static> Host<S> {
         #[cfg(target_os = "macos")]
         { self.rt.native_materials = l.native.materials.native(); }
         if self.frame_reports.wanted() { self.frame_reports.set_refresh(display_hz(l)); }
-        // Only a timer woke the resting window: build the frame first, and take no drawable
-        // when it draws what's on screen.
+        // A timer woke the resting window or kept the display link going on its own.
+        // Check before the frame consumes queued input and live publications.
         let quiet = std::mem::take(&mut l.quiet) && !hidden && !live_resize && l.presented.is_some() && self.comp.is_none()
+            && (!paced_timer || Presented::timer_can_compare(&self.rt))
             && self.trace.is_none() && self.args.trace.is_none() && self.rt.live_visible()
             && self.rt.window_frame.is_none() && self.frame_anim.is_none();
         #[cfg(target_os = "macos")]
@@ -169,9 +173,12 @@ impl<S: 'static> Host<S> {
             let next_tick = if deferred { l.native.pacing.as_ref().map(|p| p.tick_after(now)) } else { l.next_tick(now) };
             #[cfg(not(target_os = "macos"))]
             let next_tick = l.next_tick(now);
-            if renderer.srgb_blend() == rt.srgb_blend()
-                && l.presented.as_ref().is_some_and(|p| p.unchanged(rt, &l.config, animating, next_tick)) {
+            if renderer.srgb_blend() == rt.srgb_blend() && l.presented.as_ref().is_some_and(|p| {
+                if paced_timer { p.timer_unchanged(rt, &l.config, animating, next_tick) }
+                else { p.unchanged(rt, &l.config, animating, next_tick) }
+            }) {
                 sync_platform(l, rt, &mut self.secure_input, &mut self.ime_allowed, &self.clipboard);
+                if paced_timer { self.idle = true; }
                 l.stop_pacing();
                 self.meter.set_pacing(l.pacing_state(false));
                 self.frame_reports.unchanged(target);
@@ -352,6 +359,14 @@ impl<S: 'static> Host<S> {
             !hidden && l.steady_until.is_some_and(|until| now < until)
         };
         self.idle = Presented::settle(&mut l.presented, rt, &l.config, animating || self.frame_anim.is_some(), next_tick, rests, self.comp.is_some());
+        // Window and app events revoke this permission before their redraw. Leave it
+        // armed if a redraw request reaches next_frame before the display tick does.
+        l.quiet = !self.idle && l.presented.is_some();
+        #[cfg(target_os = "macos")]
+        if l.native.launch_drawables != LaunchDrawables::Steady {
+            // The launch cap is lifted as part of presenting the first frame that rests.
+            l.quiet = false;
+        }
         #[cfg(target_os = "macos")]
         if !hidden && let Some(latency) = l.native.launch_drawables.settle(self.idle, now) {
             let mut proposed=l.config.clone();

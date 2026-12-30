@@ -2919,7 +2919,7 @@ fn recovery_body(s: &State, r: &Value, e: &Value, p: &Palette) -> El {
     let key = (id.clone(), attempt.clone());
     let busy = s.routines.recovery_busy.contains(&key);
     let error = || s.routines.recovery_error.get(&key).map(|why|
-        text(why.clone()).key(format!("routine-recovery-error-{id}")).role("alert").font(type_::BODY.lh(type_::BODY.size * 1.45)).color(p.red).wrap());
+        text(why.clone()).key(format!("routine-recovery-error-{id}")).role("alert").font(type_::BODY.lh(type_::BODY.size * 1.45)).color(l.c("red-text")).wrap());
     let next_run = next_run_words(r);
     let mission = e["missionId"].as_str().map(str::to_owned);
     // WAITING FOR YOUR OK (0.840): a question, not a recovery.
@@ -3189,7 +3189,9 @@ pub(super) fn board_wait_card(s: &State, id: &str, name: &str, l: &crate::look::
 pub(super) fn open_copy(s: &mut State, id: &str) {
     if s.routines.copy_open_root.is_some() { return; }
     let Some(engine) = &s.routines.engine else { return };
-    match engine.host.routine_copies().path(id) {
+    let copies = engine.host.routine_copies();
+    let staged = s.routines.file["routines"].as_array().into_iter().flatten().find(|r| r["routineId"] == id).and_then(|r| r.get("staged"));
+    match staged.map_or_else(|| copies.path(id), |staged| copies.staged_path(id, staged)) {
         Ok(path) => {
             let held = engine.host.store();
             let scope = (held.root().to_owned(), held.electron().to_owned());
@@ -3205,9 +3207,11 @@ pub(super) fn open_copy(s: &mut State, id: &str) {
             s.routines.copy_open_job.request((path, root, open), |(path, root, open)| {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     let actual = path.canonicalize().map_err(|_| "That folder is not there.".to_owned())?;
-                    let root = root.canonicalize().map_err(|_| "That folder is not there.".to_owned())?;
                     let leaf = path.file_name().ok_or_else(|| "That folder is not there.".to_owned())?;
-                    if !actual.is_dir() || actual != root.join("routine-copies").join(leaf) {
+                    // One of this app's copies, or one Electron keeps (`RoutineCopies::staged_path`).
+                    let kept_in = if path.starts_with(&root) { root.canonicalize().map(|root| root.join("routine-copies")) }
+                        else { path.parent().unwrap_or(&path).canonicalize() }.map_err(|_| "That folder is not there.".to_owned())?;
+                    if !actual.is_dir() || actual != kept_in.join(leaf) {
                         return Err("That folder is not there.".into());
                     }
                     open(&actual)

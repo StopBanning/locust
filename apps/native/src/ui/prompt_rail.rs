@@ -58,6 +58,8 @@ fn strip_markdown_links(s: &str) -> String {
 
 /// The first line of a message, as the hover should read it.
 pub(super) fn prompt_rail_line(text: &str) -> String {
+    #[cfg(test)]
+    LABEL_BUILDS.set(LABEL_BUILDS.get() + 1);
     let raw = text
         .lines()
         .map(str::trim)
@@ -91,6 +93,7 @@ pub(super) fn prompt_rail_room(
     thread_right - scrollbar - padding_right - column_right
 }
 
+#[cfg(test)]
 pub(super) fn prompt_rail_shows(
     messages: usize,
     scrollable: bool,
@@ -98,6 +101,11 @@ pub(super) fn prompt_rail_shows(
     room: f32,
 ) -> bool {
     messages >= PROMPT_RAIL_MIN && scrollable && !compare && room >= PROMPT_RAIL_ROOM
+}
+
+#[cfg(test)]
+thread_local! {
+    static LABEL_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Where a mark sits on the strip: 0 at the top of the thread, 1 at the bottom.
@@ -237,11 +245,15 @@ pub(super) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
 }
 
 pub(super) fn shown_now(s: &State, user_count: usize) -> bool {
+    user_count >= PROMPT_RAIL_MIN && room_to_show(s)
+}
+
+fn room_to_show(s: &State) -> bool {
     let client_h = s.prompt_rail.viewport_rect[3];
-    if client_h < 1.0 {
+    let scroll_h = s.prompt_rail.column_rect[3];
+    if client_h < 1.0 || !prompt_rail_scrollable(scroll_h, client_h) {
         return false;
     }
-    let scroll_h = s.prompt_rail.column_rect[3];
     let thread_right = s.prompt_rail.viewport_rect[0] + s.prompt_rail.viewport_rect[2];
     let tokens = crate::look::tokens(true);
     // Rune puts the CSS thread's padding inside the column, so compare
@@ -249,12 +261,7 @@ pub(super) fn shown_now(s: &State, user_count: usize) -> bool {
     let column_right = s.prompt_rail.column_rect[0] + s.prompt_rail.column_rect[2] - tokens.px("space-7");
     let room = prompt_rail_room(thread_right, THREAD_SCROLLBAR_GUTTER,
         tokens.px("space-6") - THREAD_SCROLLBAR_GUTTER, column_right);
-    prompt_rail_shows(
-        user_count,
-        prompt_rail_scrollable(scroll_h, client_h),
-        false,
-        room,
-    )
+    room >= PROMPT_RAIL_ROOM
 }
 
 pub(super) fn jump(s: &mut State, index: usize, bubble_key: &str, tx: &mut Tx) {
@@ -338,26 +345,22 @@ pub(super) fn handle_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 pub(super) fn view(s: &State, items: &[ledger::Item], p: &Palette) -> Option<El> {
+    if !room_to_show(s) {
+        return None;
+    }
+    let users = items.iter().enumerate().filter_map(|(i, item)| match item {
+        ledger::Item::User(body) => Some((i, body)),
+        _ => None,
+    });
+    let count = users.clone().count();
+    if count < PROMPT_RAIL_MIN {
+        return None;
+    }
     let conv_key = s
         .ledger
         .as_ref()
         .and_then(|p| p.conversation.conversation_id.as_deref())
         .unwrap_or("preview");
-    let marks: Vec<(String, String)> = items
-        .iter()
-        .enumerate()
-        .filter_map(|(i, item)| match item {
-            ledger::Item::User(body) => {
-                Some((format!("{conv_key}/ledger-item-{i}"), prompt_rail_line(body)))
-            }
-            _ => None,
-        })
-        .collect();
-
-    if !shown_now(s, marks.len()) {
-        return None;
-    }
-
     let l = crate::look::controls::Look::of(p);
     let client_h = s.prompt_rail.viewport_rect[3];
     let scroll_h = s.prompt_rail.column_rect[3];
@@ -367,7 +370,7 @@ pub(super) fn view(s: &State, items: &[ledger::Item], p: &Palette) -> Option<El>
     let top_inset = 2.0 * inset;
     let right_inset = l.t.px("space-6") + TRACK_EDGE;
     let track_h = (client_h - 2.0 * inset).max(0.0);
-    let current = s.prompt_rail.current.min(marks.len().saturating_sub(1));
+    let current = s.prompt_rail.current.min(count - 1);
     let platform = if cfg!(target_os = "macos") {
         "darwin"
     } else {
@@ -380,7 +383,9 @@ pub(super) fn view(s: &State, items: &[ledger::Item], p: &Palette) -> Option<El>
     if s.reduced_motion.get() {
         track = track.transition(rune::Transition::none());
     }
-    for (index, (bubble_key, line)) in marks.iter().enumerate() {
+    for (index, (item_index, body)) in users.enumerate() {
+        let key_owned = format!("{conv_key}/ledger-item-{item_index}");
+        let line = prompt_rail_line(body);
         let top = s.prompt_rail.tops.get(index).copied().unwrap_or(0.0);
         // PromptRail.tsx:100,116 and shell.css:785–790: rounded positions,
         // with each mark centred on its percentage rather than clamped
@@ -390,7 +395,6 @@ pub(super) fn view(s: &State, items: &[ledger::Item], p: &Palette) -> Option<El>
         let active = index == current || s.prompt_rail.hovered == Some(index);
         let dot_size = if active { 8.0 } else { 6.0 };
         let dot_color = l.c(if active { "text-primary" } else { "text-muted" });
-        let key_owned = bubble_key.clone();
         let mut dot = el().size(dot_size, dot_size).radius(crate::look::shape::disc_radius(dot_size)).fill(dot_color);
         if s.reduced_motion.get() {
             dot = dot.transition(rune::Transition::none());
@@ -471,6 +475,23 @@ pub(super) fn view(s: &State, items: &[ledger::Item], p: &Palette) -> Option<El>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hidden_rail_builds_no_labels() {
+        let mut state = State::default();
+        let items = vec![ledger::Item::User("# Read [this](notes.md)".repeat(40)); 100];
+        let palette = Palette::new(true);
+        LABEL_BUILDS.set(0);
+        assert!(view(&state, &items, &palette).is_none());
+        state.prompt_rail.viewport_rect = [0.0, 0.0, 1000.0, 400.0];
+        state.prompt_rail.column_rect = [0.0, 0.0, 1000.0, 800.0];
+        assert!(view(&state, &items, &palette).is_none());
+        state.prompt_rail.column_rect[2] = 900.0;
+        assert!(view(&state, &items[..3], &palette).is_none());
+        assert_eq!(LABEL_BUILDS.get(), 0);
+        assert!(view(&state, &items[..4], &palette).is_some());
+        assert_eq!(LABEL_BUILDS.get(), 4);
+    }
 
     fn key(ctrl: bool, alt: bool, meta: bool, shift: bool, k: Key) -> RailKey {
         RailKey {

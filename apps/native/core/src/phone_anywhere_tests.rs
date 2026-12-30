@@ -42,6 +42,15 @@ impl Drop for TempDir {
     }
 }
 
+/// The relay lists letters by their ids, and a phone asks for those after the last one it has: two in one millisecond
+/// keep the order they came in.
+fn letter_id(at: i64) -> String {
+    static LAST: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+    let next = |last: i64| Some(at.max(last + 1));
+    let last = LAST.try_update(std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst, next).unwrap();
+    format!("{:013}-{}", at.max(last + 1), random_text(6))
+}
+
 fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -518,7 +527,7 @@ impl RoomState {
                     frame.get("c").and_then(Value::as_str),
                 ) {
                     let at = now_ms();
-                    let id = format!("{at:013}-{}", random_text(6));
+                    let id = letter_id(at);
                     let letter = StoredLetter {
                         id: id.clone(),
                         at,
@@ -1054,7 +1063,7 @@ impl MemoryRelay {
             return 404;
         };
         let at = now_ms();
-        let id = format!("{at:013}-{}", random_text(6));
+        let id = letter_id(at);
         st.letters.push(StoredLetter {
             id,
             at,
@@ -1119,7 +1128,7 @@ impl MemoryRelay {
             }
         }
         let at = now_ms();
-        let id = format!("{at:013}-{}", random_text(6));
+        let id = letter_id(at);
         let letter_json = json!({ "id": id, "at": at, "from": "away", "n": n, "c": c });
         st.letters.push(StoredLetter {
             id: id.clone(),

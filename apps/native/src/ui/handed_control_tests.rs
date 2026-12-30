@@ -761,3 +761,74 @@ fn job250_handed_show_and_save_refuse_a_link_that_leads_out_before_the_os_action
     assert!(rt.state.handed_file_refusal.as_ref().is_some_and(|(_,words)|words.contains("not copy it")));
     assert_eq!(std::fs::read_to_string(target).unwrap(),"made-up words");
 }
+
+// Thread.tsx:209–213, shell.css:1300–1304: the actual Save refusal is
+// readable amber text, not the decorative amber of an icon.
+#[inline(never)]
+fn handed_refusal_state() -> State {
+    let mut s = State::default();
+    s.teammates.push(crate::Teammate { id: "tm".into(), name: "Wren".into(),
+        role: String::new(), runtime: None, model: None, account: None,
+        busy:false, runs_in:"ask".into(), folder:None });
+    s.conversations.insert("tm".into(),Default::default());
+    s.appearance=Some(false);
+    s
+}
+
+fn draw_handed_refusal(s:&State,_:&mut rune::Cx<State>)->El {
+    let p=Palette::new(false);
+    col().w_full().h_full().fill(p.bg).padding(20.0)
+        .child(view(s,&[report()],&[],"r1",&p).unwrap())
+}
+
+#[inline(never)]
+fn handed_refusal_window()->Box<rune::Runtime<State>> {
+    let mut rt=Box::new(rune::Runtime::with_text(handed_refusal_state(),
+        draw_handed_refusal,(900.0,500.0),rune::Env::new(false,1.0),
+        rune::text::TextSystem::new(crate::look::FONTS,crate::look::FAMILIES)));
+    rt.frame(0.0);rt.frame(0.016);
+    rt
+}
+
+#[test]
+fn a_refused_save_of_a_handed_file_draws_readable_light_words() {
+    let mut rt=handed_refusal_window();
+    let button=rt.elements().into_iter().find(|e|e.key.as_deref()==Some("handed-file-save-r1-0")
+        &&e.label.as_deref()==Some("Save a copy of docs/report.md")).expect("real Save copy button");
+    assert!(!rt.elements().iter().any(|e|e.text.as_deref()==Some(CANNOT_REACH)));
+    let (x,y)=rt.find(button.key.as_deref().unwrap()).expect("visible Save");
+    rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.016);
+    for _ in 0..24 {rt.frame(0.016);}
+    assert_eq!(rt.state.handed_file_refusal,Some(("r1".into(),CANNOT_REACH.into())));
+    let notice=rt.elements().into_iter().find(|e|!e.exiting&&e.text.as_deref()==Some(CANNOT_REACH))
+        .expect("the actual owned refusal is drawn");
+    let (w,h)=(900u32,500u32);
+    let gpu=rune::render::Gpu::try_new(rune::render::Gpu::instance(),None).unwrap();
+    let format=if rt.srgb_blend(){rune::render::OFFSCREEN_FORMAT.remove_srgb_suffix()}else{rune::render::OFFSCREEN_FORMAT};
+    let mut painter=rune::render::Renderer::new(&gpu.device,format);
+    painter.set_srgb_blend(rt.srgb_blend());
+    let target=rune::render::Offscreen::with_format(&gpu.device,w,h,format);
+    painter.upload_images(&gpu.device,&gpu.queue,&mut rt.images);
+    painter.prepare(&gpu.device,&gpu.queue,&mut rt.text.atlas,&rt.instances,(w,h));
+    let mut encoder=gpu.device.create_command_encoder(&Default::default());
+    painter.draw(&mut encoder,&target.view,rt.clear_color());
+    target.copy(&mut encoder);painter.submit(&gpu.queue,encoder);
+    let pixels=target.read(&gpu.device);
+    let [x,y,bw,bh]=notice.rect;
+    let (l,t,r,b)=(x.ceil().max(0.0) as usize,y.ceil().max(0.0) as usize,
+        (x+bw).floor().min(w as f32) as usize,(y+bh).floor().min(h as f32) as usize);
+    assert!(r>l&&b>t);
+    let mut colors=std::collections::HashMap::<[u8;3],usize>::new();
+    for yy in t..b {for xx in l..r {
+        let at=(yy*w as usize+xx)*4;
+        *colors.entry([pixels[at],pixels[at+1],pixels[at+2]]).or_default()+=1;
+    }}
+    let lum=|rgb:[u8;3]|{let d=rgb.map(|v|{let v=f64::from(v)/255.;if v<=0.04045{v/12.92}else{((v+0.055)/1.055).powf(2.4)}});
+        0.2126*d[0]+0.7152*d[1]+0.0722*d[2]};
+    let bg=*colors.iter().max_by_key(|(_,n)|**n).unwrap().0;
+    let fg=*colors.keys().filter(|c|c[0]>c[1]&&c[1]>c[2]&&c[0].abs_diff(c[2])>60)
+        .min_by(|a,b|lum(**a).total_cmp(&lum(**b))).expect("actual amber glyph pixels");
+    let contrast=(lum(bg)+0.05)/(lum(fg)+0.05);
+    assert!(contrast>=4.5&&fg.iter().zip([138,90,0]).all(|(&a,b)|a.abs_diff(b)<=12),
+        "actual handed Save refusal {fg:?} against {bg:?}: {contrast:.3}:1, must be readable amber text");
+}

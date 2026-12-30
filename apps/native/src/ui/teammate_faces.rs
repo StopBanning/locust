@@ -78,22 +78,38 @@ pub(super) fn tick(s: &mut State, now: f64) -> bool {
     changed
 }
 
-/// When `teammate_id` last worked: the newest event timestamp recorded from their live runs, falling back to `recent`.
-pub(super) fn last_worked_for(s: &State, teammate_id: &str) -> Option<String> {
-    let from_live = s
-        .live_faces
-        .last_at_by_mission
-        .iter()
-        .filter(|(mission, _)| s.mission_owners.get(*mission).is_some_and(|owner| owner == teammate_id))
-        .map(|(_, ts)| ts.clone())
-        .max();
-    let from_recent = s
-        .recent
-        .iter()
-        .filter(|r| s.mission_owners.get(&r.id).is_some_and(|owner| owner == teammate_id))
-        .map(|r| r.updated.clone())
-        .max();
-    from_live.into_iter().chain(from_recent).max()
+/// Deliver timestamps from both sources. Home also knows the persisted owners
+/// of recent rows, including rows that have no owner in the live map yet.
+pub(super) fn visit_last_worked<'a>(
+    s: &'a State,
+    listed_owner: impl Fn(&str) -> Option<&'a str>,
+    mut visit: impl FnMut(&'a str, &'a str),
+) {
+    for row in &s.recent {
+        let owner = s.mission_owners.get(&row.id).map(String::as_str);
+        if let Some(owner) = owner {
+            visit(owner, &row.updated);
+        }
+        if let Some(listed) = listed_owner(&row.id).filter(|listed| Some(*listed) != owner) {
+            visit(listed, &row.updated);
+        }
+    }
+    for (mission, at) in &s.live_faces.last_at_by_mission {
+        if let Some(owner) = s.mission_owners.get(mission) {
+            visit(owner, at);
+        }
+    }
+}
+
+#[cfg(test)]
+fn last_worked_for(s: &State, teammate_id: &str) -> Option<String> {
+    let mut latest = None;
+    visit_last_worked(s, |_| None, |owner, at| {
+        if owner == teammate_id {
+            latest = latest.max(Some(at));
+        }
+    });
+    latest.map(str::to_owned)
 }
 
 /// A new list came back: each run it last saw running and now sees completed hops its teammate's face

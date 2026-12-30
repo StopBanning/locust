@@ -76,7 +76,7 @@ fn acp_offers(agents: &[crate::acp_agents::AcpAgent], now: chrono::DateTime<chro
     }).collect()
 }
 
-fn missing(offers: &Offers, now: Instant, runtime: &str, model: &str) -> Option<String> {
+fn missing(offers: &Offers, now: Instant, runtime: &str, model: &str, shown: &str) -> Option<String> {
     if model.is_empty() || model == crate::models::ACCOUNT_DEFAULT || model.starts_with("own-") {
         return None;
     }
@@ -94,18 +94,19 @@ fn missing(offers: &Offers, now: Instant, runtime: &str, model: &str) -> Option<
         || runtime == "cursor" && crate::models::split_cursor_model_id(id).0 == model
         // `agy models` ends each name with its level; the list keeps the name and its levels apart.
         || runtime == "antigravity" && model.strip_prefix(id.as_str()).is_some_and(|level| level.starts_with('-')));
-    (!found).then(|| no_longer_offers(&list.agent, &model))
+    (!found).then(|| no_longer_offers(&list.agent, if shown.is_empty() { &model } else { shown }))
 }
 
 /// Said beside the box when the agent's own recent list has the model no more. Never a reason to refuse a send: the
 /// agent decides that. Claude Code and Codex are not asked about, for they run models they do not list. This read never
 /// launches an agent.
-pub fn missing_model(runtime: &str, model: &str) -> Option<String> {
+/// `shown` is the name the chip gives the model.
+pub fn missing_model(runtime: &str, model: &str, shown: &str) -> Option<String> {
     #[cfg(any(test, feature = "test-hooks"))]
-    if let Some(answer) = FIXTURE.with_borrow(|fixture| fixture.as_ref().map(|lists| missing(lists, Instant::now(), runtime, model))) {
+    if let Some(answer) = FIXTURE.with_borrow(|fixture| fixture.as_ref().map(|lists| missing(lists, Instant::now(), runtime, model, shown))) {
         return answer;
     }
-    missing(&crate::invariants::lock(&OFFERS), Instant::now(), runtime, model)
+    missing(&crate::invariants::lock(&OFFERS), Instant::now(), runtime, model, shown)
 }
 
 fn no_longer_offers(agent: &str, model: &str) -> String {
@@ -232,13 +233,14 @@ mod model_choice_tests {
         offers.acp.insert("acp_pebble".into(), offered(now, "Pebble", ["replacement".into()].into_iter()));
         for runtime in ["cursor", "opencode", "antigravity"] {
             let agent = crate::failure_words::runtime_display_name(runtime);
-            assert_eq!(missing(&offers, now, runtime, "old"), Some(format!("{agent} no longer offers old.")));
-            assert_eq!(missing(&offers, now, runtime, "replacement"), None);
+            assert_eq!(missing(&offers, now, runtime, "old", ""), Some(format!("{agent} no longer offers old.")));
+            assert_eq!(missing(&offers, now, runtime, "replacement", ""), None);
         }
-        assert_eq!(missing(&offers, now, "antigravity", "replacement-high"), None, "its level is part of the name");
-        assert_eq!(missing(&offers, now, "acp", "acp_pebble::old").as_deref(), Some("Pebble no longer offers old."));
-        assert_eq!(missing(&offers, now, "acp", "acp_other::old"), None);
-        assert_eq!(missing(&offers, now, "acp", "acp_pebble"), None);
+        assert_eq!(missing(&offers, now, "antigravity", "replacement-high", ""), None, "its level is part of the name");
+        assert_eq!(missing(&offers, now, "antigravity", "old", "Old One").as_deref(), Some("Antigravity no longer offers Old One."), "as the chip names it");
+        assert_eq!(missing(&offers, now, "acp", "acp_pebble::old", "").as_deref(), Some("Pebble no longer offers old."));
+        assert_eq!(missing(&offers, now, "acp", "acp_other::old", ""), None);
+        assert_eq!(missing(&offers, now, "acp", "acp_pebble", ""), None);
     }
 
     #[test]
@@ -255,11 +257,11 @@ mod model_choice_tests {
             ..Offers::default()
         };
         for runtime in ["codex", "cursor", "opencode", "claude", "copilot"] {
-            assert_eq!(missing(&offers, now, runtime, "old"), None, "{runtime}");
+            assert_eq!(missing(&offers, now, runtime, "old", ""), None, "{runtime}");
         }
-        assert_eq!(missing(&offers, now + CATALOG_TTL, "antigravity", "old"), None);
-        assert_eq!(missing(&offers, now, "antigravity", "account-default"), None);
-        assert_eq!(missing(&offers, now, "opencode", "own-my-model"), None);
+        assert_eq!(missing(&offers, now + CATALOG_TTL, "antigravity", "old", ""), None);
+        assert_eq!(missing(&offers, now, "antigravity", "account-default", ""), None);
+        assert_eq!(missing(&offers, now, "opencode", "own-my-model", ""), None);
     }
 
     #[test]

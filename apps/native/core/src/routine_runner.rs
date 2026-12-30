@@ -224,6 +224,8 @@ pub trait Host: Send + Sync {
         Ok(self.hook_ready(routine))
     }
     fn retire_hook_claim(&self, _routine: &str, _ids: &[String]) -> Result<(), String> { Ok(()) }
+    fn drop_waiting_calls(&self, _routine: &str) -> Result<(), String> { Ok(()) }
+    fn owns_waiting_calls(&self) -> Result<(), String> { Ok(()) }
     /// Where a routine was made (M15).
     fn home_of(&self, routine: &Value) -> Option<String> {
         routine["workspaceId"].as_str().map(str::to_owned)
@@ -481,7 +483,7 @@ impl RoutineRunner {
 
     pub fn recover(&self, request: &RecoveryRequest) -> Answer<()> {
         let mut inner = self.lock();
-        if !inner.host.arrival_owner() { return Ok(Err("Routines are owned by another Locust window.".into())); }
+        if !inner.host.arrival_owner() { return Ok(Err(crate::routine_hooks::RUN_BY_ANOTHER_WINDOW.into())); }
         inner.recover(request)
     }
 
@@ -499,7 +501,7 @@ impl RoutineRunner {
         folder_was_chosen: Option<&dyn Fn(&str) -> bool>,
     ) -> Answer<Begun> {
         let mut inner = self.lock();
-        if !inner.host.arrival_owner() { return Ok(Err("Routines are owned by another Locust window.".into())); }
+        if !inner.host.arrival_owner() { return Ok(Err(crate::routine_hooks::RUN_BY_ANOTHER_WINDOW.into())); }
         inner.run_with_inputs(routine_id, arrived, given, folder_was_chosen)
     }
 
@@ -1019,12 +1021,16 @@ impl Inner {
         }
         let id = text(&routine["routineId"]).to_owned();
         let attempt = text(&execution["attemptId"]).to_owned();
-        if self.host.requires_exact_arrivals() && execution.get("missionId").is_none() && execution["byHand"] != true
-            && matches!(request.decision, Decision::Keep | Decision::Abandon)
-            && (((execution["hook"] == true || routine["schedule"]["kind"] == "hook") && execution.get("arrivalLinkIds").is_none())
+        let exact = self.host.requires_exact_arrivals() && execution.get("missionId").is_none() && execution["byHand"] != true;
+        let unnamed_calls = (execution["hook"] == true || routine["schedule"]["kind"] == "hook") && execution.get("arrivalLinkIds").is_none();
+        if exact && request.decision == Decision::Abandon && unnamed_calls {
+            self.host.owns_waiting_calls()?;
+        }
+        if exact && request.decision == Decision::Keep
+            && (unnamed_calls
                 || (routine["schedule"]["kind"] == "files" && execution.get("arrivalFiles").is_none()))
         {
-            return Ok(Err("This may already have started. The old arrival receipt does not identify its files or calls; it cannot safely be cleared.".into()));
+            return Ok(Err("This may already have started, and Locust can't tell which call or file it was for. Check what it did, then abandon this attempt.".into()));
         }
         if matches!(request.decision, Decision::Keep | Decision::Abandon)
             && let Some(receipt) = execution.get("arrivalFiles")
@@ -1045,6 +1051,10 @@ impl Inner {
             }
             Decision::Abandon => {
                 self.routines.abandon(&id, &attempt)?;
+                if exact && unnamed_calls {
+                    // Only once the schedule is off for good. The look at the links closes this one too, if it cannot be now.
+                    let _ = self.host.drop_waiting_calls(&id);
+                }
                 // Put down: its copy goes with it. Nothing of it reached the folder.
                 if execution["inCopy"] == true && let Some(copies) = self.host.copies()
                     && copies.source_for(&id, &execution).is_ok()

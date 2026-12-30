@@ -191,6 +191,8 @@ fn job104_recovery_refusal_is_in_the_card_not_the_page() {
     assert_eq!(alert.role, "alert");
     assert_eq!(alert.text.as_deref(),
         Some("Could not record your decision. Reload routines and check the saved attempt before trying again."));
+    // shell.css:19023–19025: the red made for words, not the one for marks.
+    assert_eq!(alert.text_color, Some(crate::look::controls::Look::new(true).c("red-text")));
     assert!(rt.state.routines.error.is_empty());
     assert!(!element(&rt, "routine-keep-schedule-rt_fixture").focusable);
 }
@@ -244,7 +246,7 @@ fn job258_the_recovery_button_returns_after_a_refused_worker_answer() {
         std::thread::yield_now();
     }
     assert_eq!(element(&rt, "routine-recovery-error-rt_fixture").text.as_deref(),
-        Some("Routines are owned by another Locust window."));
+        Some("Another Locust window is running your routines. Do this there."));
     assert!(element(&rt, review).focusable, "review is no longer held by the refused answer");
     assert!(!element(&rt, keep).focusable, "review itself has been cleared");
     click(&mut rt, review);

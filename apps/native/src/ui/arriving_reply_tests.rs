@@ -53,7 +53,7 @@ impl Pair {
             pane.due=FAR;
             let worker=ledger::Session::new(folder.clone(),pane.conversation.conversation_id.clone().unwrap());
             let sent=next.items.clone();
-            rt.state.ledger_job.request((),move |()|Ok((worker,next,false,Vec::new())));
+            rt.state.ledger_job.request((),move |()|Ok((worker,next.into(),false,Vec::new())));
             let until=std::time::Instant::now()+std::time::Duration::from_secs(30);
             while rt.state.ledger_job.is_pending() {
                 assert!(std::time::Instant::now()<until,"the read did not finish");
@@ -71,6 +71,20 @@ impl Pair {
         let after=counts(&self.kept);
         self.same(what);
         (after.0-before.0,after.1-before.1)
+    }
+
+    /// As `read`, for words that build no finished row. The whole run is one program: a conversation another test starts
+    /// reaches every window's poll, and rightly builds its rows once. After that, two more reads have to build none.
+    fn quiet_read(&mut self,what:&str,words:&'static str)->usize {
+        let (hits,builds)=self.read(what,more(words));
+        if builds==0 { return hits; }
+        let mut least=usize::MAX;
+        for again in 1..3 {
+            let (hits,builds)=self.read(&format!("{what}, again {again}"),more(words));
+            assert_eq!(builds,0,"{what}: no finished row is built again");
+            least=least.min(hits);
+        }
+        least
     }
 
     /// What a big change leaves for the next frames (places told to the state, rows coming in) is over.
@@ -135,8 +149,7 @@ fn finished_rows_stay_as_they_are_while_only_the_arriving_words_change() {
     pair.settle();
     pair.read("the first words",more(" begins"));
     for n in 0..4 {
-        let (hits,builds)=pair.read(&format!("words {n}"),more(" and goes on"));
-        assert_eq!(builds,0,"words {n}: no finished row is built again");
+        let hits=pair.quiet_read(&format!("words {n}")," and goes on");
         assert!(hits>=7,"words {n}: the running turn's finished rows are kept, not only skipped: {hits}");
     }
     assert!(says(&pair.kept,"and goes on and goes on and goes on and goes on"),"the new words are on screen");
@@ -144,8 +157,7 @@ fn finished_rows_stay_as_they_are_while_only_the_arriving_words_change() {
     let tall=|pair:&Pair|pair.kept.state.prompt_rail.column_rect[3];
     let before=tall(&pair);
     for n in 0..4 {
-        let (hits,builds)=pair.read(&format!("line {n}"),more("\n\nAnother paragraph of it."));
-        assert_eq!(builds,0,"line {n}: no finished row is built again");
+        let hits=pair.quiet_read(&format!("line {n}"),"\n\nAnother paragraph of it.");
         assert!(hits>=7,"line {n}: {hits}");
     }
     assert!(tall(&pair)>before+60.0,"the conversation grew: {before} to {}",tall(&pair));
@@ -155,9 +167,8 @@ fn finished_rows_stay_as_they_are_while_only_the_arriving_words_change() {
     pair.settle();
     pair.read("the first words after leaving the box",more(" Now"));
     for n in 0..3 {
-        let (hits,builds)=pair.read(&format!("away from the box {n}"),more("\n\nAnd on."));
+        let hits=pair.quiet_read(&format!("away from the box {n}"),"\n\nAnd on.");
         assert!(!pair.kept.state.draft.focused,"the box has no cursor");
-        assert_eq!(builds,0,"away from the box {n}: no finished row is built again");
         assert!(hits>=7,"away from the box {n}: {hits}");
     }
     pair.both(|rt|press(rt,"composer"));
@@ -255,4 +266,82 @@ fn a_press_while_words_arrive_still_changes_the_row_it_is_in() {
     pair.both(|rt|{ rt.key(rune::Key::Text("x".into()).into()); rt.frame(TICK); });
     pair.same("a letter is typed");
     pair.read("words after the letter",more(" more"));
+}
+
+/// One window follows the record as the app does, a few words at a time; the other reads the whole file every time.
+/// They show the same after every read, also when the rows on screen changed while a read was under way.
+#[test]
+fn words_read_a_few_at_a_time_show_what_a_whole_read_shows() {
+    use serde_json::{Value,json};
+    use std::io::Write as _;
+    let mut pair=Pair::open(2);
+    let folder=pair.dirs.0.join("electron/mission-ledger");
+    let id=pair.kept.state.ledger.as_ref().unwrap().conversation.conversation_id.clone().unwrap();
+    let path=folder.join(format!("{id}.jsonl"));
+    let head=json!({"schemaVersion":27,"recordType":"mission.created","metadata":{"missionId":id,"prompt":"Tell me about it.",
+        "runtime":"codex","model":"sample","createdAt":"2026-01-01T00:00:00Z"}});
+    std::fs::write(&path,format!("{head}\n")).unwrap();
+    let mut sequence=0;
+    let mut write=|kind:&str,payload:Value| {
+        sequence+=1;
+        let line=json!({"schemaVersion":27,"recordType":"mission.event","event":{"sequence":sequence,
+            "occurredAt":"2026-01-01T00:00:01Z","type":kind,"payload":payload}});
+        writeln!(std::fs::OpenOptions::new().append(true).open(&path).unwrap(),"{line}").unwrap();
+    };
+    let words=|text:&str|json!({"itemId":"answer","operation":"append","text":text,"final":false});
+    let fresh=||ledger::Session::new(folder.clone(),id.clone())
+        .with_headless_replay(Some("2026-01-01T00:03:00Z".parse().unwrap()),true).with_history_projection();
+    let mut follower=Some(fresh());
+    // `moved`: what the window did to its rows after the read began. Returns whether only words were sent.
+    let mut read=|pair:&mut Pair,what:&str,moved:Option<fn(&mut State)>|->bool {
+        let mut few=false;
+        for whole in [false,true] {
+            let rt=if whole {&mut pair.cold} else {&mut pair.kept};
+            let mut worker=if whole {fresh()} else {follower.take().unwrap()};
+            let update=if whole {worker.poll().unwrap().into()} else {worker.poll_update(false).unwrap()};
+            if !whole { few=!matches!(update,ledger::SnapshotUpdate::Full(_)); }
+            if let Some(moved)=moved { rt.update(move |s,_|moved(s)); }
+            rt.state.ledger.as_mut().unwrap().due=FAR;
+            rt.state.ledger_job.request((),move |()|Ok((worker,update,false,Vec::new())));
+            let until=std::time::Instant::now()+std::time::Duration::from_secs(30);
+            while rt.state.ledger_job.is_pending() {
+                assert!(std::time::Instant::now()<until,"the read did not finish");
+                std::thread::yield_now();
+            }
+            rt.woken();
+            rt.frame(TICK);
+            let pane=rt.state.ledger.as_mut().unwrap();
+            pane.due=FAR;
+            if !whole { follower=Some(pane.worker.take().expect("the reader comes back")); }
+        }
+        let shown=|rt:&rune::Runtime<State>|{let pane=rt.state.ledger.as_ref().unwrap(); (pane.items.clone(),pane.snapshot.clone())};
+        let (kept,cold)=(shown(&pair.kept),shown(&pair.cold));
+        assert_eq!(kept.0,cold.0,"{what}: the rows");
+        assert!(kept.1==cold.1,"{what}: the facts");
+        pair.settle();
+        pair.same(what);
+        few
+    };
+    write("tool.started",json!({"itemId":"read","name":"Read","command":"notes.md"}));
+    write("tool.completed",json!({"itemId":"read","output":"Done"}));
+    write("message.delta",words("The answer"));
+    assert!(!read(&mut pair,"the first read",None));
+    for (n,text) in [" goes on"," and on","\n\n- with a list"," sk-abcdefg","hijklmnopqrstu"," and ends."].into_iter().enumerate() {
+        write("message.delta",words(text));
+        assert!(read(&mut pair,&format!("words {n}"),None),"words {n}: the turn above was not read again");
+    }
+    assert!(says(&pair.kept,"[redacted]") && !says(&pair.kept,"hijklmnop"));
+    assert!(read(&mut pair,"nothing new",None));
+    let hidden:fn(&mut State)=|s|{ s.ledger.as_mut().unwrap().items.clear(); };
+    let reopened:fn(&mut State)=|s|{ let pane=s.ledger.as_mut().unwrap(); pane.items.clear(); pane.snapshot=Default::default(); };
+    for (what,moved) in [("rows hidden",hidden),("opened again",reopened)] {
+        write("message.delta",words(" More"));
+        assert!(read(&mut pair,what,Some(moved)));
+        assert!(read(&mut pair,what,Some(moved)),"nothing new, and nothing on screen");
+        assert!(says(&pair.kept,"and ends. More"));
+    }
+    write("message.delta",json!({"itemId":"answer","operation":"replace","text":"Another answer","final":false}));
+    assert!(read(&mut pair,"replaced",None));
+    write("message.delta",json!({"itemId":"answer","operation":"append","text":".","final":true}));
+    assert!(!read(&mut pair,"finished",None));
 }

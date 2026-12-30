@@ -194,8 +194,8 @@ fn the_index_is_electrons_word_for_word() {
             .also_known_as
             .iter()
             .filter(|(h, _)| *h != "Reply font")
-            // Nor the two code fonts Electron does not offer.
-            .map(|(h, w)| ((*h).to_owned(), w.iter().filter(|w| !matches!(**w, "jetbrains mono" | "atkinson hyperlegible mono")).map(|w| (*w).to_owned()).collect()))
+            // Nor the two code fonts Electron does not offer, and Cursor's new name.
+            .map(|(h, w)| ((*h).to_owned(), w.iter().filter(|w| !matches!(**w, "jetbrains mono" | "atkinson hyperlegible mono" | "grok build")).map(|w| (*w).to_owned()).collect()))
             .collect();
         ours.sort();
         assert_eq!(ours, words, "{id}: the words each heading is also known by");
@@ -213,4 +213,14 @@ fn a_search_two_headings_answer_lands_on_the_first_of_them() {
     type_search(&mut rt, "face");
     assert!(below_pane_top(&rt, answers[0]).abs() < 1.0, "{} at the top", answers[0]);
     assert!(below_pane_top(&rt, answers[1]).abs() > 1.0, "not {}", answers[1]);
+}
+
+/// Cursor goes by Grok Build now, and the row in Locust keeps the name of the program it runs.
+#[test]
+fn a_search_for_cursors_new_name_finds_the_agents() {
+    let found = SETTINGS_PAGES.iter().filter(|page| !crate::settings_pages::matched_headings(page, "Grok").is_empty()).count();
+    assert_eq!(found, 1);
+    let mut rt = window(SettingsPageId::Appearance);
+    type_search(&mut rt, "Grok");
+    assert!(rt.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some("AI agents & accounts")));
 }

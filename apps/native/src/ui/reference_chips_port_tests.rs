@@ -401,3 +401,80 @@ fn job253_removing_one_reference_does_not_remove_a_second_windows_addition() {
     assert_eq!(after,vec![before[1].clone()],"Remove may drop only the chip that was pressed");
     assert!(extra.is_dir());
 }
+
+// Job 259: ReferenceChips.tsx:94–97, shell.css:9149–9156,21845–21875.
+// The disabled controls must stay readable (muted words, not a faded pill),
+// while remaining unavailable to both pointer and keyboard.
+fn light_reference_choices_unavailable(s: &mut State) {
+    crate::scenes::references_light_scene(s);
+    s.reference_work.load_failed = true;
+}
+
+fn light_reference_add_unavailable(s: &mut State) {
+    light_reference_choices_unavailable(s);
+    s.reference_work.github = true;
+}
+
+#[inline(never)]
+fn drawn_unavailable_reference_words(scene: &str, controls: &[(&str, &str)]) {
+    const SCENES: &[(&str, fn(&mut State))] = &[
+        ("reference-choices-unavailable", light_reference_choices_unavailable),
+        ("reference-add-unavailable", light_reference_add_unavailable),
+    ];
+    let fixture = Fixture::read();
+    let png = fixture.0.join("reference-contrast.png");
+    let tree_path = fixture.0.join("reference-contrast.json");
+    crate::picture_render(SCENES, vec![
+        "--scene".into(), scene.into(), "--theme".into(), "light".into(),
+        "--size".into(), "1240x860".into(), "--scale".into(), "1".into(),
+        "--at".into(), "1".into(), "--snap".into(), png.to_string_lossy().into_owned(),
+        "--tree".into(), tree_path.to_string_lossy().into_owned(),
+    ]);
+    let image = rune::text::pixel_compare::Image::read_png(&png).expect("actual rendered image");
+    let tree: serde_json::Value = serde_json::from_slice(&std::fs::read(tree_path).unwrap()).unwrap();
+    let elements = tree["elements"].as_array().unwrap();
+    let luminance = |rgb: [u8;3]| {
+        let c = rgb.map(|v| {
+            let v=f64::from(v)/255.0;
+            if v<=0.04045 {v/12.92} else {((v+0.055)/1.055).powf(2.4)}
+        });
+        0.2126*c[0]+0.7152*c[1]+0.0722*c[2]
+    };
+    for (key, words) in controls {
+        let button = elements.iter().find(|e| e["key"]==*key).expect("actual button");
+        assert_eq!(button["role"], "button");
+        assert_eq!(button["focusable"], false);
+        let prefix = format!("{}/", button["path"].as_str().unwrap());
+        let label = elements.iter().find(|e| e["text"]==*words
+            && e["path"].as_str().is_some_and(|p| p.starts_with(&prefix)))
+            .expect("actual button words");
+        let rect: [f64;4] = std::array::from_fn(|i| label["rect"][i].as_f64().unwrap());
+        let (x0,y0)=(rect[0].ceil().max(0.0) as usize,rect[1].ceil().max(0.0) as usize);
+        let x1=(rect[0]+rect[2]).floor().min(image.width as f64) as usize;
+        let y1=(rect[1]+rect[3]).floor().min(image.height as f64) as usize;
+        assert!(x1>x0 && y1>y0, "{key}: words on screen");
+        let mut colors=std::collections::HashMap::<[u8;3],usize>::new();
+        for y in y0..y1 { for x in x0..x1 {
+            let at=(y*image.width as usize+x)*3;
+            *colors.entry([image.rgb[at],image.rgb[at+1],image.rgb[at+2]]).or_default()+=1;
+        }}
+        let bg=*colors.iter().max_by_key(|(_,n)|**n).unwrap().0;
+        let fg=*colors.keys().min_by(|a,b| luminance(**a).total_cmp(&luminance(**b))).unwrap();
+        let contrast=(luminance(bg)+0.05)/(luminance(fg)+0.05);
+        assert!(contrast>=4.5, "{key}: actual drawn words {fg:?} on {bg:?} only {contrast:.3}:1");
+        assert!(fg.iter().zip([95,101,99]).all(|(&v,w)|v.abs_diff(w)<=8),
+            "{key}: actual darkest word ink {fg:?} must use muted text, not the enabled chip ink");
+    }
+}
+
+#[test]
+fn unavailable_reference_choices_have_readable_drawn_light_words() {
+    drawn_unavailable_reference_words("reference-choices-unavailable",
+        &[("reference-add-folder","Folder on this computer"),("reference-github","GitHub repository")]);
+}
+
+#[test]
+fn unavailable_reference_add_has_readable_drawn_light_words() {
+    drawn_unavailable_reference_words("reference-add-unavailable",
+        &[("reference-add-repository","Add repository")]);
+}

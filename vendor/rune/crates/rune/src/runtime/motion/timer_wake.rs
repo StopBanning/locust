@@ -112,9 +112,10 @@ impl<S: 'static> Runtime<S> {
             && self.surfaces.is_empty() && !self.steps_frames()
     }
 
-    /// The last poll asked for the next frame (`wake_after(ZERO)`, due at once): it steps
-    /// something every frame.
-    fn steps_frames(&self) -> bool {
+    /// A request due at once (`wake_after(ZERO)` or `paint_after(ZERO)`): the poll
+    /// explicitly asked the host for the next frame.
+    pub(crate) fn steps_frames(&self) -> bool {
         self.wake_deadlines.first().is_some_and(|t| *t <= self.clock)
+            || self.paint_deadlines.first().is_some_and(|t| *t <= self.clock)
     }
 }

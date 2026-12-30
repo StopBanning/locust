@@ -9,7 +9,7 @@ pub(super) fn missing_composer_model(s: &State) -> Option<String> {
     }
     let target = composer_target(s)?;
     let (runtime, model, account, _) = thread_view::route_on_the_chip(s, &target);
-    account.is_none().then(|| locust_core::model_lists::missing_model(&runtime, &model)).flatten()
+    account.is_none().then(|| locust_core::model_lists::missing_model(&runtime, &model, &thread_view::model_on_the_chip(s, &target))).flatten()
 }
 
 pub(super) fn choose_model(s: &mut State, tx: &mut Tx, id: String) {

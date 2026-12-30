@@ -82,13 +82,13 @@ pub(crate) enum UnixBirth {
     Mac { seconds: u64, micros: u64 },
 }
 impl UnixBirth {
-    fn suffix(&self) -> String {
+    pub(crate) fn suffix(&self) -> String {
         match self {
             Self::Linux { mark } => format!("l{mark:016x}"),
             Self::Mac { seconds, micros } => format!("m{seconds}-{micros}"),
         }
     }
-    fn parse(s: &str) -> Option<Self> {
+    pub(crate) fn parse(s: &str) -> Option<Self> {
         if let Some(s) = s.strip_prefix('l') {
             (s.len()==16 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
                 .then(|| u64::from_str_radix(s, 16).ok()).flatten().map(|mark| Self::Linux { mark })
@@ -99,7 +99,7 @@ impl UnixBirth {
             (seconds != 0 && micros < 1_000_000).then_some(Self::Mac { seconds, micros })
         }
     }
-    fn different(&self, other: &Self) -> bool {
+    pub(crate) fn different(&self, other: &Self) -> bool {
         std::mem::discriminant(self)==std::mem::discriminant(other) && self != other
     }
 }
@@ -112,21 +112,62 @@ fn linux_birth(boot: &str, ticks: u64) -> UnixBirth {
 }
 
 #[cfg(target_os = "linux")]
+pub(crate) fn boot_id() -> Option<&'static str> {
+    static BOOT: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    BOOT.get_or_init(|| {
+        boot_uuid(&std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?)
+    })
+    .as_deref()
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn boot_id() -> Option<&'static str> {
+    static BOOT: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    BOOT.get_or_init(|| {
+        let mut bytes = [0u8; 64];
+        let mut len = bytes.len();
+        // SAFETY: sysctl writes at most the supplied length into bytes.
+        let result = unsafe {
+            libc::sysctlbyname(
+                c"kern.bootsessionuuid".as_ptr(),
+                bytes.as_mut_ptr().cast(),
+                &mut len,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if result != 0 {
+            return None;
+        }
+        let uuid = std::str::from_utf8(bytes.get(..len)?.strip_suffix(&[0])?).ok()?;
+        boot_uuid(uuid)
+    })
+    .as_deref()
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub(crate) fn boot_id() -> Option<&'static str> {
+    None
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn boot_uuid(value: &str) -> Option<String> {
+    let hex = value.trim().replace('-', "");
+    (hex.len() == 32 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| hex.to_ascii_lowercase())
+}
+
+#[cfg(target_os = "linux")]
 pub(crate) fn unix_birth(pid:u32) -> Option<UnixBirth> {
     if pid==0 {return None;}
-    static BOOT: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
-    let boot=BOOT.get_or_init(|| {
-        let value=std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
-        let hex=value.trim().replace('-', "");
-        (hex.len()==32 && hex.bytes().all(|b| b.is_ascii_hexdigit())).then(|| hex.to_ascii_lowercase())
-    }).as_ref()?.clone();
+    let boot = boot_id()?;
     let stat=std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     // The comm field is parenthesized and may itself contain spaces or ')'.
     // Field 22 follows the last ')' by nineteen intervening fields.
     let (head,tail)=stat.rsplit_once(')')?;
     if !head.starts_with(&format!("{pid} (")) {return None;}
     let ticks=tail.split_whitespace().nth(19)?.parse().ok()?;
-    Some(linux_birth(&boot,ticks))
+    Some(linux_birth(boot,ticks))
 }
 
 #[cfg(target_os = "macos")]

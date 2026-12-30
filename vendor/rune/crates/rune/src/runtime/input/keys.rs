@@ -47,6 +47,8 @@ impl<S: 'static> Runtime<S> {
         }
         if let Some(f) = self.focused_input().and_then(|input| input.key.clone()) {
             if Tx::took(f(states!(self), ev, one), one) {
+                // A textarea's custom Return handler can insert a line itself.
+                self.caret_follow |= self.focused_index().and_then(|i| self.textarea_frame(i)).is_some();
                 crate::runtime::cx::non_text_edit();
                 return true;
             }

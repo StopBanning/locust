@@ -1907,6 +1907,16 @@ fn section_inner(s: &State, p: &Palette, for_home: bool, more: Option<El>) -> El
                 && s.agents_install.id.as_deref() == Some(f.id.as_str()) {
                 words = words.child(install_detail(s, &l, &f, command, for_home));
             }
+        } else if status.tag == "NOT INSTALLED" && let Some(line) = agents::by_hand_line(&f.id) {
+            let key = format!("agents-copy-line-{}", f.id);
+            if for_home {
+                // One line high like every row there: the line itself is in the hint, and in Settings.
+                row_action = Some(home_quiet_action(s, &l, key, "Copy install line", false)
+                    .help(format!("Paste it in a terminal: {line}"))
+                    .on_press_tx(move |_s: &mut State, tx| crate::reply_actions::request_copy(tx, line.to_owned())));
+            } else {
+                words = words.child(copy_line(&l, key, line.to_owned()));
+            }
         } else if for_home && status.tag == "NOT INSTALLED"
             && let Some(agents::RuntimeInstallFacts { install: agents::RuntimeInstall::Vendor(url), .. }) =
                 agents::runtime_install_facts(&f.id)

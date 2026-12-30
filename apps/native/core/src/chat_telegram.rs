@@ -2,11 +2,12 @@
 //! `sendMessage` with HTML and plain-text fallback, inline keyboards, and token verification via `getMe`/`getWebhookInfo`.
 
 use crate::chat_apps::{ChatAppBot, ChatAppCode, ChatAppId, ChatAppLink};
-use crate::chat_http::{HttpClient, HttpRequest};
+use crate::chat_http::{HttpClient, HttpRequest, HttpResponse};
 use crate::chat_link::{
     ChatApp, ChatBot, ChatCommand, ChatEvents, ChatIncoming, ChatLink, ChatLinkOptions, ChatPress, ChatSendExtra,
     ChatTransport, ChatWords, ParsedCommand, TokenInput, create_chat_link, random_base64url,
 };
+use crate::chat_sleep::{Retry, SAMPLE_EVERY, SleepCheck, SleepGap, TELEGRAM_GRACE};
 use crate::chat_telegram_fmt::{
     TELEGRAM_MESSAGE_MAX, answer_messages, is_telegram_token, parsed_command, plain_of, telegram_escape, telegram_whole,
 };
@@ -14,7 +15,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const TELEGRAM_FILE: &str = "telegram.json";
 pub const TELEGRAM_API: &str = "https://api.telegram.org";
@@ -40,28 +41,27 @@ fn telegram_call(
     body: Value,
     timeout_secs: u64,
 ) -> Result<Value, TelegramError> {
-    let base = opts
-        .api
-        .as_ref()
-        .map(|f| f())
-        .unwrap_or_else(|| TELEGRAM_API.to_owned());
-    let base = base.trim_end_matches('/');
-    let url = format!("{base}/bot{token}/{method}");
-    let resp = opts
-        .http
-        .send(HttpRequest {
-            method: "POST".into(),
-            url,
-            headers: vec![("content-type".into(), "application/json".into())],
-            body: Some(body.to_string().into_bytes()),
-            timeout_secs,
-        })
-        .map_err(|_| TelegramError {
-            code: 0,
-            description: "Telegram could not be reached.".into(),
-            retry_after: None,
-        })?;
+    telegram_response(opts.http.send(telegram_request(opts, token, method, body, timeout_secs)))
+}
 
+fn telegram_request(opts: &TelegramOptions, token: &str, method: &str, body: Value, timeout_secs: u64) -> HttpRequest {
+    let base = opts.api.as_ref().map(|f| f()).unwrap_or_else(|| TELEGRAM_API.to_owned());
+    let base = base.trim_end_matches('/');
+    HttpRequest {
+        method: "POST".into(),
+        url: format!("{base}/bot{token}/{method}"),
+        headers: vec![("content-type".into(), "application/json".into())],
+        body: Some(body.to_string().into_bytes()),
+        timeout_secs,
+    }
+}
+
+fn telegram_response(response: Result<HttpResponse, String>) -> Result<Value, TelegramError> {
+    let resp = response.map_err(|_| TelegramError {
+        code: 0,
+        description: "Telegram could not be reached.".into(),
+        retry_after: None,
+    })?;
     let data: Option<Value> = serde_json::from_slice(&resp.body).ok();
     if let Some(ref v) = data {
         if v["ok"] == true {
@@ -128,74 +128,240 @@ fn is_parse_error(desc: &str) -> bool {
     lower.contains("entit") || lower.contains("tag") || lower.contains("parse")
 }
 
+/// How long new messages wait after the disk refused to keep the place in the chat.
+const PLACE_UNSAVED_MS: u64 = 5_000;
+
+#[derive(Default)]
+struct PollAttempt {
+    result: Mutex<PollResult>,
+    wake: Condvar,
+}
+
+#[derive(Default)]
+struct PollResult {
+    interrupted: bool,
+    response: Option<Result<HttpResponse, String>>,
+}
+
+impl PollAttempt {
+    fn interrupt(&self) {
+        crate::invariants::lock(&self.result).interrupted = true;
+        self.wake.notify_all();
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    fn finish(&self, response: Result<HttpResponse, String>) {
+        crate::invariants::lock(&self.result).response = Some(response);
+        self.wake.notify_all();
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    fn wait(&self, until_interrupted: bool) -> Option<Result<HttpResponse, String>> {
+        let state = crate::invariants::lock(&self.result);
+        let mut state = self.wake.wait_while(state, |state| {
+            state.response.is_none() && !(until_interrupted && state.interrupted)
+        }).unwrap_or_else(|e| e.into_inner());
+        state.response.take()
+    }
+}
+
+#[derive(Default)]
+struct PollState {
+    active: Option<Arc<PollAttempt>>,
+    retry: Option<Retry>,
+    waking_until: Option<Instant>,
+}
+
+// Only getUpdates needs to be cancelled. Keep the shared HTTP client for all
+// other requests, including answers, whose delivery could be unknown.
+#[cfg(target_os = "macos")]
+mod mac_poll {
+    use super::*;
+    use block2::RcBlock;
+    use objc2::rc::Retained;
+    use objc2_foundation::{
+        NSData, NSError, NSHTTPURLResponse, NSMutableURLRequest, NSString, NSURL,
+        NSURLResponse, NSURLSession, NSURLSessionConfiguration,
+    };
+
+    pub(super) fn session() -> Retained<NSURLSession> {
+        let config = NSURLSessionConfiguration::ephemeralSessionConfiguration();
+        NSURLSession::sessionWithConfiguration(&config)
+    }
+
+    pub(super) fn send(session: &NSURLSession, req: HttpRequest, poll: &Arc<PollAttempt>) -> Result<HttpResponse, String> {
+        let url = NSURL::URLWithString(&NSString::from_str(&req.url)).ok_or("invalid poll URL")?;
+        let request = NSMutableURLRequest::requestWithURL(&url);
+        request.setHTTPMethod(&NSString::from_str(&req.method));
+        request.setTimeoutInterval(req.timeout_secs as f64);
+        for (key, value) in req.headers {
+            request.setValue_forHTTPHeaderField(Some(&NSString::from_str(&value)), &NSString::from_str(&key));
+        }
+        if let Some(body) = req.body {
+            request.setHTTPBody(Some(&NSData::with_bytes(&body)));
+        }
+
+        let completion = poll.clone();
+        let block = RcBlock::new(move |data: *mut NSData, resp: *mut NSURLResponse, err: *mut NSError| {
+            let answer = if !err.is_null() || resp.is_null() {
+                Err("Telegram poll ended without a response".into())
+            } else {
+                let status = unsafe { &*resp }.downcast_ref::<NSHTTPURLResponse>().map_or(0, |r| r.statusCode() as u16);
+                let body = if data.is_null() { Vec::new() } else { unsafe { &*data }.to_vec() };
+                Ok(HttpResponse { status, headers: Vec::new(), body })
+            };
+            completion.finish(answer);
+        });
+        if crate::invariants::lock(&poll.result).interrupted {
+            return Err("Telegram poll was interrupted".into());
+        }
+        let task = unsafe { session.dataTaskWithRequest_completionHandler(&request, &block) };
+        task.resume();
+        if let Some(answer) = poll.wait(true) {
+            return answer;
+        }
+        task.cancel();
+        // Do not start a replacement while the old request is still active.
+        let _ = poll.wait(false);
+        Err("Telegram poll was interrupted".into())
+    }
+}
+
 struct TelegramTransport {
     token: String,
     options: TelegramOptions,
     events: Arc<dyn ChatEvents>,
     stop_flag: Arc<AtomicBool>,
-    stop_state: Mutex<bool>,
+    poll_state: Mutex<PollState>,
     stop_wake: Condvar,
+    sleep: Mutex<SleepCheck>,
     #[cfg(test)]
     wait_wakes: std::sync::atomic::AtomicUsize,
 }
 
 impl TelegramTransport {
-    fn start(token: String, options: TelegramOptions, events: Arc<dyn ChatEvents>) -> Arc<Self> {
+    fn start(token: String, options: TelegramOptions, events: Arc<dyn ChatEvents>, native_poll: bool) -> Arc<Self> {
         let stop_flag = Arc::new(AtomicBool::new(false));
         let transport = Arc::new(Self {
             token,
             options,
             events,
             stop_flag,
-            stop_state: Mutex::new(false),
+            poll_state: Mutex::new(PollState::default()),
             stop_wake: Condvar::new(),
+            sleep: Mutex::new(SleepCheck::start()),
             #[cfg(test)]
             wait_wakes: std::sync::atomic::AtomicUsize::new(0),
         });
+        let watch = transport.clone();
+        std::thread::spawn(move || {
+            let mut state = crate::invariants::lock(&watch.poll_state);
+            while !watch.stop_flag.load(Ordering::SeqCst) {
+                state = watch.stop_wake.wait_timeout(state, SAMPLE_EVERY).unwrap_or_else(|e| e.into_inner()).0;
+                drop(state);
+                watch.check_for_sleep();
+                state = crate::invariants::lock(&watch.poll_state);
+            }
+        });
         let t = transport.clone();
-        std::thread::spawn(move || t.poll_loop());
+        std::thread::spawn(move || {
+            #[cfg(target_os = "macos")]
+            if native_poll {
+                let session = mac_poll::session();
+                t.poll_loop(|request, poll| mac_poll::send(&session, request, poll));
+                session.finishTasksAndInvalidate();
+                return;
+            }
+            let _ = native_poll;
+            t.poll_loop(|request, _| t.options.http.send(request));
+        });
         transport
     }
 
-    /// Sleep for `ms` unless stopped; returns `true` when stopped early.
-    fn wait_backoff(&self, ms: u64) -> bool {
-        let deadline = std::time::Instant::now() + Duration::from_millis(ms);
-        let mut stopped = self.stop_state.lock().unwrap_or_else(|e| e.into_inner());
-        loop {
-            #[cfg(test)]
-            self.wait_wakes.fetch_add(1, Ordering::Relaxed);
-            if *stopped || self.stop_flag.load(Ordering::SeqCst) {
-                return true;
-            }
-            let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) else {
-                return false;
-            };
-            if left.is_zero() {
-                return false;
-            }
-            stopped = self
-                .stop_wake
-                .wait_timeout(stopped, left)
-                .unwrap_or_else(|e| e.into_inner())
-                .0;
+    fn check_for_sleep(&self) {
+        let gap = crate::invariants::lock(&self.sleep).slept();
+        if let Some(gap) = gap {
+            self.after_sleep(Instant::now(), gap);
         }
     }
 
-    fn poll_loop(&self) {
+    fn after_sleep(&self, now: Instant, gap: SleepGap) {
+        if !self.events.may_reconnect() {
+            return;
+        }
+        {
+            let mut state = crate::invariants::lock(&self.poll_state);
+            if self.stop_flag.load(Ordering::SeqCst) {
+                return;
+            }
+            let at = now + TELEGRAM_GRACE;
+            state.waking_until = Some(at);
+            if let Some(retry) = &mut state.retry {
+                retry.after_sleep(at);
+            }
+            if let Some(poll) = &state.active {
+                poll.interrupt();
+            }
+        }
+        self.events.reconnecting(gap);
+        self.stop_wake.notify_all();
+    }
+
+    fn next_poll(&self) -> Option<(Arc<PollAttempt>, bool)> {
+        let mut state = crate::invariants::lock(&self.poll_state);
+        loop {
+            #[cfg(test)]
+            self.wait_wakes.fetch_add(1, Ordering::Relaxed);
+            if self.stop_flag.load(Ordering::SeqCst) {
+                return None;
+            }
+            let next = state.retry.as_ref().map(|retry| retry.at).max(state.waking_until);
+            let left = next.map_or(Duration::ZERO, |at| at.saturating_duration_since(Instant::now()));
+            if left.is_zero() {
+                state.retry = None;
+                let poll = Arc::new(PollAttempt::default());
+                state.active = Some(poll.clone());
+                return Some((poll, state.waking_until.is_some()));
+            }
+            state = self.stop_wake.wait_timeout(state, left).unwrap_or_else(|e| e.into_inner()).0;
+        }
+    }
+
+    fn back_off(&self, ms: u64, service_wait: bool) {
+        let mut state = crate::invariants::lock(&self.poll_state);
+        state.retry = Some(Retry { at: Instant::now() + Duration::from_millis(ms), service_wait });
+    }
+
+    fn poll_loop(&self, send: impl Fn(HttpRequest, &Arc<PollAttempt>) -> Result<HttpResponse, String>) {
         let poll_seconds = self.options.poll_seconds.unwrap_or(25);
         let mut backoff_ms = 2_000u64;
         let mut first = true;
 
-        while !self.stop_flag.load(Ordering::SeqCst) {
+        while let Some((poll, waking)) = self.next_poll() {
+            if !self.events.may_reconnect() { break; }
             let step = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let mut body = json!({
-                    "timeout": if first { 0 } else { poll_seconds },
+                    "timeout": if first || waking { 0 } else { poll_seconds },
                     "allowed_updates": ["message", "callback_query"],
                 });
-                if let Some(offset) = self.events.offset() {
+                let offset = self.events.offset();
+                if let Some(offset) = offset {
                     body["offset"] = json!(offset);
                 }
-                match telegram_call(&self.options, &self.token, "getUpdates", body, poll_seconds + 20) {
+                let request = telegram_request(&self.options, &self.token, "getUpdates", body, poll_seconds + 20);
+                let reply = telegram_response(send(request, &poll));
+                self.check_for_sleep();
+                let mut state = crate::invariants::lock(&self.poll_state);
+                let interrupted = crate::invariants::lock(&poll.result).interrupted;
+                state.active = None;
+                if interrupted && !matches!(&reply, Err(err) if err.code == 401 || err.code == 404) {
+                    return false;
+                }
+                if reply.is_ok() {
+                    state.waking_until = None;
+                }
+                drop(state);
+                match reply {
                     Ok(updates_val) => {
                         if self.stop_flag.load(Ordering::SeqCst) {
                             return true;
@@ -204,24 +370,31 @@ impl TelegramTransport {
                         self.events.connected();
                         backoff_ms = 2_000;
                         if let Some(updates) = updates_val.as_array() {
-                            if !updates.is_empty() {
-                                let max_id = updates.iter().filter_map(|u| u["update_id"].as_i64()).max().unwrap_or(0);
-                                self.events.set_offset(max_id + 1);
-                                for one in updates {
+                            let id_of = |update: &Value| {
+                                update["update_id"].as_i64().filter(|id| offset.is_none_or(|offset| *id >= offset))
+                            };
+                            // Electron moves its place past the whole batch first. Here it moves with each one, as it is
+                            // handed over: closing Locust halfway leaves the rest to be read again, and what may have
+                            // started a turn never is.
+                            let mut updates: Vec<(i64, &Value)> = updates.iter().filter_map(|one| Some((id_of(one)?, one))).collect();
+                            updates.sort_by_key(|(id, _)| *id);
+                            updates.dedup_by_key(|(id, _)| *id);
+                            {
+                                for (id, one) in updates {
                                     if self.stop_flag.load(Ordering::SeqCst) {
                                         return true;
                                     }
-                                    // Offset already moved past this batch, so a panic handling one update
-                                    // costs only that update and never replays it or stops later messages.
-                                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                    let next = id.saturating_add(1);
+                                    // A panic handling one update costs only that update, and never stops later ones.
+                                    let handed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                                         if one["message"].is_object() {
-                                            self.events.message(incoming_of(&one["message"]));
+                                            self.events.message_at(incoming_of(&one["message"]), next)
                                         } else if one["callback_query"].is_object() {
                                             let q = &one["callback_query"];
                                             let qid = q["id"].as_str().unwrap_or("").to_owned();
                                             let opts = self.options.clone();
                                             let tok = self.token.clone();
-                                            self.events.press(ChatPress {
+                                            self.events.press_at(ChatPress {
                                                 from: q["from"]["id"].as_i64().map(|n| n.to_string()).unwrap_or_default(),
                                                 place: q["message"]["chat"]["id"].as_i64().map(|n| n.to_string()).unwrap_or_default(),
                                                 message: q["message"]["message_id"].as_i64().map(|n| n.to_string()).unwrap_or_default(),
@@ -233,9 +406,23 @@ impl TelegramTransport {
                                                     }
                                                     let _ = telegram_call(&opts, &tok, "answerCallbackQuery", b, 10);
                                                 }),
-                                            });
+                                            }, next)
+                                        } else {
+                                            true
                                         }
                                     }));
+                                    if self.stop_flag.load(Ordering::SeqCst) {
+                                        return true;
+                                    }
+                                    if matches!(handed, Ok(false)) {
+                                        // It and the rest are asked for again, once the disk takes the place after it.
+                                        self.events.trouble("Locust could not save its place in this chat, so new messages wait. It keeps trying.", false);
+                                        self.back_off(PLACE_UNSAVED_MS, false);
+                                        return false;
+                                    }
+                                    if self.events.offset().is_none_or(|at| at < next) {
+                                        self.events.set_offset(next);
+                                    }
                                 }
                             }
                         }
@@ -246,6 +433,7 @@ impl TelegramTransport {
                             return true;
                         }
                         if err.code == 401 || err.code == 404 {
+                            self.stop();
                             self.events.trouble(
                                 "Telegram no longer takes this bot\u{2019}s token. Paste a new one from @BotFather.",
                                 true,
@@ -257,35 +445,41 @@ impl TelegramTransport {
                         } else {
                             "Telegram could not be reached. Locust keeps trying."
                         };
-                        self.events.trouble(msg, false);
-                        let wait_ms = if err.code == 409 { 30_000 } else { backoff_ms };
-                        if self.wait_backoff(wait_ms) {
-                            return true;
+                        if err.code != 0 || crate::invariants::lock(&self.poll_state).waking_until.is_none() {
+                            self.events.trouble(msg, false);
                         }
+                        let wait_ms = if err.code == 409 { 30_000 } else { backoff_ms };
+                        self.back_off(wait_ms, err.code == 409);
                         backoff_ms = (backoff_ms * 2).min(60_000);
                         false
                     }
                 }
             }));
+            crate::invariants::lock(&self.poll_state).active = None;
             match step {
-                Ok(true) => return,
+                Ok(true) => break,
                 Ok(false) => {}
                 Err(_) => {
-                    if self.wait_backoff(backoff_ms) {
-                        return;
-                    }
+                    self.back_off(backoff_ms, false);
                     backoff_ms = (backoff_ms * 2).min(60_000);
                 }
             }
         }
+        self.stop();
     }
 }
 
 impl ChatTransport for TelegramTransport {
+    fn check_wake(self: Arc<Self>) {
+        self.check_for_sleep();
+    }
+
     fn stop(&self) {
         self.stop_flag.store(true, Ordering::SeqCst);
-        let mut stopped = self.stop_state.lock().unwrap_or_else(|e| e.into_inner());
-        *stopped = true;
+        let poll = crate::invariants::lock(&self.poll_state).active.take();
+        if let Some(poll) = poll {
+            poll.interrupt();
+        }
         self.stop_wake.notify_all();
     }
 
@@ -403,13 +597,19 @@ impl ChatTransport for TelegramTransport {
 }
 
 pub struct TelegramApp {
+    native_poll: bool,
     options: TelegramOptions,
     words: ChatWords,
 }
 
 impl TelegramApp {
     pub fn new(options: TelegramOptions) -> Arc<Self> {
+        Self::with_poll(options, false)
+    }
+
+    fn with_poll(options: TelegramOptions, native_poll: bool) -> Arc<Self> {
         Arc::new(Self {
+            native_poll,
             options,
             words: ChatWords {
                 address: |cmd, _| format!("/{cmd}"),
@@ -519,7 +719,7 @@ impl ChatApp for TelegramApp {
         is_telegram_token(secret)
     }
     fn connect(&self, secret: &str, _bot: &ChatBot, events: Arc<dyn ChatEvents>) -> Arc<dyn ChatTransport> {
-        TelegramTransport::start(secret.to_owned(), self.options.clone(), events)
+        TelegramTransport::start(secret.to_owned(), self.options.clone(), events, self.native_poll)
     }
     fn words(&self) -> &ChatWords {
         &self.words
@@ -528,6 +728,10 @@ impl ChatApp for TelegramApp {
 
 pub fn create_telegram_link(tg_options: TelegramOptions, link_options: ChatLinkOptions) -> Arc<ChatLink> {
     create_chat_link(TelegramApp::new(tg_options), link_options)
+}
+
+pub(crate) fn create_native_telegram_link(options: TelegramOptions, link_options: ChatLinkOptions) -> Arc<ChatLink> {
+    create_chat_link(TelegramApp::with_poll(options, true), link_options)
 }
 
 #[cfg(test)]
@@ -809,15 +1013,17 @@ mod tests {
             options: TelegramOptions { http: FakeTelegramHttp::new(None), api: None, poll_seconds: None },
             events: Arc::new(NoopEvents),
             stop_flag: Arc::new(AtomicBool::new(false)),
-            stop_state: Mutex::new(false),
+            poll_state: Mutex::new(PollState::default()),
             stop_wake: Condvar::new(),
+            sleep: Mutex::new(SleepCheck::start()),
             wait_wakes: std::sync::atomic::AtomicUsize::new(0),
         });
 
         let (done_tx, done_rx) = mpsc::channel();
         let t_bg = transport.clone();
         let h = std::thread::spawn(move || {
-            let stopped = t_bg.wait_backoff(30_000);
+            t_bg.back_off(30_000, false);
+            let stopped = t_bg.next_poll().is_none();
             let _ = done_tx.send(stopped);
         });
         assert!(done_rx.recv_timeout(Duration::from_millis(350)).is_err(), "backoff wait must not finish early");
@@ -832,5 +1038,172 @@ mod tests {
             "stop() must end a 30 s Telegram backoff wait immediately"
         );
         h.join().unwrap();
+    }
+    #[test]
+    fn wake_replaces_a_long_poll_at_the_same_offset_and_keeps_a_refused_link_stopped() {
+        struct Events {
+            offset: Mutex<i64>,
+            messages: std::sync::mpsc::Sender<String>,
+            problems: std::sync::mpsc::Sender<bool>,
+        }
+
+        impl ChatEvents for Events {
+            fn message(&self, message: ChatIncoming) { self.messages.send(message.text.unwrap()).unwrap(); }
+            fn press(&self, _: ChatPress) {}
+            fn connected(&self) {}
+            fn trouble(&self, _: &str, stop: bool) { self.problems.send(stop).unwrap(); }
+            fn problem(&self, _: &str) {}
+            fn note(&self, _: &str) {}
+            fn offset(&self) -> Option<i64> { Some(*crate::invariants::lock(&self.offset)) }
+            fn set_offset(&self, offset: i64) { *crate::invariants::lock(&self.offset) = offset; }
+        }
+
+        let (messages, received) = std::sync::mpsc::channel();
+        let (problems, reported) = std::sync::mpsc::channel();
+        let events = Arc::new(Events { offset: Mutex::new(42), messages, problems });
+        let transport = Arc::new(TelegramTransport {
+            token: "fixture".into(),
+            options: TelegramOptions { http: FakeTelegramHttp::new(None), api: None, poll_seconds: Some(25) },
+            events,
+            stop_flag: Arc::new(AtomicBool::new(false)),
+            poll_state: Mutex::new(PollState::default()),
+            stop_wake: Condvar::new(),
+            sleep: Mutex::new(SleepCheck::start()),
+            wait_wakes: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let (requests, asked) = std::sync::mpsc::channel();
+        let worker = {
+            let transport = transport.clone();
+            std::thread::spawn(move || {
+                transport.poll_loop(|request, poll| {
+                    let body: Value = serde_json::from_slice(&request.body.unwrap()).unwrap();
+                    requests.send((body, poll.clone())).unwrap();
+                    poll.wait(true).unwrap_or_else(|| Err("interrupted".into()))
+                });
+            })
+        };
+        let next = || asked.recv_timeout(Duration::from_secs(3)).unwrap();
+        let ok = |result| Ok(HttpResponse {
+            status: 200,
+            headers: vec![],
+            body: json!({"ok":true,"result":result}).to_string().into_bytes(),
+        });
+        let (initial, poll) = next();
+        assert_eq!(initial["offset"], 42);
+        poll.finish(ok(json!([])));
+        let (long, _) = next();
+        assert_eq!(long["timeout"], 25);
+        transport.after_sleep(Instant::now(), crate::chat_sleep::test_gap());
+        let (replacement, poll) = next();
+        assert_eq!(replacement["offset"], 42);
+        assert_eq!(replacement["timeout"], 0);
+        assert!(reported.try_recv().is_err());
+
+        poll.finish(ok(json!([{"update_id":42, "message":{
+            "message_id":7,"from":{"id":1},"chat":{"id":1,"type":"private"},"date":1,"text":"while asleep"
+        }}])));
+        assert_eq!(received.recv_timeout(Duration::from_secs(2)).unwrap(), "while asleep");
+        let (following, poll) = next();
+        assert_eq!(following["offset"], 43);
+        poll.finish(Ok(HttpResponse { status: 401, headers: vec![], body: vec![] }));
+        worker.join().unwrap();
+        assert!(reported.recv_timeout(Duration::from_secs(2)).unwrap());
+        transport.after_sleep(Instant::now(), crate::chat_sleep::test_gap());
+        assert!(transport.next_poll().is_none());
+        assert!(received.try_recv().is_err());
+    }
+
+    /// Nothing after an update whose place could not be saved is handed over either: the service is asked for them again.
+    #[test]
+    fn a_place_that_cannot_be_saved_stops_the_batch() {
+        struct Events {
+            transport: Mutex<Option<Arc<TelegramTransport>>>,
+            heard: Mutex<Vec<String>>,
+        }
+        impl ChatEvents for Events {
+            fn message(&self, _: ChatIncoming) {}
+            fn press(&self, _: ChatPress) {}
+            fn message_at(&self, message: ChatIncoming, _: i64) -> bool {
+                crate::invariants::lock(&self.heard).push(message.text.unwrap());
+                false
+            }
+            fn connected(&self) {}
+            fn trouble(&self, message: &str, stop: bool) {
+                assert!(message.contains("could not save its place") && !stop, "{message}");
+                crate::invariants::lock(&self.transport).take().unwrap().stop();
+            }
+            fn problem(&self, _: &str) {}
+            fn note(&self, _: &str) {}
+            fn offset(&self) -> Option<i64> { Some(42) }
+            fn set_offset(&self, offset: i64) { panic!("moved past what waits, to {offset}"); }
+        }
+        let events = Arc::new(Events { transport: Mutex::new(None), heard: Mutex::new(Vec::new()) });
+        let transport = Arc::new(TelegramTransport {
+            token: "fixture".into(),
+            options: TelegramOptions { http: FakeTelegramHttp::new(None), api: None, poll_seconds: Some(25) },
+            events: events.clone(),
+            stop_flag: Arc::new(AtomicBool::new(false)),
+            poll_state: Mutex::new(PollState::default()),
+            stop_wake: Condvar::new(),
+            sleep: Mutex::new(SleepCheck::start()),
+            wait_wakes: std::sync::atomic::AtomicUsize::new(0),
+        });
+        *crate::invariants::lock(&events.transport) = Some(transport.clone());
+        let one = |id: i64, text: &str| json!({"update_id": id, "message": {
+            "message_id": id, "from": {"id": 1}, "chat": {"id": 1, "type": "private"}, "date": 1, "text": text
+        }});
+        let batch = json!([one(42, "first"), one(43, "second")]);
+        transport.poll_loop(|_, _| Ok(HttpResponse {
+            status: 200, headers: vec![], body: json!({"ok": true, "result": batch}).to_string().into_bytes(),
+        }));
+        assert_eq!(*crate::invariants::lock(&events.heard), ["first"]);
+    }
+
+    /// Each update's place is saved as it is handed over: one Locust closed before reading is read again next time.
+    #[test]
+    fn closing_halfway_through_a_batch_leaves_the_rest_to_be_read_again() {
+        struct Events {
+            transport: Mutex<Option<Arc<TelegramTransport>>>,
+            offset: Mutex<i64>,
+            heard: Mutex<Vec<(String, i64)>>,
+        }
+        impl ChatEvents for Events {
+            fn message(&self, message: ChatIncoming) {
+                let at = *crate::invariants::lock(&self.offset);
+                crate::invariants::lock(&self.heard).push((message.text.unwrap(), at));
+                if at == 44 {
+                    crate::invariants::lock(&self.transport).take().unwrap().stop();
+                }
+            }
+            fn press(&self, _: ChatPress) {}
+            fn connected(&self) {}
+            fn trouble(&self, _: &str, _: bool) {}
+            fn problem(&self, _: &str) {}
+            fn note(&self, _: &str) {}
+            fn offset(&self) -> Option<i64> { Some(*crate::invariants::lock(&self.offset)) }
+            fn set_offset(&self, offset: i64) { *crate::invariants::lock(&self.offset) = offset; }
+        }
+        let events = Arc::new(Events { transport: Mutex::new(None), offset: Mutex::new(42), heard: Mutex::new(Vec::new()) });
+        let transport = Arc::new(TelegramTransport {
+            token: "fixture".into(),
+            options: TelegramOptions { http: FakeTelegramHttp::new(None), api: None, poll_seconds: Some(25) },
+            events: events.clone(),
+            stop_flag: Arc::new(AtomicBool::new(false)),
+            poll_state: Mutex::new(PollState::default()),
+            stop_wake: Condvar::new(),
+            sleep: Mutex::new(SleepCheck::start()),
+            wait_wakes: std::sync::atomic::AtomicUsize::new(0),
+        });
+        *crate::invariants::lock(&events.transport) = Some(transport.clone());
+        let one = |id: i64, text: &str| json!({"update_id": id, "message": {
+            "message_id": id, "from": {"id": 1}, "chat": {"id": 1, "type": "private"}, "date": 1, "text": text
+        }});
+        // Out of order and one of them twice, as a service may send them.
+        let batch = json!([one(43, "second"), one(42, "first"), one(43, "second"), one(44, "third")]);
+        transport.poll_loop(|_, _| Ok(HttpResponse {
+            status: 200, headers: vec![], body: json!({"ok": true, "result": batch}).to_string().into_bytes(),
+        }));
+        assert_eq!(*crate::invariants::lock(&events.heard), [("first".to_owned(), 43), ("second".to_owned(), 44)]);
+        assert_eq!(events.offset(), Some(44), "the third is read again when Locust opens");
     }
 }

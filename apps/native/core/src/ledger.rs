@@ -28,6 +28,10 @@ const HEAD: u64 = MAX_LINE as u64 + 1;
 const TAIL: u64 = 2 * MAX_LINE as u64;
 pub type Record = Value;
 
+#[path = "ledger_search.rs"]
+mod search;
+pub use search::{SearchHit, search_file};
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PeerLink {
     pub direction: String,
@@ -1076,7 +1080,6 @@ impl Tail {
 
         // Fix 1: stage offset/lines/marker/reset locally and guard marker subtraction so polls commit atomically.
         let mut offset = self.offset;
-        let mut lines = self.lines.clone();
         let mut marker = self.marker.clone();
         let mut reset = meta.len() < offset
             || self.stamp.as_ref().is_some_and(|old| !old.preserves_prefix(&stamp));
@@ -1089,10 +1092,16 @@ impl Tail {
                 reset = file.read_exact(&mut actual).is_err() || actual != marker;
             }
         }
+        if !reset && !self.first && meta.len() == offset {
+            self.modified = modified;
+            self.stamp = Some(stamp);
+            self.reset = false;
+            return Ok(Vec::new());
+        }
+        let mut lines = if reset { Lines::default() } else { self.lines.clone() };
         if reset {
             // The marker helps detect truncation followed by regrowth between polls.
             offset = 0;
-            lines = Lines::default();
             marker.clear();
         }
 
@@ -1239,6 +1248,10 @@ struct Message {
 #[cfg(test)]
 thread_local! {
     static FRAGMENT_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static PROJECTION_EVENT_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static REPLY_SCRUB_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static SNAPSHOT_ITEM_COPIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static PERSON_TURN_INDEX_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -1282,6 +1295,18 @@ fn split_restated(parts: &BTreeMap<u64, Value>) -> Vec<Message> {
     out
 }
 
+#[derive(Clone, Copy, Debug)]
+struct ReplyTail {
+    sequence: u64,
+    row: usize,
+    plain_units: Option<usize>,
+}
+
+enum ReplyEdit {
+    Append(String),
+    Replace { text: String, added_words: bool },
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Transcript {
     signal_rail: std::sync::OnceLock<Vec<crate::inspector::SignalRow>>,
@@ -1318,6 +1343,7 @@ pub struct Transcript {
     message_tail: HashMap<String, (u64, String, usize)>,
     /// Each message's last fragment's sequence, by the id the thread draws it under ("msg_0", "msg_0#2").
     message_end: HashMap<String, u64>,
+    reply_tail: Option<ReplyTail>,
     checkpoints: Vec<Value>,
     pub peer_links: Vec<PeerLink>,
     pub cost: Option<crate::benchmark::RunCost>,
@@ -1511,9 +1537,97 @@ impl Transcript {
     }
 
     pub fn apply(&mut self, records: Vec<Record>) {
-        if records.is_empty() {
-            return;
+        self.apply_batch(records);
+    }
+
+    // None means replay the turn. Some(None) means only the step fold needs rebuilding.
+    fn append_reply(&mut self, records: &[Record]) -> Option<Option<ReplyEdit>> {
+        let ReplyTail { sequence, row, plain_units } = *self.reply_tail.as_ref()?;
+        let held = &self.events[&sequence]["payload"];
+        let id = held["itemId"].as_str()?;
+        let raw = held["text"].as_str()?;
+        let mut previous = self.recorded.last().copied()?;
+        let mut bytes = raw.len();
+        let mut appended = true;
+        let mut suffix = String::new();
+        for record in records {
+            let event = &record["event"];
+            let payload = &event["payload"];
+            let next = event["sequence"].as_u64()?;
+            let text = payload["text"].as_str()?;
+            let replace = payload["operation"] == "replace";
+            if record["recordType"] != "mission.event" || event["type"] != "message.delta"
+                || payload["itemId"] != id || payload["final"] == true || next <= previous
+                || (!replace && text.len() == bytes)
+            {
+                return None;
+            }
+            previous = next;
+            if replace {
+                appended = false;
+                bytes = 0;
+                suffix.clear();
+            }
+            bytes += text.len();
+            suffix.push_str(text);
         }
+        let mut seam = raw.len().saturating_sub(crate::secrets::DISPLAY_SCRUB_SEAM_BYTES);
+        while !raw.is_char_boundary(seam) {
+            seam -= 1;
+        }
+        let plain_units = plain_units.filter(|_| appended).and_then(|used| {
+            let mut joined = String::from(&raw[seam..]);
+            joined.push_str(&suffix);
+            let units = used + suffix.encode_utf16().count();
+            (!suffix.contains('<') && !crate::secrets::display_scrub_may_match(&joined)
+                && units <= MAX_ASSISTANT).then_some(units)
+        });
+
+        for record in records {
+            let event = &record["event"];
+            let next = event["sequence"].as_u64().expect("validated reply sequence");
+            self.recorded.insert(next);
+            self.hold(next, event);
+        }
+        self.reply_tail.as_mut().unwrap().plain_units = plain_units;
+        if plain_units.is_some() {
+            let Item::Assistant { text, .. } = &mut self.items[row] else { unreachable!() };
+            text.push_str(&suffix);
+            Some(Some(ReplyEdit::Append(suffix)))
+        } else {
+            // Scrub the joined answer when a match could cross a fragment seam.
+            let held = self.events[&sequence]["payload"]["text"].as_str().unwrap_or_default();
+            #[cfg(test)]
+            REPLY_SCRUB_BYTES.set(REPLY_SCRUB_BYTES.get() + held.len());
+            let safe = crate::secrets::redacted_text(held);
+            let (visible, _) = capped(&safe, MAX_ASSISTANT);
+            let item = &mut self.items[row];
+            let shape = |item: &Item| {
+                let Item::Assistant { text, .. } = item else { unreachable!() };
+                (crate::steps_fold::says_nothing_on_screen(item, true),
+                 crate::steps_fold::says_nothing_on_screen(item, false),
+                 crate::protocol_tags::shown_text_shared(text).is_empty())
+            };
+            let before = shape(item);
+            let Item::Assistant { text, .. } = item else { unreachable!() };
+            let added_words = !before.0 && visible.len() > text.len() && visible.starts_with(text.as_str());
+            *text = visible.to_owned();
+            // The step projection only needs rebuilding when this row's visibility changes.
+            Some((before == shape(item)).then(|| ReplyEdit::Replace {
+                text: visible.to_owned(),
+                added_words,
+            }))
+        }
+    }
+
+    fn apply_batch(&mut self, records: Vec<Record>) -> Option<ReplyEdit> {
+        if records.is_empty() {
+            return None;
+        }
+        if let Some(edit) = self.append_reply(&records) {
+            return edit;
+        }
+        self.reply_tail = None;
         for record in records {
             if let Some((message, _)) = host_failure(&record) {
                 self.host_failure = Some(scrub(message));
@@ -1622,12 +1736,15 @@ impl Transcript {
         // thread. OpenCode's "Aborted" when the person presses Stop is not that.
         let mut work_began = false;
         let mut receipts: Vec<Item> = Vec::new();
+        let mut reply_tail = None;
         let message_end = &self.message_end;
         let last_piece = |id: &str| message_end.get(id).copied().unwrap_or(0);
         // Where Electron's buildThread puts each runtime remark: the foot's notices are read from the same walk.
         let places: HashMap<u64, crate::activity_trace::NoticePlace> =
             self.events.keys().copied().zip(crate::activity_trace::notice_places(self.events.values())).collect();
         for (sequence, event) in &self.events {
+            #[cfg(test)]
+            PROJECTION_EVENT_VISITS.set(PROJECTION_EVENT_VISITS.get() + 1);
             let kind = string(event, "type");
             let p = event.get("payload").unwrap_or(&Value::Null);
             let id = string(p, "itemId");
@@ -1643,6 +1760,12 @@ impl Transcript {
                         open_replies.remove(&(this_end, at));
                     }
                     close_replies_before(&mut open_replies, &mut items, this_last);
+                    if Some(*sequence) == last_reply_or_tool && open_replies.is_empty()
+                        && !messages.contains_key(&id) && p["final"] != true
+                        && self.message_tail.get(&id).is_some_and(|(at, key, _)| at == sequence && key == &id)
+                    {
+                        reply_tail = Some((*sequence, id.clone()));
+                    }
                     let (at, used) = messages.entry(id.clone()).or_insert_with(|| {
                         items.push(Item::Assistant {
                             item_id: id,
@@ -1652,7 +1775,10 @@ impl Transcript {
                         (items.len() - 1, 0)
                     });
                     if let Some(Item::Assistant { text, r#final, .. }) = items.get_mut(*at) {
-                        let piece = crate::secrets::redacted_text(p["text"].as_str().unwrap_or_default());
+                        let raw = p["text"].as_str().unwrap_or_default();
+                        #[cfg(test)]
+                        REPLY_SCRUB_BYTES.set(REPLY_SCRUB_BYTES.get() + raw.len());
+                        let piece = crate::secrets::redacted_text(raw);
                         if string(p, "operation") == "replace" {
                             let (slice, count) = capped(&piece, MAX_ASSISTANT);
                             text.clear();
@@ -2230,6 +2356,19 @@ impl Transcript {
         items.extend(receipts);
         self.items = items;
         self.named_files.take();
+        if self.running && let Some((sequence, id)) = reply_tail
+            && let Some(row) = self.items.iter().position(|item| matches!(item,
+                Item::Assistant { item_id, r#final: false, .. } if *item_id == id))
+        {
+            let raw = self.events[&sequence]["payload"]["text"].as_str().unwrap_or_default();
+            let plain_units = (!raw.trim().is_empty() && !raw.contains('<')
+                && !crate::secrets::display_scrub_may_match(raw)).then(|| {
+                let (visible, units) = capped(raw, MAX_ASSISTANT);
+                (visible.len() == raw.len()).then_some(units)
+            }).flatten();
+            self.reply_tail = Some(ReplyTail { sequence, row, plain_units });
+        }
+        None
     }
 }
 
@@ -2387,53 +2526,80 @@ pub fn recover(bytes: &[u8]) -> Recovered {
     let Some((first, body)) = lines.split_first() else { return unreadable(issues) };
     // Every ledger a writer made numbers its records; one with no number at all was made by hand (a test's), and is
     // held to every rule but the numbering.
-    let parsed_first = serde_json::from_slice::<Value>(first).ok();
-    if let Some(ref h) = parsed_first
-        && let Some(ver) = h.get("schemaVersion").and_then(Value::as_u64)
-        && !(1..=28).contains(&ver)
-    {
-        issues.push(Issue::UnsupportedSchema);
-        return Recovered { records: Vec::new(), issues, unreadable: true };
-    }
-    let Some(header) = parsed_first.filter(|h| {
-        (h.get("ledgerSequence").is_none() || h["ledgerSequence"].as_u64() == Some(1))
-            && decode_value(h.clone()).is_some_and(|r| metadata(&r).is_some())
-    }) else {
-        return unreadable(issues);
+    let header = match recovery_header(first) {
+        Ok(header) => header,
+        Err(Issue::InvalidRecord) => return unreadable(issues),
+        Err(issue) => {
+            issues.push(issue);
+            return Recovered { records: Vec::new(), issues, unreadable: true };
+        }
     };
-    let version = header["schemaVersion"].clone();
-    let version_num = version.as_u64().unwrap_or(0);
-    let numbered = header.get("ledgerSequence").is_some();
-    let mission = header["metadata"].clone();
+    let mut recovery = Recovery::new(&header);
     let mut records = vec![header];
-    let mut expected = 2u64;
-    // A checkpoint must be the reader's (parsedCheckpoint), the next epoch, and reconciled through no more events than
-    // came before it; one that is not stops recovery like any other bad record.
-    let (mut checkpoints, mut last_event) = (0u64, 0u64);
     for line in body {
-        let record = (line.len() <= MAX_RECORD_BYTES).then(|| serde_json::from_slice::<Value>(line).ok()).flatten().filter(|r| {
-            r.is_object()
-                && r["schemaVersion"] == version
-                && (!numbered || r["ledgerSequence"].as_u64() == Some(expected))
-                && r["recordType"].as_str().is_some_and(|t| BODY_RECORDS.contains(&t))
-                && (r["recordType"] != "mission.peer" || (version_num >= 5 && decode_value(r.clone()).is_some()))
-                && (r["recordType"] != "mission.host_failure" || host_failure(r).is_some())
-                && (r["recordType"] != "mission.checkpoint"
-                    || crate::checkpoint_reader::checkpoint_record_fits(r, &mission, checkpoints, last_event))
-        });
-        let Some(record) = record else {
+        let Some(record) = recovery.body(line) else {
             issues.push(Issue::InvalidRecord);
             break;
         };
-        if record["recordType"] == "mission.checkpoint" {
-            checkpoints += 1;
-        } else if let Some(sequence) = record["event"]["sequence"].as_u64() {
-            last_event = last_event.max(sequence);
-        }
         records.push(record);
-        expected += 1;
     }
     Recovered { records, issues, unreadable: false }
+}
+
+fn recovery_header(line: &[u8]) -> Result<Record, Issue> {
+    let header = serde_json::from_slice::<Value>(line).map_err(|_| Issue::InvalidRecord)?;
+    if header["schemaVersion"].as_u64().is_some_and(|ver| !(1..=28).contains(&ver)) {
+        return Err(Issue::UnsupportedSchema);
+    }
+    if (header.get("ledgerSequence").is_none() || header["ledgerSequence"].as_u64() == Some(1))
+        && decode_value(header.clone()).is_some_and(|r| metadata(&r).is_some())
+    {
+        Ok(header)
+    } else {
+        Err(Issue::InvalidRecord)
+    }
+}
+
+struct Recovery {
+    version: Value,
+    numbered: bool,
+    mission: Value,
+    expected: u64,
+    checkpoints: u64,
+    last_event: u64,
+}
+
+impl Recovery {
+    fn new(header: &Record) -> Self {
+        Self {
+            version: header["schemaVersion"].clone(),
+            numbered: header.get("ledgerSequence").is_some(),
+            mission: header["metadata"].clone(),
+            expected: 2,
+            checkpoints: 0,
+            last_event: 0,
+        }
+    }
+
+    fn body(&mut self, line: &[u8]) -> Option<Record> {
+        let record = (line.len() <= MAX_RECORD_BYTES).then(|| serde_json::from_slice::<Value>(line).ok()).flatten().filter(|r| {
+            r.is_object()
+                && r["schemaVersion"] == self.version
+                && (!self.numbered || r["ledgerSequence"].as_u64() == Some(self.expected))
+                && r["recordType"].as_str().is_some_and(|t| BODY_RECORDS.contains(&t))
+                && (r["recordType"] != "mission.peer" || (self.version.as_u64().unwrap_or(0) >= 5 && decode_value(r.clone()).is_some()))
+                && (r["recordType"] != "mission.host_failure" || host_failure(r).is_some())
+                && (r["recordType"] != "mission.checkpoint"
+                    || crate::checkpoint_reader::checkpoint_record_fits(r, &self.mission, self.checkpoints, self.last_event))
+        })?;
+        if record["recordType"] == "mission.checkpoint" {
+            self.checkpoints += 1;
+        } else if let Some(sequence) = record["event"]["sequence"].as_u64() {
+            self.last_event = self.last_event.max(sequence);
+        }
+        self.expected += 1;
+        Some(record)
+    }
 }
 
 fn head_with_offset(path: &Path) -> io::Result<(Vec<Record>, u64, Lines)> {
@@ -2701,6 +2867,7 @@ pub struct Snapshot {
     pub peer_links: Vec<(String, PeerLink)>,
     pub peer_link_index: Option<HashMap<String, Vec<usize>>>,
     pub turn_metas: Vec<Metadata>,
+    pub person_turn_indices: Option<Vec<usize>>,
     pub turn_edits: BTreeMap<String, Option<Vec<crate::changes::File>>>,
     pub cost: Option<crate::benchmark::RunCost>,
     pub tip: String,
@@ -2732,7 +2899,68 @@ pub struct Snapshot {
     /// Part of the tip's record could not be read: the same fact the inspector counts as an integrity issue.
     pub damaged: bool,
 }
+
+pub enum SnapshotUpdate {
+    Full(Box<Snapshot>),
+    Words(ReplyWords),
+    Unchanged,
+}
+
+impl From<Snapshot> for SnapshotUpdate {
+    fn from(snapshot: Snapshot) -> Self {
+        Self::Full(Box::new(snapshot))
+    }
+}
+
+pub struct ReplyWords {
+    row: usize,
+    edit: ReplyEdit,
+    events: usize,
+}
+
+impl ReplyWords {
+    /// Whether these rows still have the reply the words are for.
+    pub fn fits(&self, items: &[Item]) -> bool {
+        matches!(items.get(self.row), Some(Item::Assistant { .. }))
+    }
+
+    pub fn apply_to_items(&self, items: &mut [Item]) {
+        let Item::Assistant { text, .. } = &mut items[self.row] else { unreachable!() };
+        match &self.edit {
+            ReplyEdit::Append(suffix) => text.push_str(suffix),
+            ReplyEdit::Replace { text: words, .. } => text.clone_from(words),
+        }
+    }
+
+    pub fn apply_to(&self, snapshot: &mut Snapshot) {
+        self.apply_to_items(&mut snapshot.items);
+        if let Some(receipt) = &mut snapshot.tip_receipt {
+            receipt.events = self.events;
+        }
+    }
+
+    pub fn added_words(&self) -> bool {
+        match &self.edit {
+            ReplyEdit::Append(suffix) => !suffix.is_empty(),
+            ReplyEdit::Replace { added_words, .. } => *added_words,
+        }
+    }
+}
+
+enum PollChange {
+    Full,
+    Words(ReplyWords),
+    Unchanged,
+}
+
 impl Snapshot {
+    pub fn person_turns(&self) -> std::borrow::Cow<'_, [usize]> {
+        match &self.person_turn_indices {
+            Some(indices) => std::borrow::Cow::Borrowed(indices),
+            None => std::borrow::Cow::Owned(person_turn_indices(&self.turn_metas)),
+        }
+    }
+
     /// Whether `next` differs from this only by more words of the reply still arriving, `shown` being the items on
     /// screen for this one: every other item, and every other fact but the tip's own receipt, is the same. The reply has
     /// words to show before and after, so where the steps around it are folded cannot have moved either.
@@ -2740,7 +2968,7 @@ impl Snapshot {
         // Named one by one, so a new fact has to be given its place here before this builds.
         let Snapshot {
             started_label, started_at, started_label_minute, live, recovery, recovery_checkpoint_label, context, items,
-            timings, peer_links, peer_link_index, turn_metas, turn_edits, cost, tip, tip_receipt: _, tip_decision, running,
+            timings, peer_links, peer_link_index, turn_metas, person_turn_indices: _, turn_edits, cost, tip, tip_receipt: _, tip_decision, running,
             failed, host_card, run_end, interrupted, never_started, busy_note, busy_continue, next_model, next_model_down,
             model_selection_failure, sign_in, damaged,
         } = next;
@@ -2811,6 +3039,16 @@ impl Snapshot {
     }
 }
 
+pub fn person_turn_indices(metas: &[Metadata]) -> Vec<usize> {
+    metas.iter().enumerate().filter_map(|(index, meta)| is_person_turn(meta).then_some(index)).collect()
+}
+
+fn is_person_turn(meta: &Metadata) -> bool {
+    #[cfg(test)]
+    PERSON_TURN_INDEX_VISITS.set(PERSON_TURN_INDEX_VISITS.get() + 1);
+    crate::conversation_turns::fix_of_turn(meta).is_none()
+}
+
 
 /// Electron missionView.ts:3110–3122,4434–4443 uses the last message *the provider*
 /// marked final in the current mission. The transcript marks additional messages
@@ -2838,6 +3076,8 @@ struct ProjectionBoundary {
     timings: usize,
     metas: usize,
     last_meta: Option<Metadata>,
+    person_turns: usize,
+    last_is_person: bool,
     links: usize,
     context: Option<crate::context_usage::Reading>,
     cost: Option<crate::benchmark::RunCost>,
@@ -2847,6 +3087,9 @@ impl ProjectionBoundary {
         Self {
             items: snapshot.items.len(), timings: snapshot.timings.len(),
             metas: snapshot.turn_metas.len(), last_meta: snapshot.turn_metas.last().cloned(),
+            person_turns: snapshot.person_turn_indices.as_ref().map_or(0, Vec::len),
+            last_is_person: snapshot.person_turn_indices.as_ref().and_then(|indices| indices.last().copied())
+                == snapshot.turn_metas.len().checked_sub(1) && !snapshot.turn_metas.is_empty(),
             links: snapshot.peer_links.len(), context: snapshot.context.clone(), cost: snapshot.cost.clone(),
         }
     }
@@ -2856,6 +3099,14 @@ impl ProjectionBoundary {
         snapshot.turn_metas.truncate(self.metas);
         if let (Some(last), Some(old)) = (snapshot.turn_metas.last_mut(), &self.last_meta) {
             *last = old.clone();
+        }
+        if self.metas == 0 {
+            snapshot.person_turn_indices = None;
+        } else if let Some(indices) = &mut snapshot.person_turn_indices {
+            indices.truncate(self.person_turns - usize::from(self.last_is_person));
+            if self.last_is_person {
+                indices.push(self.metas - 1);
+            }
         }
         snapshot.peer_links.truncate(self.links);
         if let Some(index) = &mut snapshot.peer_link_index {
@@ -2942,8 +3193,9 @@ pub struct Session {
     headers: HashMap<PathBuf, (FileStamp, Metadata)>,
     rescan: Duration,
     listed: bool,
-    /// What the last poll gave, given again by a poll that finds nothing new (`poll`).
+    /// The last projection, including changes already sent as reply updates.
     last: Option<Snapshot>,
+    tip_reply_row: Option<usize>,
     prefix: Option<ProjectionPrefix>,
     prepare_history: bool,
     history: Option<std::sync::Arc<crate::steps_fold::HistoryProjection>>,
@@ -3105,6 +3357,7 @@ impl Session {
             rescan: RESCAN,
             listed: false,
             last: None,
+            tip_reply_row: None,
             prefix: None,
             prepare_history: false,
             history: None,
@@ -3351,7 +3604,33 @@ impl Session {
         self.rescan
     }
 
+    pub fn snapshot(&self) -> Option<&Snapshot> {
+        self.last.as_ref()
+    }
+
+    fn copy_snapshot(&self) -> Snapshot {
+        let last = self.last.as_ref().expect("a successful poll has a snapshot");
+        #[cfg(test)]
+        SNAPSHOT_ITEM_COPIES.set(SNAPSHOT_ITEM_COPIES.get() + last.items.len());
+        last.clone()
+    }
+
     pub fn poll(&mut self) -> io::Result<Snapshot> {
+        self.advance()?;
+        Ok(self.copy_snapshot())
+    }
+
+    /// Poll for a client that still holds the preceding snapshot.
+    pub fn poll_update(&mut self, full: bool) -> io::Result<SnapshotUpdate> {
+        let change = self.advance()?;
+        Ok(match change {
+            PollChange::Words(words) if !full => SnapshotUpdate::Words(words),
+            PollChange::Unchanged if !full => SnapshotUpdate::Unchanged,
+            _ => self.copy_snapshot().into(),
+        })
+    }
+
+    fn advance(&mut self) -> io::Result<PollChange> {
         if !safe_id(&self.anchor) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
@@ -3362,6 +3641,7 @@ impl Session {
         // Whether this poll found anything the last snapshot does not hold: a file joined or left the chain, or a
         // reader read something new.
         let mut changed = self.last.is_none();
+        let mut words = None;
         let prefix_len = self.prefix.as_ref().map_or(0, |prefix| prefix.len);
         let mut invalidate_prefix = false;
         // Stat each known reader once. Even while a running tip defers
@@ -3436,12 +3716,16 @@ impl Session {
                     return Err(kind.into());
                 }
                 let empty_poll = records.is_empty();
+                let can_append = is_tip && !changed && !reader.tail.reset;
                 if reader.tail.reset || !empty_poll {
                     reader.edits = None;
                     changed = true;
                     invalidate_prefix |= index < prefix_len;
                 }
-                reader.transcript.apply(records);
+                let appended = reader.transcript.apply_batch(records);
+                if can_append {
+                    words = appended;
+                }
                 if !is_tip && reader.tail.offset > 0 && reader.tail.lines.pending.is_empty()
                     && (!reader.transcript.running || empty_poll)
                 {
@@ -3476,6 +3760,7 @@ impl Session {
                 if reader.transcript.starting_label != label {
                     reader.transcript.set_starting_label(label);
                     changed = true;
+                    words = None;
                 }
             }
             if !running && reader.edits.is_none()
@@ -3492,7 +3777,19 @@ impl Session {
             if self.prepare_history && self.history.is_none() {
                 self.history = Some(std::sync::Arc::new(crate::steps_fold::HistoryProjection::update(None, 0, &last.items)));
             }
-            return Ok(last.clone());
+            return Ok(PollChange::Unchanged);
+        }
+        if !invalidate_prefix && running && (!self.prepare_history || self.history.is_some())
+            && let (Some(edit), Some(row), Some(last), Some(reader)) =
+                (words, self.tip_reply_row, self.last.as_mut(), self.readers.last())
+            && last.running && last.started_label_minute == minute
+            && last.damaged == reader.tail.lines.invalid
+        {
+            let words = ReplyWords { row, edit, events: reader.transcript.event_count() };
+            words.apply_to(last);
+            #[cfg(test)]
+            { self.projected_turns += 1; }
+            return Ok(PollChange::Words(words));
         }
         #[cfg(test)]
         { self.builds += 1; }
@@ -3505,6 +3802,7 @@ impl Session {
             _ => (Snapshot::default(), ProjectionPrefix::default()),
         };
         let history_prefix = snapshot.items.len();
+        self.tip_reply_row = None;
         // A new child converts yesterday's tip into a settled ancestor. Its
         // CarryOn offer is no longer drawn, so project it once before the child.
         for index in prefix.len..count {
@@ -3585,6 +3883,12 @@ impl Session {
                     })
                     .filter_map(|item| not_said_before(item, &prefix.said))
                     .collect();
+            if is_tip && let Some(tail) = &reader.transcript.reply_tail
+                && let Item::Assistant { item_id, .. } = &reader.transcript.items[tail.row]
+            {
+                self.tip_reply_row = turn_items.iter().position(|item| matches!(item,
+                    Item::Assistant { item_id: id, .. } if id == item_id)).map(|row| before_item + row);
+            }
             if !is_tip {
                 prefix.said.extend(said_keys(&turn_items));
                 prefix.carried = last_plan_of(reader.transcript.events.values());
@@ -3600,12 +3904,24 @@ impl Session {
             }
             snapshot.context = reader.transcript.context.clone().or(snapshot.context);
             if let Some(m) = &reader.transcript.metadata {
-                if stitched && !snapshot.turn_metas.is_empty() {
+                let indices = snapshot.person_turn_indices.get_or_insert_with(Vec::new);
+                let at = snapshot.turn_metas.len();
+                let at = if stitched && at > 0 {
                     let mut shown = m.clone();
                     // The seam is at the handoff inside this turn, not above its original ask.
                     shown.continues_reason = None;
                     *snapshot.turn_metas.last_mut().unwrap() = shown;
-                } else { snapshot.turn_metas.push(m.clone()); }
+                    if indices.last() == Some(&(at - 1)) {
+                        indices.pop();
+                    }
+                    at - 1
+                } else {
+                    snapshot.turn_metas.push(m.clone());
+                    at
+                };
+                if is_person_turn(m) {
+                    indices.push(at);
+                }
             }
             let links_begin = snapshot.peer_links.len();
             for link in &reader.transcript.peer_links {
@@ -3709,8 +4025,6 @@ impl Session {
             snapshot.started_marker_at(), now.with_timezone(&chrono::Local).naive_local(),
         );
         snapshot.peer_link_index.get_or_insert_with(HashMap::new);
-        // The public Snapshot is owned, so callers receive one final clone.
-        // No settled item was reassembled or copied within Session itself.
         if self.prepare_history {
             self.history = Some(std::sync::Arc::new(crate::steps_fold::HistoryProjection::update(
                 self.history.as_deref(), history_prefix, &snapshot.items,
@@ -3718,7 +4032,7 @@ impl Session {
         }
         self.prefix = Some(prefix);
         self.last = Some(snapshot);
-        Ok(self.last.as_ref().unwrap().clone())
+        Ok(PollChange::Full)
     }
 
     /// The conversation's newest turn, read fresh from every folder this session lists (never a cached view).
@@ -3947,6 +4261,7 @@ mod tests {
     mod headless_replay_tests { include!("headless_replay_tests.rs"); }
     mod proposed_plan_ledger_tests { include!("proposed_plan_ledger_tests.rs"); }
     mod reused_projection_tests { include!("ledger_reused_projection_tests.rs"); }
+    mod streaming_projection_tests { include!("ledger_streaming_projection_tests.rs"); }
 
     fn synthetic_transcript(rows: Vec<Value>) -> Transcript {
         // Exercise the JSONL boundary, including raw-evidence removal.

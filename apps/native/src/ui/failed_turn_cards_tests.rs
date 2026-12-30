@@ -430,7 +430,7 @@ fn job210_carry_card_reads_the_held_plan_and_only_the_ready_cli_agents_when_the_
     rt.state.ledger_job.set_waker(std::sync::Arc::new(move || { let _ = wake.send(()); }));
     rt.state.ledger_job.request(snapshot, |snapshot| Ok((
         ledger::Session::new(std::path::PathBuf::new(), snapshot.tip.clone()),
-        snapshot, false, Vec::new()
+        snapshot.into(), false, Vec::new()
     )));
     landed.recv_timeout(std::time::Duration::from_secs(30)).expect("the ledger answer wakes the window");
     rt.update(|s, tx| { crate::ledger_tick(s, 0.0, tx); });

@@ -68,7 +68,7 @@ pub(super) struct Win {
     pub(super) quiet: bool,
     /// The frame a due timer asked for, until the window draws it (`TimerFrame`).
     pub(super) timer_frame: TimerFrame,
-    /// The last frame presented, while the window rests.
+    /// The last frame presented, while the window rests or waits on a timer alone.
     pub(super) presented: Option<Presented>,
     /// Until when the window keeps presenting every refresh after a change (`STEADY`).
     #[cfg(target_os = "windows")]

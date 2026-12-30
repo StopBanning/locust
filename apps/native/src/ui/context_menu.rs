@@ -721,7 +721,9 @@ fn item_row(l: &crate::look::controls::Look, key: &str, label: &str, danger: boo
         // The label's whole width counts toward the menu's (`.lc-context__label`, shell.css:15937-15944, cut with "…"
         // only past `max-width`), and the key or arrow sits at the row's end. A growing label would count for nothing.
         .justify_between()
+        // The keyboard's place looks as the pointer's does (`.lc-context__item:focus-visible`, shell.css:15930-15935).
         .hover(hover)
+        .hover_group_focus()
         .child(text(label.to_owned()).key(format!("{key}-label")).font(row_face(l)).color(ink).shrink().truncate());
     crate::look::press::pressed_wash(l, row, hover)
 }

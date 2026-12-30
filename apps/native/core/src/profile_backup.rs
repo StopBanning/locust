@@ -173,6 +173,7 @@ pub const LEFT_OUT: &[(&str, &str)] = &[
     ("phone-alert-recipient.lock", "this window’s temporary phone alert receipt: the next window takes its own lease"),
     ("engine.sock", "the shared engine process socket on this computer"),
     ("engine.log", "the shared engine process log on this computer"),
+    (crate::window_run::DIRECTORY, "temporary records of Locust window processes on this computer"),
     (".locust", "pasted or attached files kept for conversations on this computer"),
     ("panel-runs", "internal store root for commit and walkthrough panel runs on this computer"),
     ("watched_pull_requests.json", "pull requests watched on this computer's GitHub CLI: watched again when opened"),
@@ -2120,6 +2121,7 @@ mod tests {
         named.insert(crate::references::FILE.to_owned());
         named.insert(crate::door::CONNECTION_FILE.to_owned());
         named.insert(crate::door::SETTINGS_FILE.to_owned());
+        named.insert(crate::window_run::DIRECTORY.to_owned());
 
         let mut classified = std::collections::BTreeSet::new();
         for &f in BACKED_UP_FILES {

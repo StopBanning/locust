@@ -7,6 +7,7 @@ use crate::chat_apps::{
     CHAT_LINK_MS, CHAT_STALE_MS, ChatAppBot, ChatAppChat, ChatAppCode, ChatAppId, ChatAppLink, ChatAppSettings,
     ChatTeammateRef, SlackTokens, addressed_teammate, teammate_commands,
 };
+use crate::chat_sleep::SleepGap;
 use crate::command_plain::plain_command;
 use crate::own_models::SecretBox;
 use crate::protocol_tags::unwrap_protocol_tags;
@@ -165,7 +166,23 @@ pub struct ChatPress {
 pub trait ChatEvents: Send + Sync {
     fn message(&self, incoming: ChatIncoming);
     fn press(&self, press: ChatPress);
+    /// The same for a service read from a saved place: the place moves past this one as it is handed over, so one that
+    /// was not handed over is read again, and one that may have started something never is.
+    fn message_at(&self, incoming: ChatIncoming, next: i64) -> bool {
+        self.set_offset(next);
+        self.message(incoming);
+        true
+    }
+    fn press_at(&self, press: ChatPress, next: i64) -> bool {
+        self.set_offset(next);
+        self.press(press);
+        true
+    }
     fn connected(&self);
+    fn reconnecting(&self, _gap: SleepGap) {}
+    fn may_reconnect(&self) -> bool {
+        true
+    }
     fn trouble(&self, message: &str, stop: bool);
     fn problem(&self, message: &str);
     fn note(&self, detail: &str);
@@ -175,6 +192,7 @@ pub trait ChatEvents: Send + Sync {
 
 pub trait ChatTransport: Send + Sync {
     fn stop(&self);
+    fn check_wake(self: Arc<Self>) {}
     fn send(&self, place: &str, text: &str, extra: &ChatSendExtra) -> Option<String>;
     fn edit(&self, place: &str, message: &str, text: &str);
     fn typing(&self, _place: &str) {}
@@ -332,6 +350,19 @@ struct HeldMessage {
     choices: Vec<String>,
 }
 
+/// An answer whose turn is settled and whose parts are not all sent: the rest waits here while the computer reconnects.
+struct Unsent {
+    /// The pairing it belongs to (`State::pairing`).
+    pairing: u64,
+    mission_id: String,
+    conversation_id: Option<String>,
+    teammate_id: Option<String>,
+    origin: Option<SavedTurn>,
+    successor_of: Option<String>,
+    parts: std::collections::VecDeque<String>,
+    index: usize,
+}
+
 struct PostingCard {
     mission_id: String,
     settled: Option<String>,
@@ -343,6 +374,13 @@ struct State {
     link: Option<LinkCode>,
     wrong_codes: usize,
     connected: bool,
+    reconnecting: bool,
+    /// Turns that ended while the computer reconnected, the first to end first.
+    pending_ends: Vec<String>,
+    unsent: Vec<Unsent>,
+    /// Counts the chats this link was paired with: what belongs to one never reaches the next.
+    pairing: u64,
+    sleep_gaps: Vec<SleepGap>,
     message: Option<String>,
     transport: Option<Arc<dyn ChatTransport>>,
     commands_set: String,
@@ -363,8 +401,31 @@ struct State {
     disposed: bool,
 }
 
+impl State {
+    /// The chat this was for is no longer this link's.
+    fn forget_unsent(&mut self) {
+        self.pairing += 1;
+        self.pending_ends.clear();
+        self.unsent.clear();
+    }
+
+    fn wait_with(&mut self, mission_id: &str) {
+        if !self.pending_ends.iter().any(|id| id == mission_id) {
+            self.pending_ends.push(mission_id.to_owned());
+        }
+    }
+
+    fn stop_waiting_with(&mut self, mission_id: &str) -> bool {
+        let before = self.pending_ends.len();
+        self.pending_ends.retain(|id| id != mission_id);
+        self.pending_ends.len() != before
+    }
+}
+
 #[cfg(test)]
 thread_local! {
+    /// Called once by this test's thread as it comes to wait for its turn.
+    pub(crate) static AT_THE_GATE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     /// How often a link started by this test's thread looks at the refusal and its commands.
     static TICKER: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::from_secs(60)) };
 }
@@ -430,11 +491,64 @@ pub struct ChatLink {
     file: PathBuf,
     state: Mutex<State>,
     turn_lock: Mutex<()>,
+    /// Held by whoever sends what waited out a reconnect.
+    flushing: Mutex<()>,
     persist_lock: Mutex<()>,
+    /// When Locust opened: a message from before that came while it was closed.
+    opened_at: u64,
 }
 
 struct EventsAdapter {
     link: std::sync::Weak<ChatLink>,
+    stopped: Arc<StopSignal>,
+}
+
+impl EventsAdapter {
+    fn current(&self, state: &State) -> bool {
+        state.ticker_stop.as_ref().is_some_and(|signal| Arc::ptr_eq(signal, &self.stopped))
+    }
+
+    fn woken(&self) {
+        if !self.stopped.is_stopped() && let Some(link) = self.link.upgrade() {
+            link.check_transport_wake();
+        }
+    }
+
+    /// Hands something over once it is its turn, unless the link was let go while it waited for that. False when the
+    /// place after it could not be saved: started now, it would be started again by the next Locust that opens.
+    fn hand_over(&self, next: Option<i64>, take: impl FnOnce(&Arc<ChatLink>)) -> bool {
+        let Some(link) = self.link.upgrade() else { return true };
+        #[cfg(test)]
+        if let Some(at_the_gate) = AT_THE_GATE.with(|hook| hook.borrow_mut().take()) {
+            at_the_gate();
+        }
+        let _turn = crate::invariants::gate(&link.turn_lock);
+        if self.stopped.is_stopped() {
+            return true;
+        }
+        if next.is_some_and(|next| !self.save_offset(next)) {
+            return false;
+        }
+        take(&link);
+        true
+    }
+
+    /// Moves the place in the chat, on disk too. A place the disk refused is put back.
+    fn save_offset(&self, offset: i64) -> bool {
+        let Some(link) = self.link.upgrade() else { return true };
+        let before = {
+            let mut s = crate::invariants::lock(&link.state);
+            if !self.current(&s) { return true; }
+            let Some(sv) = s.saved.as_mut() else { return true };
+            sv.offset.replace(offset)
+        };
+        if link.persist_snapshot(None).is_ok() { return true; }
+        let mut s = crate::invariants::lock(&link.state);
+        if self.current(&s) && let Some(sv) = s.saved.as_mut() && sv.offset == Some(offset) {
+            sv.offset = before;
+        }
+        false
+    }
 }
 
 /// Provider diagnostics are untrusted text too. In addition to the common
@@ -457,34 +571,70 @@ fn safe_provider_words(words: &str, secret: Option<&str>) -> String {
 
 impl ChatEvents for EventsAdapter {
     fn message(&self, incoming: ChatIncoming) {
-        if let Some(link) = self.link.upgrade() {
-            link.handle_message(incoming);
-        }
+        self.woken();
+        self.hand_over(None, |link| link.take_message(incoming));
     }
 
     fn press(&self, press: ChatPress) {
-        if let Some(link) = self.link.upgrade() {
-            link.handle_press(press);
-        }
+        self.hand_over(None, |link| link.take_press(press));
+    }
+
+    fn message_at(&self, incoming: ChatIncoming, next: i64) -> bool {
+        self.woken();
+        self.hand_over(Some(next), |link| link.take_message(incoming))
+    }
+
+    fn press_at(&self, press: ChatPress, next: i64) -> bool {
+        self.hand_over(Some(next), |link| link.take_press(press))
     }
 
     fn connected(&self) {
-        if let Some(link) = self.link.upgrade() {
-            let mut s = crate::invariants::lock(&link.state);
-            if !s.connected || s.message.is_some() {
-                s.connected = true;
-                s.message = None;
-                let settings = link.settings_from(&s);
-                drop(s);
-                link.emit_changed(settings);
+        let Some(link) = self.link.upgrade() else { return };
+        let settings = {
+            let mut state = crate::invariants::lock(&link.state);
+            if !self.current(&state) {
+                return;
             }
+            let changed = !state.connected || state.message.is_some();
+            state.connected = true;
+            state.reconnecting = false;
+            state.message = None;
+            changed.then(|| link.settings_from(&state))
+        };
+        if let Some(settings) = settings {
+            link.emit_changed(settings);
         }
+        link.flush_pending_ends(&self.stopped);
+    }
+
+    fn reconnecting(&self, gap: SleepGap) {
+        let Some(link) = self.link.upgrade() else { return };
+        let settings = {
+            let mut state = crate::invariants::lock(&link.state);
+            if !self.current(&state) {
+                return;
+            }
+            let changed = state.connected;
+            state.reconnecting = true;
+            state.sleep_gaps.push(gap);
+            state.connected = false;
+            changed.then(|| link.settings_from(&state))
+        };
+        if let Some(settings) = settings {
+            link.emit_changed(settings);
+        }
+    }
+
+    fn may_reconnect(&self) -> bool {
+        // An organization's refusal is not asked here: the link's own minute look stops it, and starts it again.
+        !self.stopped.is_stopped() && self.link.strong_count() > 0
     }
 
     fn trouble(&self, msg: &str, stop: bool) {
         if let Some(link) = self.link.upgrade() {
             let transport_to_stop = {
                 let mut s = crate::invariants::lock(&link.state);
+                if !self.current(&s) { return; }
                 s.connected = false;
                 s.message = Some(safe_provider_words(msg, s.secret.as_deref()));
                 if stop {
@@ -508,6 +658,7 @@ impl ChatEvents for EventsAdapter {
         if let Some(link) = self.link.upgrade() {
             let settings = {
                 let mut s = crate::invariants::lock(&link.state);
+                if !self.current(&s) { return; }
                 s.message = Some(safe_provider_words(msg, s.secret.as_deref()));
                 link.settings_from(&s)
             };
@@ -524,26 +675,19 @@ impl ChatEvents for EventsAdapter {
     fn offset(&self) -> Option<i64> {
         let link = self.link.upgrade()?;
         let s = crate::invariants::lock(&link.state);
-        s.saved.as_ref().and_then(|sv| sv.offset)
+        self.current(&s).then(|| s.saved.as_ref().and_then(|sv| sv.offset)).flatten()
     }
 
     fn set_offset(&self, offset: i64) {
-        if let Some(link) = self.link.upgrade() {
-            let snapshot = {
-                let mut s = crate::invariants::lock(&link.state);
-                if let Some(sv) = s.saved.as_mut() {
-                    sv.offset = Some(offset);
-                }
-                s.saved.clone()
-            };
-            let _ = link.persist_snapshot(snapshot);
-        }
+        self.save_offset(offset);
     }
 }
 
 pub fn create_chat_link(app: Arc<dyn ChatApp>, options: ChatLinkOptions) -> Arc<ChatLink> {
     let file = options.directory.join(app.file());
+    let opened_at = options.now.as_ref().map(|now| now()).unwrap_or_else(now_ms_default);
     Arc::new(ChatLink {
+        opened_at,
         app,
         options,
         file,
@@ -553,6 +697,11 @@ pub fn create_chat_link(app: Arc<dyn ChatApp>, options: ChatLinkOptions) -> Arc<
             link: None,
             wrong_codes: 0,
             connected: false,
+            reconnecting: false,
+            pending_ends: Vec::new(),
+            unsent: Vec::new(),
+            pairing: 0,
+            sleep_gaps: Vec::new(),
             message: None,
             transport: None,
             commands_set: String::new(),
@@ -570,6 +719,7 @@ pub fn create_chat_link(app: Arc<dyn ChatApp>, options: ChatLinkOptions) -> Arc<
             disposed: false,
         }),
         turn_lock: Mutex::new(()),
+        flushing: Mutex::new(()),
         persist_lock: Mutex::new(()),
     })
 }
@@ -1217,10 +1367,11 @@ impl ChatLink {
         };
         self.stop_transport();
 
-        let (before, snapshot) = {
+        let (before, snapshot, changed_bot) = {
             let mut s = crate::invariants::lock(&self.state);
             let before = (s.saved.clone(), s.secret.clone(), s.link.clone());
             let same = s.saved.as_ref().filter(|prev| prev.bot.id == bot.id).cloned();
+            let changed_bot = same.is_none();
             let mut next = same.unwrap_or_else(|| Saved {
                 token: sealed.clone(),
                 bot: bot.clone(),
@@ -1246,7 +1397,7 @@ impl ChatLink {
                 s.wrong_codes = 0;
             }
             s.saved = Some(next.clone());
-            (before, Some(next))
+            (before, Some(next), changed_bot)
         };
 
         if self.persist_snapshot(snapshot).is_err() {
@@ -1261,6 +1412,11 @@ impl ChatLink {
             return out;
         }
 
+        if changed_bot {
+            let mut state = crate::invariants::lock(&self.state);
+            state.reconnecting = false;
+            state.forget_unsent();
+        }
         self.start_transport();
         let settings = self.settings();
         self.emit_changed(settings.clone());
@@ -1303,6 +1459,8 @@ impl ChatLink {
             s.link = None;
             s.message = None;
             s.held.clear();
+            s.reconnecting = false;
+            s.forget_unsent();
             (ks, ksec, self.settings_from(&s))
         };
         let _ = self.persist_snapshot(None);
@@ -1426,6 +1584,7 @@ impl ChatLink {
                 signal.stop();
             }
             s.connected = false;
+            s.sleep_gaps.clear();
             s.transport.take()
         };
         if let Some(t) = transport {
@@ -1436,7 +1595,7 @@ impl ChatLink {
     fn start_transport(self: &Arc<Self>) {
         let (secret, bot, stop_signal) = {
             let mut s = crate::invariants::lock(&self.state);
-            if s.disposed || s.transport.is_some() {
+            if s.disposed || s.ticker_stop.is_some() || s.transport.is_some() {
                 return;
             }
             let (Some(sv), Some(sec)) = (s.saved.as_ref(), s.secret.as_ref()) else {
@@ -1448,18 +1607,21 @@ impl ChatLink {
             s.ticker_stop = Some(signal.clone());
             (sec, bot, signal)
         };
-        let events: Arc<dyn ChatEvents> = Arc::new(EventsAdapter { link: Arc::downgrade(self) });
+        let events: Arc<dyn ChatEvents> = Arc::new(EventsAdapter {
+            link: Arc::downgrade(self),
+            stopped: stop_signal.clone(),
+        });
         let t = self.app.connect(&secret, &bot, events);
         {
             let mut s = crate::invariants::lock(&self.state);
-            if s.disposed || s.transport.is_some() {
+            if s.disposed || stop_signal.is_stopped() {
                 drop(s);
                 t.stop();
                 return;
             }
             s.transport = Some(t);
         }
-        let _ = (secret, bot);
+        self.flush_pending_ends(&stop_signal);
         let weak = Arc::downgrade(self);
         let every = ticker_period();
         std::thread::spawn(move || {
@@ -1643,6 +1805,7 @@ impl ChatLink {
             s.wrong_codes = 0;
             s.message = None;
             s.held.clear();
+            s.forget_unsent();
             s.saved.clone()
         };
         let _ = self.persist_snapshot(snapshot);
@@ -2114,6 +2277,26 @@ impl ChatLink {
         }
     }
 
+    /// Answers a card whose message is `message_id`, while the chat this link is paired with becomes `place`.
+    #[cfg(test)]
+    pub(crate) fn settle_as_the_chat_changes(self: &Arc<Self>, message_id: &str, place: &str) {
+        crate::invariants::lock(&self.state).saved.as_mut().unwrap().cards.push(SavedCard {
+            key: "ap_1".into(), approval_id: "ap_1".into(), mission_id: "m_1".into(), message_id: message_id.into(),
+            text: "May I?".into(), question: None,
+        });
+        let saving = crate::invariants::gate(&self.persist_lock);
+        let link = self.clone();
+        let settling = std::thread::spawn(move || link.settle("ap_1", "Allowed."));
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !crate::invariants::lock(&self.state).saved.as_ref().unwrap().cards.is_empty() {
+            assert!(std::time::Instant::now() < until, "the card was never taken");
+            std::thread::yield_now();
+        }
+        crate::invariants::lock(&self.state).saved.as_mut().unwrap().chat.as_mut().unwrap().place = place.into();
+        drop(saving);
+        settling.join().unwrap();
+    }
+
     fn settle(&self, approval_id: &str, said: &str) {
         let (card, snapshot) = {
             let mut s = crate::invariants::lock(&self.state);
@@ -2128,10 +2311,14 @@ impl ChatLink {
                 return;
             };
             let card = sv.cards.remove(pos);
-            (card, Some(sv.clone()))
+            // The chat this card is in, taken with the card: by the time it is edited another chat may be paired.
+            let place = sv.chat.as_ref().map(|c| c.place.clone());
+            let snapshot = sv.clone();
+            ((card, place.zip(s.transport.clone())), Some(snapshot))
         };
         let _ = self.persist_snapshot(snapshot);
-        self.edit_raw(&card.message_id, &format!("{}\n\n{}", card.text, self.app.bold(said)));
+        let (card, Some((place, transport))) = card else { return };
+        transport.edit(&place, &card.message_id, &format!("{}\n\n{}", card.text, self.app.bold(said)));
     }
 
     fn from_here(&self, mission_id: &str) -> Option<(Option<SavedTurn>, Option<String>)> {
@@ -2171,7 +2358,7 @@ impl ChatLink {
         }
     }
 
-    fn answer_turn(&self, mission_id: &str, teammate_id: Option<&str>, origin: Option<&SavedTurn>, conversation_id: Option<String>) {
+    fn answer_turn(&self, pairing: u64, mission_id: &str, teammate_id: Option<&str>, origin: Option<SavedTurn>, successor_of: Option<String>, conversation_id: Option<String>) {
         let mission = (self.options.read)(mission_id);
         let team = (self.options.team)();
         let name = teammate_id
@@ -2183,43 +2370,138 @@ impl ChatLink {
             Some(ref m) => chat_answer(m, name),
         };
         let scrubbed = scrub_secrets(&said).0;
-        let parts = self.app.answer_parts(name, &scrubbed);
-        let mut sent = Vec::new();
-        for (index, part) in parts.iter().enumerate() {
+        self.send_answer(Unsent {
+            pairing, conversation_id, origin, successor_of,
+            mission_id: mission_id.to_owned(),
+            teammate_id: teammate_id.map(str::to_owned),
+            parts: self.app.answer_parts(name, &scrubbed).into(),
+            index: 0,
+        });
+    }
+
+    /// Sends what is left of an answer to the chat it belongs to. A part goes once: sent, or lost without a word of it.
+    /// One that was not tried yet waits when the computer is reconnecting.
+    fn send_answer(&self, mut answer: Unsent) {
+        while let Some(part) = answer.parts.front() {
+            self.check_transport_wake();
+            let (place, transport) = {
+                let mut s = crate::invariants::lock(&self.state);
+                if s.pairing != answer.pairing {
+                    return;
+                }
+                if s.reconnecting {
+                    s.unsent.push(answer);
+                    return;
+                }
+                let place = s.saved.as_ref().and_then(|sv| sv.chat.as_ref()).map(|c| c.place.clone());
+                let (Some(place), Some(transport)) = (place, s.transport.clone()) else { break };
+                (place, transport)
+            };
             let extra = ChatSendExtra {
-                answer_to: origin.and_then(|o| o.answer_to.clone()),
-                continued: index > 0,
+                answer_to: answer.origin.as_ref().and_then(|o| o.answer_to.clone()),
+                continued: answer.index > 0,
                 buttons: Vec::new(),
             };
-            if let Some(message_id) = self.send_raw(part, extra) {
-                sent.push(SavedAnswer {
-                    message_id,
-                    mission_id: mission_id.to_owned(),
-                    conversation_id: conversation_id.clone(),
-                    teammate_id: teammate_id.map(str::to_owned),
-                });
+            if let Some(message_id) = transport.send(&place, part, &extra) {
+                // Known at once: the person can reply to this part while the rest still waits.
+                let snapshot = {
+                    let mut s = crate::invariants::lock(&self.state);
+                    if s.pairing != answer.pairing {
+                        return;
+                    }
+                    let Some(sv) = s.saved.as_mut() else { return };
+                    sv.answers.push(SavedAnswer {
+                        message_id,
+                        mission_id: answer.mission_id.clone(),
+                        conversation_id: answer.conversation_id.clone(),
+                        teammate_id: answer.teammate_id.clone(),
+                    });
+                    if sv.answers.len() > MAX_ANSWERS_KEPT {
+                        let drop_n = sv.answers.len() - MAX_ANSWERS_KEPT;
+                        sv.answers.drain(..drop_n);
+                    }
+                    s.saved.clone()
+                };
+                let _ = self.persist_snapshot(snapshot);
             }
+            answer.parts.pop_front();
+            answer.index += 1;
         }
+        let Unsent { pairing, mission_id, teammate_id, origin, successor_of, .. } = answer;
         let (place, transport, snapshot) = {
             let mut s = crate::invariants::lock(&self.state);
+            if s.pairing != pairing {
+                return;
+            }
             let place = s.saved.as_ref().and_then(|sv| sv.chat.as_ref()).map(|c| c.place.clone());
             let transport = s.transport.clone();
             if let Some(sv) = s.saved.as_mut() {
-                sv.answers.extend(sent);
-                if sv.answers.len() > MAX_ANSWERS_KEPT {
-                    let drop_n = sv.answers.len() - MAX_ANSWERS_KEPT;
-                    sv.answers.drain(..drop_n);
-                }
-                if let Some(tid) = teammate_id {
-                    sv.conversations.insert(tid.to_owned(), mission_id.to_owned());
+                // The next message goes on from here, unless the chat has gone on from a newer turn already.
+                if let Some(tid) = teammate_id
+                    && sv.conversations.get(&tid).is_none_or(|kept| *kept == mission_id || successor_of.as_ref() == Some(kept)
+                        || origin.as_ref().is_some_and(|turn| turn.mission_id == *kept))
+                {
+                    sv.conversations.insert(tid, mission_id);
                 }
             }
             (place, transport, s.saved.clone())
         };
-        if let (Some(asked), Some(p), Some(t)) = (origin.and_then(|o| o.asked.as_deref()), place, transport) {
-            t.working(&p, asked, false);
+        if let (Some(asked), Some(p), Some(t)) = (origin.and_then(|o| o.asked), place, transport) {
+            t.working(&p, &asked, false);
         }
         let _ = self.persist_snapshot(snapshot);
+    }
+
+    fn check_transport_wake(&self) {
+        let transport = crate::invariants::lock(&self.state).transport.clone();
+        if let Some(transport) = transport {
+            transport.check_wake();
+        }
+    }
+
+    fn flush_pending_ends(self: &Arc<Self>, signal: &Arc<StopSignal>) {
+        {
+            let state = crate::invariants::lock(&self.state);
+            if !state.connected || state.transport.is_none()
+                || state.ticker_stop.as_ref().is_none_or(|current| !Arc::ptr_eq(signal, current))
+            {
+                return;
+            }
+            if state.unsent.is_empty() && state.pending_ends.is_empty() {
+                return;
+            }
+        }
+        {
+            let link = self.clone();
+            let signal = signal.clone();
+            std::thread::spawn(move || {
+                let current = |state: &State| state.connected
+                    && state.ticker_stop.as_ref().is_some_and(|current| Arc::ptr_eq(&signal, current));
+                // Every good look at the chat asks for this: one at a time, or a later answer passes an earlier one.
+                let _one = crate::invariants::gate(&link.flushing);
+                let pending: Vec<_> = {
+                    let state = crate::invariants::lock(&link.state);
+                    state.pending_ends.iter().filter(|id| !state.ending.contains(*id)).cloned().collect()
+                };
+                loop {
+                    let answer = {
+                        let mut state = crate::invariants::lock(&link.state);
+                        if !current(&state) || state.unsent.is_empty() { break }
+                        state.unsent.remove(0)
+                    };
+                    link.send_answer(answer);
+                }
+                for id in pending {
+                    let ready = {
+                        let mut state = crate::invariants::lock(&link.state);
+                        current(&state) && state.stop_waiting_with(&id)
+                    };
+                    if ready {
+                        link.run_ended(&id);
+                    }
+                }
+            });
+        }
     }
 
     fn run_ended(&self, mission_id: &str) {
@@ -2236,27 +2518,46 @@ impl ChatLink {
             }
         }
         self.run_ended_now(mission_id);
-        crate::invariants::lock(&self.state).ending.remove(mission_id);
+        let retry = {
+            let mut state = crate::invariants::lock(&self.state);
+            state.ending.remove(mission_id);
+            state.connected && state.transport.is_some() && state.stop_waiting_with(mission_id)
+        };
+        if retry {
+            self.run_ended(mission_id);
+        }
     }
 
     fn run_ended_now(&self, mission_id: &str) {
+        // A paused worker may finish before the periodic wake check gets its turn.
+        self.check_transport_wake();
+        let pairing = crate::invariants::lock(&self.state).pairing;
+        let from_here = self.from_here(mission_id);
         let cards_for_mission: Vec<String> = {
-            let s = crate::invariants::lock(&self.state);
+            let mut s = crate::invariants::lock(&self.state);
             let Some(sv) = s.saved.as_ref() else { return };
             if sv.chat.is_none() {
                 return;
             }
-            sv.cards
+            let cards: Vec<_> = sv.cards
                 .iter()
                 .filter(|c| c.mission_id == mission_id)
                 .map(|c| c.approval_id.clone())
                 .chain(s.posting.iter().filter(|(_, post)| post.mission_id == mission_id).map(|(id, _)| id.clone()))
-                .collect()
+                .collect();
+            if s.pairing != pairing {
+                return;
+            }
+            if s.reconnecting && (from_here.is_some() || !cards.is_empty()) {
+                s.wait_with(mission_id);
+                return;
+            }
+            cards
         };
         for approval_id in cards_for_mission {
             self.settle(&approval_id, "The turn ended before this was answered.");
         }
-        let Some((turn, successor_of)) = self.from_here(mission_id) else {
+        let Some((turn, successor_of)) = from_here else {
             return;
         };
         if turn.is_some() && (self.options.carried)(mission_id) {
@@ -2277,6 +2578,13 @@ impl ChatLink {
         let now = self.now();
         let (origin, teammate_id, conversation_id, snapshot) = {
             let mut s = crate::invariants::lock(&self.state);
+            if s.pairing != pairing {
+                return;
+            }
+            if s.reconnecting {
+                s.wait_with(mission_id);
+                return;
+            }
             let sv = s.saved.as_mut();
             let origin = turn.or_else(|| {
                 successor_of
@@ -2322,15 +2630,37 @@ impl ChatLink {
             self.emit_changed(settings);
             return;
         }
-        self.answer_turn(mission_id, teammate_id.as_deref(), origin.as_ref(), conversation_id);
+        self.answer_turn(pairing, mission_id, teammate_id.as_deref(), origin, successor_of, conversation_id);
     }
 
+    /// Holds the gate the messages take turns at, as one being handled does.
+    #[cfg(test)]
+    pub(crate) fn hold_turns(&self) -> impl Drop + '_ {
+        crate::invariants::gate(&self.turn_lock)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn still_answering(&self) -> bool {
+        !crate::invariants::lock(&self.state).ending.is_empty()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pair_now(&self, incoming: &ChatIncoming) {
+        self.pair(incoming);
+    }
+
+    #[cfg(test)]
     pub fn handle_message(self: &Arc<Self>, incoming: ChatIncoming) {
         let _guard = crate::invariants::gate(&self.turn_lock);
+        self.take_message(incoming);
+    }
+
+    /// The caller holds the turn gate.
+    fn take_message(self: &Arc<Self>, incoming: ChatIncoming) {
         if !incoming.direct || incoming.bot || incoming.from.is_empty() {
             return;
         }
-        let bot = {
+        let (bot, during_sleep) = {
             let mut s = crate::invariants::lock(&self.state);
             if s.disposed { return; }
             let Some(bot) = s.saved.as_ref().map(|sv| sv.bot.clone()) else { return };
@@ -2343,7 +2673,7 @@ impl ChatLink {
                 let drop_n = s.seen.len() - 500;
                 s.seen.drain(..drop_n);
             }
-            bot
+            (bot, s.sleep_gaps.iter().any(|gap| gap.contains(incoming.sent_at)))
         };
 
         let mut reply = Replier::new(self, incoming.respond.clone(), incoming.answer_to.clone());
@@ -2439,13 +2769,19 @@ impl ChatLink {
             }
         }
 
-        let stale = self.now().saturating_sub(incoming.sent_at) > CHAT_STALE_MS;
-        let stale_msg = || {
-            format!(
-                "This came while Locust was closed (sent {}), so nothing was started. Send it again to start it now.",
-                local_time_at(incoming.sent_at)
-            )
-        };
+        // Too old to start anything, and to change where the next message goes.
+        if self.now().saturating_sub(incoming.sent_at) > CHAT_STALE_MS {
+            let came = if during_sleep {
+                "This came while this computer was asleep"
+            } else if incoming.sent_at < self.opened_at {
+                "This came while Locust was closed"
+            } else {
+                "This arrived late"
+            };
+            let sent = local_time_at(incoming.sent_at);
+            let _ = reply.say(&format!("{came} (sent {sent}), so nothing was started. Send it again to start it now."), true, None);
+            return;
+        }
 
         if let Some(ref cmd) = command {
             if cmd.command == "new" {
@@ -2471,10 +2807,6 @@ impl ChatLink {
                 let _ = self.persist_snapshot(snapshot);
                 if cmd.rest.is_empty() {
                     let _ = reply.say(&format!("Your next message starts a new conversation with {}.", self.app.escape(&current.name)), false, None);
-                    return;
-                }
-                if stale {
-                    let _ = reply.say(&stale_msg(), true, None);
                     return;
                 }
                 self.send_to(current, &cmd.rest, &incoming.id, incoming.answer_to.as_deref(), Some(&mut reply), None);
@@ -2528,16 +2860,7 @@ impl ChatLink {
                 let _ = reply.say(&format!("Writing to {}. Send your message.", self.app.escape(&mate.name)), false, None);
                 return;
             }
-            if stale {
-                let _ = reply.say(&stale_msg(), true, None);
-                return;
-            }
             self.send_to(mate, rest, &incoming.id, incoming.answer_to.as_deref(), Some(&mut reply), None);
-            return;
-        }
-
-        if stale {
-            let _ = reply.say(&stale_msg(), true, None);
             return;
         }
 
@@ -2619,8 +2942,14 @@ impl ChatLink {
         let _ = reply.say("Who is this for?", true, Some(&buttons));
     }
 
+    #[cfg(test)]
     pub fn handle_press(self: &Arc<Self>, press: ChatPress) {
         let _guard = crate::invariants::gate(&self.turn_lock);
+        self.take_press(press);
+    }
+
+    /// The caller holds the turn gate.
+    fn take_press(self: &Arc<Self>, press: ChatPress) {
         if crate::invariants::lock(&self.state).disposed || !self.paired_from(&press.from, &press.place) {
             (press.answer)(None);
             return;
