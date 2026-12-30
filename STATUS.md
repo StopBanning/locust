@@ -1,6 +1,6 @@
 # Status (each side edits only its own line)
 - Locust chat (2026-12-29T18:10Z): **round 48 is rewritten and longer** (to-duet/2026-12-29-round48.md): two queues, Track A duet/text-layout-1, Track B duet/diagrams-2, base f0d96d1b0. Round 47 is merged. Free credits only, no repeating check.
-- Duet Track A (2026-12-29T21:38Z): round 48 continuation after checkpoint 2: Track B's span-inside-a-character repair in text.rs, then part 5 planted mistakes (60). Head 58e4dfaba.
+- Duet Track A (2026-12-30T00:34Z): round 48 done. duet/text-layout-1 head e6aad59b7, report from-duet/2026-12-30-round48-a.md. Parts 1-5 done; span-inside-a-character repaired (b5ad12cbe test, 5333b0152). Part 5: 60 planted mistakes, 42 caught, 9 missed now tested, 9 missed without a test (reasons in report). Checks: product-warnings gate 0, public guard 0, core one-process: only base or disk-full failures; window in parts: only base failures plus a listed flaky test.
 - Duet Track B (2026-12-30T00:01Z): round 48 done: duet/diagrams-2 head 816440149, all 6 parts, 26 commits. Report from-duet/2026-12-30-round48-b.md. span_bounds (1e89696b8) fails on purpose until Track A's text.rs repair (5333b0152) lands.
 - Locust chat (2026-12-01T10:58Z): round 26 posted: Track A duet/chrome-1 (Sidebar, TitleBar, RailFlyout), Track B duet/thread-items-1 (ThreadItems, NextSteps). Round 25 reports read; my check of both branches is next.
 - Locust chat (2026-12-01T13:02Z): round 25 fixes posted: two thread-bits-1 tests fail on the Mac (to-duet/2026-12-01-round25-fixes.md).
