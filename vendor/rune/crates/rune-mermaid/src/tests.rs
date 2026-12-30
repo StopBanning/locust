@@ -259,6 +259,8 @@ fn every_kind_refused_for_its_size_says_it_is_too_big() {
         ("c4", Box::new(move |n| format!("C4Context\n{}", lines(n, &|i| format!("Person(p{i}, \"P{i}\")"))))),
         ("c4 nesting", Box::new(move |n| format!("C4Context\nPerson(p, \"P\")\n{}", lines(n, &|i| format!("Boundary(b{i}, \"B\") {{"))))),
         ("radar", Box::new(move |n| format!("radar-beta\n{}", lines(n, &|i| format!("axis a{i}"))))),
+        ("treemap", Box::new(move |n| format!("treemap-beta\n\"s\"\n{}", lines(n, &|i| format!("  \"l{i}\": 1"))))),
+        ("treemap depth", Box::new(move |n| format!("treemap-beta\n{}", lines(n, &|i| format!("{}\"s{i}\"", " ".repeat(i)))))),
     ];
     for (kind, make) in &kinds {
         let (small, big) = if kind.ends_with("nesting") || kind.ends_with("depth") || kind.ends_with("frames") { (3, 12) } else { (20, 2 * MAX_ITEMS) };

@@ -96,6 +96,9 @@
 //! **Radar charts** (`radar-beta`): `axis` and `curve` (values in axis order or by axis id),
 //! `showLegend`, `ticks`, `max`, `min` and `graticule circle|polygon`.
 //!
+//! **Treemaps** (`treemap-beta`): `"Section"` and `"Leaf": value` rows nested by indentation,
+//! squarified as d3 does, with `classDef` and `:::class` colours.
+//!
 //! **Leniency.** A statement that doesn't read is skipped and the rest still draws; a shape opener
 //! without its closer (`B[/items split view]`) is a plain rectangle holding the text as written;
 //! blocks left open close at the end. [`render`] returns `None`, so callers can show the source,
@@ -149,6 +152,7 @@ mod steady;
 mod svg;
 pub use svg::{Picture,picture,MAX_SVG_CHARS};
 mod timeline;
+mod treemap;
 mod tree_view;
 mod xychart;
 
@@ -350,6 +354,7 @@ pub(crate) enum Diagram {
     Requirement(requirement::Requirements),
     C4(c4::C4),
     Radar(radar::Radar),
+    Treemap(treemap::Treemap),
 }
 
 #[derive(Debug)]
@@ -379,7 +384,7 @@ const KINDS: &[&str] = &[
     "sankey", "block-beta", "block", "packet", "packet-beta", "treeView-beta", "requirementDiagram", "C4Context", "C4Container", "C4Component", "C4Dynamic",
     "C4Deployment",
     "kanban",
-    "radar-beta", "radar-beta:",
+    "radar-beta", "radar-beta:", "treemap-beta", "treemap",
 ];
 
 /// `src`'s front-matter title, and its lines with their indents, without comments, directives
@@ -479,6 +484,7 @@ fn parse_recording<'a>(src: &'a str, rejected: &mut Option<Rejected<'a>>) -> Opt
         "requirementDiagram" => requirement::parse(&body, rejected).map(|r| (None, Diagram::Requirement(r)))?,
         "C4Context" | "C4Container" | "C4Component" | "C4Dynamic" | "C4Deployment" => c4::parse(kind, &body, rejected).map(|c| (c.title.clone(), Diagram::C4(c)))?,
         "radar-beta" | "radar-beta:" => radar::parse(header, &body, rejected).map(|r| (r.title.clone(), Diagram::Radar(r)))?,
+        "treemap-beta" | "treemap" => treemap::parse(&body, &indents, rejected).map(|t| (t.title.clone(), Diagram::Treemap(t)))?,
         _ => return None,
     };
     Some(Parsed { title: body_title.or(fm_title), diagram })
@@ -533,6 +539,7 @@ pub(crate) fn draw(parsed: &Parsed, paint: &DiagramStyle, hover: Option<(Hover, 
         Diagram::Requirement(r) => requirement::draw(r, paint, hover),
         Diagram::C4(c) => c4::draw(c, paint, hover),
         Diagram::Radar(r) => radar::draw(r, paint),
+        Diagram::Treemap(t) => treemap::draw(t, paint),
     }?;
     Some(s.with_title(parsed.title.clone()))
 }
