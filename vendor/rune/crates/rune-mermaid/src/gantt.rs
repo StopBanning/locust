@@ -79,7 +79,7 @@ struct Raw {
 }
 
 pub(crate) fn parse<'a>(header: &'a str, body: &[&'a str], rejected: &mut Option<crate::Rejected<'a>>) -> Option<Gantt> {
-    let mut g = Gantt { title: None, sections: Vec::new(), tasks: Vec::new(), axis: "%Y-%m-%d".into(), tick: None, excludes: Excludes::default() };
+    let mut g = Gantt { title: None, sections: Vec::new(), tasks: Vec::new(), axis: String::new(), tick: None, excludes: Excludes::default() };
     let mut format = "YYYY-MM-DD".to_owned();
     let (mut raws, mut inclusive, mut weekend_friday, mut weekends) = (Vec::new(), false, false, false);
     // `dateFormat` applies to every task, wherever it is set, so tasks are read after it.
@@ -148,6 +148,10 @@ pub(crate) fn parse<'a>(header: &'a str, body: &[&'a str], rejected: &mut Option
         }
     }
     g.tasks = resolve(&raws, &g.excludes);
+    // ganttRenderer.js makeGrid: the given axisFormat, else `%d` for dates by day of the month, else ISO.
+    if g.axis.is_empty() {
+        g.axis = if format == "D" { "%d" } else { "%Y-%m-%d" }.to_owned();
+    }
     (!g.tasks.is_empty()).then_some(g)
 }
 
