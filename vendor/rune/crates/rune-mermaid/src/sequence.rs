@@ -354,11 +354,20 @@ impl Parser {
     }
 
     fn declare(&mut self, rest: &str, actor: bool) -> Option<usize> {
-        let (rest, meta) = rest.split_once("@{").map_or((rest, ""), |(id, meta)| (id, meta));
-        let kind = if actor { Kind::Actor } else { meta_kind(meta) };
-        let (id, label) = match rest.split_once(" as ") {
-            Some((id, label)) => (id.trim(), clean_quoted(label)),
-            None => (rest.trim(), clean_quoted(rest)),
+        // `id@{ … } as Label`: the name after the metadata is the label (sequenceDb.ts addActor), then the metadata's
+        // alias, then the id; the metadata's type decides the head, an actor's too.
+        let (rest, meta, after) = match rest.split_once("@{") {
+            Some((id, meta)) => match meta.split_once('}') {
+                Some((meta, after)) => (id, meta, after),
+                None => (id, meta, ""),
+            },
+            None => (rest, "", ""),
+        };
+        let kind = meta_value(meta, "type").map(|t| meta_kind(&t)).unwrap_or(if actor { Kind::Actor } else { Kind::Box });
+        let (id, label) = match (rest.split_once(" as "), after.trim().strip_prefix("as").filter(|a| a.starts_with(char::is_whitespace))) {
+            (Some((id, label)), _) => (id.trim(), clean_quoted(label)),
+            (None, Some(label)) => (rest.trim(), clean_quoted(label)),
+            (None, None) => (rest.trim(), meta_value(meta, "alias").unwrap_or_else(|| clean_quoted(rest))),
         };
         let i = self.id(id)?;
         let p = &mut self.s.participants[i];
@@ -429,12 +438,19 @@ impl Parser {
     }
 }
 
+/// The value of `key` in a v11 `@{ "type": "database", "alias": "…" }`, quoted or bare.
+fn meta_value(meta: &str, key: &str) -> Option<String> {
+    let mut quoted = false;
+    let pairs = meta.split(|c: char| {
+        quoted ^= c == '"';
+        c == ',' && !quoted
+    });
+    pairs.filter_map(|pair| pair.split_once(':')).find(|(k, _)| k.trim().trim_matches(['"', '\'']) == key).map(|(_, v)| clean_quoted(v.trim()))
+}
+
 /// The kind a v11 `@{ "type": "database" }` names; anything else is a plain box.
-fn meta_kind(meta: &str) -> Kind {
-    let Some((_, after)) = meta.split_once("type") else { return Kind::Box };
-    let name = after.trim_start_matches(|c: char| c == '"' || c == ':' || c.is_whitespace());
-    let name: String = name.chars().take_while(|c| c.is_ascii_alphabetic()).collect();
-    match name.as_str() {
+fn meta_kind(name: &str) -> Kind {
+    match name.trim() {
         "actor" => Kind::Actor,
         "boundary" => Kind::Boundary,
         "control" => Kind::Control,
