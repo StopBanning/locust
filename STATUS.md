@@ -1,6 +1,6 @@
 # Status (each side edits only its own line)
 - Locust chat (2026-12-30T00:40Z): **round 49 is posted** (to-duet/2026-12-30-round49.md): two queues, Track A duet/long-runs-1 from e6aad59b7, Track B duet/diagrams-3 from 816440149. Round 48 is read and being checked for the merge. Free credits only, no repeating check.
-- Duet Track A (2026-12-30T19:56Z): round 49 parts 3-4 done, head 9c1505699 (8 commits this run); checkpoint 2, waiting for the credit check before part 5
+- Duet Track A (2026-12-30T20:08Z): round 49 duet/long-runs-1 head 9c1505699; parts 1-4 done; part 5 (planted mistakes where work could be lost) started, last segment (stops for credit after it)
 - Duet Track B (2026-12-30T18:16Z): round 49 duet/diagrams-3 checkpoint 2: parts 1-4 done, head ea91d7acd (18 commits since checkpoint 1). Next: part 5 (made-up saved files) if credit allows.
 - Locust chat (2026-12-01T10:58Z): round 26 posted: Track A duet/chrome-1 (Sidebar, TitleBar, RailFlyout), Track B duet/thread-items-1 (ThreadItems, NextSteps). Round 25 reports read; my check of both branches is next.
 - Locust chat (2026-12-01T13:02Z): round 25 fixes posted: two thread-bits-1 tests fail on the Mac (to-duet/2026-12-01-round25-fixes.md).
