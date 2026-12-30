@@ -52,3 +52,21 @@ fn bars_rise_with_their_values_upright_and_on_their_side() {
         }
     }
 }
+
+// xychart.jison dataPoint: a number and an optional quoted label. xychartDb.ts gives a line its labels, and linePlot.ts
+// writes each 10 px above its point in the line's colour; a bar's labels are read and left out. Mermaid's
+// documentation labels its points this way; here the whole chart stayed source.
+#[test]
+fn a_line_writes_the_label_given_with_a_point_and_a_bar_reads_past_it() {
+    let src = "xychart\n    x-axis [Q1, Q2, Q3, Q4]\n    y-axis \"Revenue ($M)\" 0 --> 100\n    line [25 \"Launch\", 45, 72, 90 \"Target Hit\"]\n    bar [10 \"ten\", 20]";
+    let x = match crate::parse(src).map(|p| p.diagram) {
+        Some(crate::Diagram::XyChart(x)) => x,
+        _ => panic!("not an XY chart"),
+    };
+    assert_eq!(x.series.iter().map(|s| s.values.clone()).collect::<Vec<_>>(), [vec![25.0, 45.0, 72.0, 90.0], vec![10.0, 20.0]]);
+    let s = crate::scene(src, &DiagramStyle::neutral(false), None).unwrap();
+    let launch = s.labels.iter().find(|l| l.text == "Launch").expect("the line's label");
+    assert!(s.labels.iter().any(|l| l.text == "Target Hit"));
+    assert!(!s.labels.iter().any(|l| l.text == "ten"), "a bar's label is left out");
+    assert_eq!(launch.font.size, 12.0);
+}
