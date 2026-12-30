@@ -137,7 +137,8 @@ on there too: each later message to it is sent the same way. While the task work
 and after Locust is opened again before it has ended, Codex CLI reads its answer
 back. Nothing of it is sent before you press Send. Stop asks Codex CLI to stop the
 task in the cloud, and Locust says so when it cannot tell that it did. Closing
-Locust does not stop it.
+Locust does not stop it. On Windows Locust can only start a task: its answer is
+not read back and it cannot be stopped from here yet.
 
 **A voice call.** Talk, beside the chat box's microphone, starts a call with
 ChatGPT's own voice. Locust does not place it: Codex CLI does, with the ChatGPT

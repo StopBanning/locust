@@ -115,6 +115,14 @@ fn deny(text: impl Into<String>) -> MayDoRow {
     }
 }
 
+/// A turn in Codex Cloud works on a copy of the repository there, and nothing of Locust's limits it.
+fn what_codex_cloud_may_do() -> MayDo {
+    MayDo {
+        rows: vec![allow("change its own copy of this repository, in Codex Cloud"), deny("changing the files in this folder")],
+        rest: "Codex Cloud decides what else it may do. No card asks you there, and no rule of yours applies.".into(),
+    }
+}
+
 /// Exact port of `apps/desktop/src/shared/may-do.ts` `whatItMayDo`.
 pub fn what_it_may_do(runtime: &str, sandbox: &str, mode: Option<&str>) -> MayDo {
     let read = allow("read the files in this folder");
@@ -433,6 +441,8 @@ pub struct TurnInput {
     pub model: String,
     pub resolved_route_id: String,
     pub sandbox: String,
+    /// It works in Codex Cloud, where neither a mode nor a card of Locust's reaches.
+    pub codex_cloud: bool,
     pub mode: Option<String>,
     pub continues_reason: Option<String>,
     pub started_by_kind: Option<String>,
@@ -464,6 +474,7 @@ pub struct RunReport {
     pub account: String,
     pub resolved_route_id: String,
     pub sandbox: String,
+    pub codex_cloud: bool,
     pub sandbox_label: &'static str,
     pub phase: String,
     pub running: bool,
@@ -518,8 +529,11 @@ pub(crate) fn build_selected_report(
         runtime_display_name(&input.runtime).to_owned()
     };
     let sandbox_opt = (!input.sandbox.is_empty()).then_some(input.sandbox.as_str());
-    let may_do = (!input.runtime.is_empty() && !input.sandbox.is_empty())
-        .then(|| what_it_may_do(&input.runtime, &input.sandbox, input.mode.as_deref()));
+    let may_do = (!input.runtime.is_empty() && !input.sandbox.is_empty()).then(|| if input.codex_cloud {
+        what_codex_cloud_may_do()
+    } else {
+        what_it_may_do(&input.runtime, &input.sandbox, input.mode.as_deref())
+    });
     let (cost_label, cost_line) = cost_label_and_line(&input.events, input.running);
 
     let recovery_note = if let Some(next) = next_turn {
@@ -555,7 +569,8 @@ pub(crate) fn build_selected_report(
         account: account_phrase(&input.runtime, &input.model, &input.resolved_route_id),
         resolved_route_id: input.resolved_route_id.clone(),
         sandbox: input.sandbox.clone(),
-        sandbox_label: sandbox_phrase(sandbox_opt),
+        codex_cloud: input.codex_cloud,
+        sandbox_label: if input.codex_cloud { "in Codex Cloud" } else { sandbox_phrase(sandbox_opt) },
         phase: input.phase.clone(),
         running: input.running,
         event_count: input.event_count,
@@ -750,6 +765,7 @@ mod tests {
             model: "gpt-6-astra".into(),
             resolved_route_id: "codex-account:default".into(),
             sandbox: "read-only".into(),
+            codex_cloud: false,
             mode: Some("ask".into()),
             continues_reason: None,
             started_by_kind: None,
@@ -776,6 +792,7 @@ mod tests {
             model: "claude-sonnet-4-6".into(),
             resolved_route_id: "claude-account:default".into(),
             sandbox: "workspace-write".into(),
+            codex_cloud: false,
             mode: Some("accept-edits".into()),
             continues_reason: Some("route-switch".into()),
             started_by_kind: Some("carry-on".into()),
@@ -794,6 +811,14 @@ mod tests {
             integrity_issue_count: 0,
             recovery: None,
         };
+
+        // The same turn in Codex Cloud: what Locust's mode would allow here is not said of it.
+        let cloud = build_conversation_reports(&[TurnInput { codex_cloud: true, sandbox: "workspace-write".into(), ..t1.clone() }], None);
+        assert_eq!(cloud[0].sandbox_label, "in Codex Cloud");
+        let may = cloud[0].may_do.as_ref().unwrap();
+        assert_eq!(may.rows.iter().map(|r| (r.verdict, r.text.as_str())).collect::<Vec<_>>(), [
+            ("allow", "change its own copy of this repository, in Codex Cloud"), ("deny", "changing the files in this folder")]);
+        assert!(may.rest.starts_with("Codex Cloud decides what else it may do."), "{}", may.rest);
 
         let reports = build_conversation_reports(&[t1, t2], None);
         assert_eq!(reports.len(), 2);

@@ -18,12 +18,18 @@ const NOT_INSTALLED: &str = "Codex is not installed on this computer, so Locust 
 const OLD_CODEX: &str = "This version of Codex cannot start a cloud task Locust can follow. Update Codex, then send it again.";
 const NOT_CODEX: &str = "Only a Codex model can work in Codex Cloud. Pick one, or turn Cloud off.";
 const OWN_CHAT: &str = "A cloud task starts a conversation of its own. Start a new conversation, then send it there.";
+/// Following a task takes Codex's own view of it, in a terminal of its own, which Locust has on a Mac and on Linux.
+pub const CAN_FOLLOW: bool = cfg!(unix);
+const NOT_FOLLOWED_HERE: &str =
+    "Locust cannot follow a cloud task on Windows yet. Open it in Codex to go on with it there, or pick another agent to go on here.";
 const MOVED_ON: &str = "The conversation moved on before this reply could start. Send it again.";
 
 #[cfg(test)]
 thread_local! {
     /// A stand-in for Codex: the program that is run, and its view of a conversation.
     pub(super) static STAND_IN: std::cell::RefCell<Option<(PathBuf, Look)>> = const { std::cell::RefCell::new(None) };
+    /// This thread's sends are answered as they are on Windows.
+    pub(super) static AS_ON_WINDOWS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 pub(crate) fn marked(metadata: &Value) -> bool {
@@ -52,6 +58,9 @@ struct Tools {
 }
 
 fn tools(store: &Store, account: Option<&str>, folder: &Path) -> Result<Tools, String> {
+    if !CAN_FOLLOW { return Err(NOT_FOLLOWED_HERE.into()); }
+    #[cfg(test)]
+    if AS_ON_WINDOWS.get() { return Err(NOT_FOLLOWED_HERE.into()); }
     #[cfg(test)]
     if let Some((program, look)) = STAND_IN.with(|held| held.borrow().clone()) {
         return Ok(Tools { program, env: Vec::new(), look });
@@ -157,8 +166,11 @@ pub(super) fn send(job: Send, origin: Origin, store: Store, mode: Mode, clock: c
     }
     let args = codex_cloud::exec_args(thread.as_deref(), model.as_deref(), job.effort.as_deref(), &job.prompt);
     let continuation = previous.as_ref().map(|tip| Continuation { mission_id: tip.clone(), thread: thread.clone() });
+    // The mode is only what was asked for: Codex Cloud is told none. It may change its own copy of the repository, and a
+    // record has to say what a turn could do: one that says nothing is not opened by the Electron app.
     let mut extra = json!({"cwd": folder, "workspaceId": crate::workspace_settings::workspace_id_for(&folder),
-        "mode": mode.as_str(), "sandbox": mode.sandbox(), "resolvedRouteId": route_id_at_start("codex", model.as_deref(), account.as_deref())});
+        "mode": mode.as_str(), "sandbox": "workspace-write", "peerDeliveryFailed": false, "receivedPeerCount": 0,
+        "resolvedRouteId": route_id_at_start("codex", model.as_deref(), account.as_deref())});
     extra[MARK] = json!(true);
     if let Some(effort) = &job.effort { extra["effort"] = json!(effort); }
     if let Some(account) = &account { extra["account"] = json!(account); }

@@ -8,6 +8,7 @@ pub(super) static BEFORE_SUCCESSOR: Mutex<Option<Box<dyn FnOnce() + std::marker:
 
 pub const SWITCHING: &str = "Handing it over";
 pub const ON_THE_CLOUD: &str = "This is running on your cloud computer. Stop it first, then choose where to continue. Nothing was changed.";
+pub const IN_CODEX_CLOUD: &str = "This is running in Codex Cloud. Stop it first, then choose where to continue. Nothing was changed.";
 pub const NOT_ACTIVE: &str = "That mission is no longer active, so there is nothing to hand off.";
 const STOPPED_UNSAFE: &str = "The mission was stopped, but it could not be reconciled, so nothing was handed off.";
 /// codex-mission.ts:3769-3774 over mission-store's checkpoint.ts:215-219: a ledger that stops short of its end is
@@ -165,7 +166,10 @@ pub fn handoff(request: Request) -> Result<Accepted, String> {
         return Err(NOT_ACTIVE.to_owned());
     }
     // Its work is in the cloud's copy of the folder: the next agent would begin again here, in the folder itself.
-    if meta.get("cloudComputer").is_some_and(|mark| mark != &json!(false)) || super::codex_cloud_turn::marked(&meta) {
+    if super::codex_cloud_turn::marked(&meta) {
+        return Err(IN_CODEX_CLOUD.to_owned());
+    }
+    if meta.get("cloudComputer").is_some_and(|mark| mark != &json!(false)) {
         return Err(ON_THE_CLOUD.to_owned());
     }
     let mode = Mode::parse(&request.mode).ok_or("Choose a mode Locust knows. Nothing was changed.")?;

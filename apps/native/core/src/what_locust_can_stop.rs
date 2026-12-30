@@ -50,7 +50,7 @@ pub const WHAT_LOCUST_CAN_STOP: &[StopRow] = &[
         runtime: "codex",
         reach: StopReach::EachAction,
         asks: "In Approve each action: every command that does more than read, and every file change, before it runs.",
-        without: "In Ask and Plan it works in Codex\u{2019}s own sandbox, where its commands can read but change nothing; in Edit, where they can also change files in this folder. In Ask and Plan it starts none of the MCP servers or plugins your Codex runs as programs on this computer, nor its own browser or computer use. It asks nothing in those modes, or in Auto.",
+        without: "In Ask and Plan it works in Codex\u{2019}s own sandbox, where its commands can read but change nothing; in Edit, where they can also change files in this folder. In Ask and Plan it starts none of the MCP servers or plugins your Codex runs as programs on this computer, nor its own browser or computer use. It asks nothing in those modes, or in Auto. A chat in Codex Cloud works on a copy of the repository there: Codex Cloud decides what it may do, and no card, mode or saved rule of yours applies.",
         always: Some(KEPT_BY_LOCUST),
     },
     StopRow {

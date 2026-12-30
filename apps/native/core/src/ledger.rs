@@ -3578,6 +3578,7 @@ impl Session {
             model: m.model.clone(),
             resolved_route_id: m.resolved_route_id.clone(),
             sandbox: m.sandbox.clone(),
+            codex_cloud: m.codex_cloud,
             mode: m.mode.clone(),
             continues_reason: m.continues_reason.clone(),
             started_by_kind: m.started_by_kind.clone(),

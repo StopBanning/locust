@@ -1869,6 +1869,7 @@ fn pick_composer_model(s: &mut State, teammate: &str, pick: TurnPick) {
 }
 
 fn pick_composer_mode(s: &mut State, mode: String) {
+    if cloud_tasks::in_codex_cloud(s) { return; }
     let page = page_shown(s);
     if page == pages::Page::Conversation {
         s.composer_mode = Some(mode);
@@ -3318,7 +3319,7 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         }
     }
     if event.mods.shift && !event.mods.alt && event.is_command('m') {
-        if selected_conversation(s).is_some() {
+        if selected_conversation(s).is_some() && !cloud_tasks::in_codex_cloud(s) {
             thread_view::close_composer_menus(s);
             s.mode_menu = true;
         }

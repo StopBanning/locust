@@ -75,6 +75,8 @@ fn a_cloud_task_is_a_conversation_and_a_follow_up_stays_in_the_cloud() {
     over(&id);
     let turn = turn_records(&id).unwrap();
     assert!(marked(&turn.metadata));
+    // It was sent in Ask, which nothing told Codex Cloud: no record calls it read-only.
+    assert_eq!((&turn.metadata["mode"], &turn.metadata["sandbox"]), (&json!("ask"), &json!("workspace-write")));
     assert_eq!(said(&turn.events), ["First words", "Last words"]);
     assert_eq!(turn.events.iter().filter(|e| e["type"] == "run.completed").count(), 1);
     assert_eq!(CloudTaskService::rows_of(&rig.store()).row(THREAD).unwrap().status.state, CloudState::Ready, "the Cloud tasks panel lists it");
@@ -269,4 +271,24 @@ fn closing_locust_is_never_a_stop_in_the_cloud() {
     let end = drive_runtime_controlled(&mut runtime, &mut writer, &flag, &mut None, &Channel::new(), mission, &store, pipe, Some(&closing));
     assert_eq!(end, DriveEnd::Detached);
     assert!(!stopped.load(Ordering::SeqCst));
+}
+
+/// Locust cannot read a cloud task back on Windows, so it neither starts one as a chat nor goes on with one there.
+#[test]
+fn on_windows_a_chat_in_the_cloud_is_refused_in_words() {
+    let rig = Rig::new();
+    rig.codex("exit 9", "");
+    left(&rig, "mission_cloudy", Some(THREAD));
+    let mut w = LedgerWriter::reopen(&rig.store(), "mission_cloudy").unwrap();
+    w.append("run.completed", json!({}), None).unwrap();
+    drop(w);
+    change_followed(&rig.store(), |held| held.clear()).unwrap();
+    AS_ON_WINDOWS.set(true);
+    let new = send_from(rig.job(None, "Look at it"), asked()).err();
+    let next = send_from(rig.job(Some("mission_cloudy"), "And then?"), Origin::default()).err();
+    AS_ON_WINDOWS.set(false);
+    assert_eq!(new.as_deref(), Some(NOT_FOLLOWED_HERE));
+    assert_eq!(next.as_deref(), Some(NOT_FOLLOWED_HERE), "and it is never run on this computer instead");
+    assert!(!rig.root.join("args").exists(), "Codex was never asked");
+    assert!(followed(&rig.store()).unwrap().is_empty());
 }
