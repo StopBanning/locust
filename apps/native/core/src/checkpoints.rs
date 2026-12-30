@@ -358,8 +358,9 @@ fn take_copy(store: &Store, workspace: &Path, git_here: bool, now: std::time::In
             Ok(info) => info,
             Err(e) => {
                 // It is there and cannot be looked at (its folder is closed): not kept, so Undo never takes it for a file
-                // the turn made. One that is gone needs no word.
-                if e.kind() != io::ErrorKind::NotFound {
+                // the turn made. One that is gone needs no word, but a name that is not text was read with a stand-in
+                // letter, so the file is there under its own name and is not kept either.
+                if e.kind() != io::ErrorKind::NotFound || p.contains(char::REPLACEMENT_CHARACTER) {
                     not_kept.push(p);
                 }
                 continue;
