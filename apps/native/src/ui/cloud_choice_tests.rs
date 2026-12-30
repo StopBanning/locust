@@ -1241,7 +1241,7 @@ fn a_codex_cloud_task_opens_as_a_conversation() {
     use std::time::{Duration, Instant};
     for (in_the_cloud, goes_to) in [(false, None), (true, Some("older".to_owned()))] {
         let (_world, mut rt) = window("codex", false, false, Some("tip"));
-        let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sent = Arc::new(std::sync::Mutex::new(Vec::<(Option<String>, String)>::new()));
         let heard = sent.clone();
         rt.update(|s, tx| {
             s.engine = Some(crate::Kind::Native);
@@ -1250,7 +1250,7 @@ fn a_codex_cloud_task_opens_as_a_conversation() {
             pane.snapshot.running = !in_the_cloud;
             s.test_send = Some(Arc::new(move |conversation, words| {
                 heard.lock().unwrap().push((conversation, words));
-                Err("Not now".into())
+                Err("Not now".to_owned())
             }));
             s.cloud.codex.on = true;
             s.draft.replace_text("Look at it".into());
