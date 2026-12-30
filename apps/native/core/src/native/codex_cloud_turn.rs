@@ -166,25 +166,31 @@ pub(super) fn send(job: Send, origin: Origin, store: Store, mode: Mode, clock: c
     if let Some(relay) = &origin.relay { extra["relay"] = relay.clone(); }
     if let Some(marker) = origin.window_send_id.as_deref().filter(|id| crate::ledger::safe_id(id)) { extra["windowSendId"] = json!(marker); }
     let unsaved = |e: io::Error| format!("Locust could not save this conversation, so nothing was started: {e}");
+    // Before there is a turn at all: one that Locust would not find again after a restart is not begun, and one it
+    // finds with no task named says so. Whatever fails from here on takes the note away again.
+    let told = id.clone();
+    change_followed(&store, |held| held.push(told))
+        .map_err(|why| format!("Locust could not note this cloud task, so it did not start it. {why}"))?;
+    let forget = || { let _ = change_followed(&store, |held| held.retain(|one| one != &id)); };
     let mut writer = LedgerWriter::create_runtime_with(&store, &id, &job.prompt, model.as_deref().unwrap_or("account-default"),
-        &tools.program.to_string_lossy(), "codex", &args, continuation.as_ref(), &extra).map_err(unsaved)?;
+        &tools.program.to_string_lossy(), "codex", &args, continuation.as_ref(), &extra)
+        .inspect_err(|_| forget()).map_err(unsaved)?;
+    let not_begun = |writer: &mut LedgerWriter, why: String| {
+        record_failure(writer, false, &io::Error::other(why.clone()));
+        forget();
+        why
+    };
     for note in notes {
-        writer.append("adapter.diagnostic", json!({"level": "info", "code": "codex.cloud_note", "terminal": false, "message": note, "evidence": {"redacted": true}}), None)
-            .map_err(unsaved)?;
+        let kept = writer.append("adapter.diagnostic", json!({"level": "info", "code": "codex.cloud_note", "terminal": false, "message": note, "evidence": {"redacted": true}}), None);
+        if let Err(e) = kept { return Err(not_begun(&mut writer, unsaved(e))); }
     }
     if !is_nobody(&job.teammate) {
-        crate::people::record_owner(&store, &id, &job.teammate.id)?;
+        if let Err(why) = crate::people::record_owner(&store, &id, &job.teammate.id) { return Err(not_begun(&mut writer, why)); }
         approvals_channel().register_teammate(&id, &job.teammate.id);
         let mut route = json!({"runtime": "codex", "model": model.as_deref().unwrap_or("account-default"), "mode": mode.as_str()});
         if let Some(effort) = &job.effort { route["effort"] = json!(effort); }
         if let Some(account) = &account { route["account"] = json!(account); }
         let _ = crate::people::remember_route_of_start(&store, &job.teammate.id, &route);
-    }
-    // Before the task can start: one that Locust would not find again after a restart is not begun.
-    let told = id.clone();
-    if let Err(why) = change_followed(&store, |held| held.push(told)) {
-        record_failure(&mut writer, false, &io::Error::other(format!("Locust could not note this cloud task, so it did not start it. {why}")));
-        return Err(why);
     }
     let began = clock.clone();
     clock.track(origin.window_send_id.as_deref(), "codex");
