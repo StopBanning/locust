@@ -99,7 +99,7 @@ fn keeps_no_secret_and_keeps_the_thinking() {
     let events = run(&[
         started(),
         line("future/event", json!({"threadId": "thread_9", "feature": {"enabled": true, "access_token": "very-secret-token-value"}, "api_key": key})),
-        line("item/completed", json!({"threadId": "thread_9", "item": {"id": "reasoning-1", "type": "reasoning", "content": ["The key is read first."], "text": "also private", "summary": ["Reading the files"], "status": "completed"}})),
+        line("item/completed", json!({"threadId": "thread_9", "item": {"id": "reasoning-1", "type": "reasoning", "content": [format!("The key is read first. {key}")], "text": "also private", "summary": ["Reading the files"], "status": "completed"}})),
         completed(),
     ]);
     let ledger = serde_json::to_string(&events.iter().map(|e| &e.payload).collect::<Vec<_>>()).unwrap();
@@ -107,7 +107,7 @@ fn keeps_no_secret_and_keeps_the_thinking() {
         assert!(!ledger.contains(secret), "{secret}");
     }
     let step = of(&events, "step.completed")[0];
-    assert_eq!((&step.payload["itemType"], &step.payload["message"]), (&json!("reasoning"), &json!("Reading the files\n\nThe key is read first.")));
+    assert_eq!((&step.payload["itemType"], &step.payload["message"]), (&json!("reasoning"), &json!("Reading the files\n\nThe key is read first. [redacted]")));
 }
 
 // case: turns malformed JSON into a redacted, nonterminal diagnostic

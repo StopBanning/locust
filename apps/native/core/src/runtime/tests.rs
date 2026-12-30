@@ -308,6 +308,12 @@ fn run_claude(scenario: &str) {
     // Thinking Claude Code shows is kept for its thinking row (claude-thinking-is-kept-for-its-thinking-row.test.ts);
     // every other scenario carries none.
     assert_eq!(contents.contains("THE_THOUGHT_ITSELF"), scenario == "thinking");
+    if scenario == "thinking" {
+        for line in contents.lines() {
+            let event: serde_json::Value = serde_json::from_str(line).unwrap();
+            assert!(!event["event"]["payload"]["evidence"].to_string().contains("THE_THOUGHT_"));
+        }
+    }
     assert!(!contents.contains("Gmail"));
     assert!(!contents.contains("powershell"));
     let transcript = ledger::read_transcript(&writer.path);

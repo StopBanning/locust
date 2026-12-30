@@ -104,7 +104,7 @@ if scenario == "limit":
 
 if scenario == "thinking":
     send({"type": "stream_event", "event": {"type": "message_start", "message": {"id": "msg_t"}}})
-    send({"type": "stream_event", "event": {"type": "content_block_start", "index": 0, "content_block": {"type": "thinking"}}})
+    send({"type": "stream_event", "event": {"type": "content_block_start", "index": 0, "content_block": {"type": "thinking", "thinking": "THE_THOUGHT_OPENER "}}})
     send({"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "THE_THOUGHT_ITSELF"}}})
     send({"type": "stream_event", "event": {"type": "content_block_stop", "index": 0}})
     send({"type": "stream_event", "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "Hello "}}})

@@ -159,6 +159,11 @@ fn the_plans_folder_is_the_runs_config_folders() {
     // An empty value is no folder: the run falls back to the person's own.
     let empty = vec![("CLAUDE_CONFIG_DIR", String::new())];
     assert_ne!(claude_plans_dir(&empty), Some(PathBuf::from("plans")));
+    let config = std::env::var_os("CLAUDE_CONFIG_DIR")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from);
+    let expected = config.unwrap_or_else(|| crate::home_folder::path().unwrap().join(".claude"));
+    assert_eq!(claude_plans_dir(&empty), Some(expected.join("plans")));
 }
 
 /// Sends one request to the bridge and reads its answer.

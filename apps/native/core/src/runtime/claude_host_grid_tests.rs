@@ -122,20 +122,26 @@ fn value_after<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
 fn native_claude_loads_only_ticked_connectors_and_honors_approval_mode() {
     let host = Host::new();
     let _hook = host.install();
-    for (mode, ask_connectors, expected_rules) in [
+    for (mode, ask_connectors, expected_permission, expected_rules) in [
         (
             "accept-edits",
             false,
+            "acceptEdits",
             Some("mcp__claude_ai_Gmail__*,mcp__Robinhood__*"),
         ),
-        ("ask", false, None),
-        ("plan", false, None),
-        ("approve-each", false, None),
-        ("auto", false, None),
-        ("accept-edits", true, None),
+        ("ask", false, "default", None),
+        ("plan", false, "plan", None),
+        ("approve-each", false, "default", None),
+        ("auto", false, "bypassPermissions", None),
+        ("accept-edits", true, "acceptEdits", None),
     ] {
         host.settings(ask_connectors);
         let (_, args) = host.turn("tm_ticked", mode, None, Origin::default());
+        assert_eq!(
+            value_after(&args, "--permission-mode"),
+            Some(expected_permission),
+            "{mode}: {args:?}"
+        );
         assert!(
             !args.iter().any(|arg| arg == "--strict-mcp-config"),
             "{mode}: {args:?}"

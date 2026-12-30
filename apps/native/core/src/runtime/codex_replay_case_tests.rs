@@ -186,12 +186,13 @@ fn account_data_is_dropped_and_the_thinking_and_its_ids_are_kept() {
     // Electron drops the thinking itself. Here it is kept, as every agent's is.
     let (mut codex, _told) = turn_with(&[
         ("item/reasoning/textDelta", json!({"threadId": "thread_9", "itemId": "fixture_id_2", "delta": "hidden reasoning"})),
-        ("account/rateLimits/updated", json!({"rateLimits": {"planType": "personal-plan"}})),
+        ("account/rateLimits/updated", json!({"rateLimits": {"planType": "personal-plan", "primary": {"usedPercent": 20, "windowDurationMins": 300}}})),
         ("item/completed", json!({"threadId": "thread_9", "item": {"id": "fixture_id_2", "type": "reasoning", "summary": ["Checking the fixture"], "content": ["The port is read twice."]}, "email": "person@example.com", "accessToken": "secret-token"})),
         ("turn/completed", json!({"threadId": "thread_9"})),
     ]);
     let events = to_the_end(&mut codex);
     let kept = serde_json::to_string(&events.iter().map(|e| &e.payload).collect::<Vec<_>>()).unwrap();
+    assert!(events.iter().any(|event| event.kind == "adapter.diagnostic" && event.payload["code"] == "codex.usage_window"));
     for gone in ["personal-plan", "person@example.com", "secret-token"] {
         assert!(!kept.contains(gone), "{gone}");
     }
