@@ -511,3 +511,30 @@ fn a_held_opencode_serve_burst_stopped_at_its_bound_keeps_what_was_queued() {
 fn a_slow_read_opencode_serve_reply_longer_than_a_held_part_keeps_every_piece() {
     opencode_kept(N, Reader::Slow).unwrap();
 }
+
+/// The long form's every way, for ACP and OpenCode 1's server, once, in the ordinary suite (a few seconds: the runs go
+/// side by side): held and slow, past the bound and under it, ACP with and without its thinking. Each keeps a whole
+/// prefix; each stop keeps what was queued and says Electron's sentence; each run under the bound keeps every record.
+#[test]
+fn acp_and_opencode_serve_bursts_every_way_keep_a_whole_prefix() {
+    let mut runs: Vec<(String, std::thread::JoinHandle<Result<String, String>>)> = Vec::new();
+    for reader in [Reader::Held, Reader::Slow] {
+        for n in [N, BOUND_ACP / 2] {
+            for thoughts in [false, true] {
+                runs.push((format!("acp {reader:?} n={n} thoughts={thoughts}"), std::thread::spawn(move || acp_kept(n, reader, thoughts))));
+            }
+        }
+        for n in [N, BOUND_OPENCODE / 2] {
+            runs.push((format!("opencode {reader:?} n={n}"), std::thread::spawn(move || opencode_kept(n, reader))));
+        }
+    }
+    let faults: Vec<String> = runs
+        .into_iter()
+        .filter_map(|(what, run)| match run.join() {
+            Ok(Ok(_)) => None,
+            Ok(Err(fault)) => Some(fault),
+            Err(_) => Some(format!("{what}: panicked")),
+        })
+        .collect();
+    assert!(faults.is_empty(), "{faults:#?}");
+}
