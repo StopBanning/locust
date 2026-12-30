@@ -129,6 +129,9 @@ pub(crate) fn desk_public_list(raw:&Value)->Result<Vec<Value>,String>{
     }).collect()
 }
 
+/// The fields a model is kept with; any other a kept model holds is kept as it was.
+const MODEL_FIELDS: [&str; 7] = ["ownId", "name", "baseUrl", "model", "createdAt", "key", "chatOnly"];
+
 fn stored(m: &OwnModel) -> Value {
     let mut v = json!({"ownId": m.own_id, "name": m.name, "baseUrl": m.base_url, "model": m.model, "createdAt": m.created_at});
     if let Some(key) = &m.sealed_key {
@@ -197,7 +200,25 @@ impl OwnModels {
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         }
-        let body = json!({"schemaVersion": 1, "models": models.iter().map(stored).collect::<Vec<_>>()}).to_string();
+        let mut rows = models.iter().map(stored).collect::<Vec<_>>();
+        // Every write follows a read that took the file as version 1 with a list of models. What that read left out is
+        // kept: a field this version does not know, and a model whose fields do not read (it may hold a sealed key).
+        let before = std::fs::read_to_string(&self.path).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok());
+        let old_rows = before.as_ref().and_then(|v| v["models"].as_array()).cloned().unwrap_or_default();
+        for row in rows.iter_mut() {
+            let old = old_rows.iter().find(|r| r.get("ownId").is_some() && r.get("ownId") == row.get("ownId"));
+            for (key, value) in old.and_then(Value::as_object).into_iter().flatten() {
+                if !MODEL_FIELDS.contains(&key.as_str()) {
+                    row[key] = value.clone();
+                }
+            }
+        }
+        for old in &old_rows {
+            if parsed(old).is_none() && !rows.iter().any(|r| r.get("ownId") == old.get("ownId") && old.get("ownId").is_some()) {
+                rows.push(old.clone());
+            }
+        }
+        let body = json!({"schemaVersion": 1, "models": rows}).to_string();
         let temp = self.path.with_extension(format!("json.{}.tmp", std::process::id()));
         std::fs::write(&temp, body).map_err(|e| e.to_string())?;
         std::fs::rename(&temp, &self.path).map_err(|e| e.to_string())
