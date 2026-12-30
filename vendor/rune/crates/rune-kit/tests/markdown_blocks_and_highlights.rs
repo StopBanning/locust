@@ -748,3 +748,30 @@ fn a_long_word_full_of_would_be_links_parses_in_one_pass() {
     let Block::Para(p) = &parse("see (www.(https://a.io/x)")[0] else { panic!() };
     assert_eq!(p.links.iter().map(|l| l.2.as_str()).collect::<Vec<_>>(), ["https://a.io/x"]);
 }
+
+// A task in a reply that grew names its own place in the whole reply, as in a reply read at once.
+#[test]
+fn a_task_added_as_a_reply_grows_names_its_place_in_the_whole_reply() {
+    let first = "Intro.\n\nMore words.\n\n- [ ] a\n".to_owned();
+    let whole = format!("{first}- [x] b\n\nThen:\n\n- [ ] c\n");
+    let mut rt = Runtime::new(
+        TaskDoc { src: first, keys: Vec::new(), handled: true, read_only: false, toggled: Vec::new() },
+        task_view,
+        (320.0, 400.0),
+        Env::new(true, 1.0),
+    );
+    rt.frame(0.0);
+    rt.state.src = whole.clone();
+    rt.invalidate();
+    rt.frame(1.0 / 60.0);
+    let boxes: Vec<_> = rt.elements().into_iter().filter(|e| !e.exiting && e.role == "checkbox").collect();
+    assert_eq!(boxes.len(), 3, "{boxes:?}");
+    let r = boxes[2].rect;
+    let (x, y) = (r[0] + 12.0, r[1] + r[3] * 0.5);
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1.0 / 60.0);
+    let at = whole.find("- [ ] c").unwrap() + 2;
+    assert_eq!(rt.state.toggled.iter().map(|t| (t.1, t.2)).collect::<Vec<_>>(), vec![(at, true)]);
+}
