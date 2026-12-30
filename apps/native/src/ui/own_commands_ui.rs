@@ -196,6 +196,7 @@ fn apply(s: &mut State, tx: &mut Tx, target: &composer::DraftTarget, text: Strin
         return;
     }
     if let Some(mode) = mode
+        && !crate::cloud_tasks::in_codex_cloud(s)
         && locust_core::org_policy::mode_allowed(Some(&locust_core::org_policy::current()), mode)
     {
         if mode == "auto" {

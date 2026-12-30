@@ -3724,6 +3724,8 @@ pub fn send_cloud(job: Send, origin: Origin) -> Result<Started, crate::cloud_tur
 mod cloud_native;
 #[path = "native/codex_cloud_turn.rs"]
 pub(crate) mod codex_cloud_turn;
+/// Whether a Codex Cloud task can be a conversation here: Locust has to be able to read it back.
+pub use codex_cloud_turn::CAN_FOLLOW as CODEX_CLOUD_CHATS;
 
 fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_handoff::Reservation>, cloud_error: Option<&mut Option<crate::cloud_turn_dispatch::CloudDispatchError>>, checkpoint_resume:Option<&ResumePrepared>, panel_prompt: bool) -> Result<Started, String> {
     let cloud = cloud_error.is_some();
