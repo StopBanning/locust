@@ -306,3 +306,55 @@ fn the_view_zoom_keeps_or_refuses_whatever_the_appearance_file_holds() {
         kept_or_refused(&path, &body, result, &["nativeViewZoom"]);
     }
 }
+
+// ---- own-models.json: models of the person's own ---------------------------------------------------------------------
+
+struct NoKeys;
+impl crate::own_models::SecretBox for NoKeys {
+    fn available(&self) -> bool {
+        false
+    }
+    fn seal(&self, _: &str) -> Result<String, String> {
+        Err("no keys here".into())
+    }
+    fn open(&self, _: &str) -> Result<String, String> {
+        Err("no keys here".into())
+    }
+}
+
+fn a_model(id: &str, name: &str) -> Value {
+    json!({"ownId": id, "name": name, "baseUrl": "https://llm.example.com/v1", "model": "acme-70b", "createdAt": "2026-11-01T00:00:00.000Z", "key": "sealed-elsewhere"})
+}
+
+fn own_models_case(body: &[u8]) {
+    let p = profile();
+    let path = p.put(crate::own_models::FILE, body);
+    let models = crate::own_models::OwnModels::with(
+        &p.base.join("native"),
+        std::sync::Arc::new(NoKeys),
+        Box::new(|| "2026-12-30T00:00:00.000Z".to_owned()),
+        Box::new(|| "5de807e6".to_owned()),
+    );
+    let _ = models.list();
+    let result = models.add("Local", "https://local.example.com/v1", "llama3:8b", None, false).map(|_| ());
+    kept_or_refused(&path, body, result, &[]);
+}
+
+#[test]
+fn own_models_half_written_wrong_typed_or_newer_are_refused() {
+    let whole = json!({"schemaVersion": 1, "models": [a_model("0a1b2c3d", "Acme")]});
+    own_models_case(&half(&whole));
+    own_models_case(json!({"schemaVersion": 1, "models": {"0a1b2c3d": a_model("0a1b2c3d", "Acme")}}).to_string().as_bytes());
+    own_models_case(json!({"schemaVersion": 2, "models": [a_model("0a1b2c3d", "Acme")]}).to_string().as_bytes());
+}
+
+#[test]
+fn own_models_keep_an_unknown_field_and_a_model_they_do_not_read_when_one_is_added() {
+    let mut acme = a_model("0a1b2c3d", "Acme");
+    acme["contextWindow"] = json!(128000);
+    own_models_case(json!({"schemaVersion": 1, "models": [acme]}).to_string().as_bytes());
+    // A model whose time does not read, with a key kept for it: the next add must not drop it.
+    let mut odd = a_model("1a2b3c4d", "Odd");
+    odd["createdAt"] = json!("yesterday");
+    own_models_case(json!({"schemaVersion": 1, "models": [a_model("0a1b2c3d", "Acme"), odd]}).to_string().as_bytes());
+}
