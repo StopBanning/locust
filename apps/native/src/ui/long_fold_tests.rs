@@ -66,7 +66,8 @@ fn drawn(items: Vec<ledger::Item>, running: bool, press_more: bool) -> Vec<Strin
         rt.pointer_up(x + w / 2.0, y + h / 2.0);
         rt.frame(0.05);
     }
-    rt.elements().into_iter().filter_map(|e| e.text).collect()
+    // What was pressed away may still be fading out: it is not on offer any more.
+    rt.elements().into_iter().filter(|e| !e.exiting).filter_map(|e| e.text).collect()
 }
 
 fn names(words: &[String], file: &str) -> bool {

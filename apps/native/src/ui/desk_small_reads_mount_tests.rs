@@ -152,6 +152,7 @@ fn job221_browser_connector_list_uses_the_windows_held_reader_not_a_second_probe
     pump_until(&mut rt,"connectors held",|_|job219_desk_answer(&relay,&browser,"again").is_some());
     
     assert_eq!(job219_read_value(&relay,&browser,"again")["data"]["connectors"][0]["name"],"Fixture");
+    desk_frame(&relay,&browser,3,json!([job219_request("bad","connectors:list",json!({"probe":"outside"}))]));
     pump_until(&mut rt,"bad connector read",|_|job219_desk_answer(&relay,&browser,"bad").is_some());
     assert_eq!(job219_desk_answer(&relay,&browser,"bad").unwrap()["ok"],false);
     assert_eq!(probes.load(Ordering::SeqCst),1);
