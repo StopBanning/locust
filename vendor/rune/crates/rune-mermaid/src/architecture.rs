@@ -69,6 +69,8 @@ pub(crate) enum Icon {
 
 #[derive(Debug)]
 pub(crate) struct Node {
+    /// The reader keeps ids in its own map; tests look nodes up by theirs.
+    #[cfg(test)]
     pub id: String,
     pub icon: Icon,
     pub title: Option<String>,
@@ -278,7 +280,9 @@ fn statement(line: &str, a: &mut Architecture, ids: &mut HashMap<String, Id>) ->
             return None;
         }
         ids.insert(id.to_owned(), Id::Node(a.nodes.len()));
-        a.nodes.push(Node { id: id.to_owned(), icon, title, parent, junction: false });
+        a.nodes.push(Node {
+            #[cfg(test)]
+            id: id.to_owned(), icon, title, parent, junction: false });
         return Some(());
     }
     l.i = 0;
@@ -289,7 +293,9 @@ fn statement(line: &str, a: &mut Architecture, ids: &mut HashMap<String, Id>) ->
             return None;
         }
         ids.insert(id.to_owned(), Id::Node(a.nodes.len()));
-        a.nodes.push(Node { id: id.to_owned(), icon: Icon::None, title: None, parent, junction: true });
+        a.nodes.push(Node {
+            #[cfg(test)]
+            id: id.to_owned(), icon: Icon::None, title: None, parent, junction: true });
         return Some(());
     }
     l.i = 0;
