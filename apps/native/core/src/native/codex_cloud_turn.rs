@@ -69,11 +69,16 @@ fn tools(store: &Store, account: Option<&str>, folder: &Path) -> Result<Tools, S
     Ok(Tools { program, env, look })
 }
 
-fn followed(store: &Store) -> Vec<String> {
-    store.load_json(FOLLOWED).ok()
-        .and_then(|held| held["missions"].as_array().map(|rows| rows.iter()
+/// None yet, or a list that says nothing readable, follows nothing; one the disk refused is not written over.
+fn followed(store: &Store) -> Result<Vec<String>, String> {
+    let held = match std::fs::read(store.root().join(FOLLOWED)) {
+        Ok(bytes) => serde_json::from_slice::<Value>(&bytes).ok(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => return Err("Locust could not read its list of cloud conversations.".into()),
+    };
+    Ok(held.and_then(|held| held["missions"].as_array().map(|rows| rows.iter()
             .filter_map(|id| id.as_str()).filter(|id| crate::ledger::safe_id(id)).map(str::to_owned).collect()))
-        .unwrap_or_default()
+        .unwrap_or_default())
 }
 
 /// One writer at a time: up to eight turns begin and end by themselves.
@@ -81,7 +86,7 @@ fn change_followed(store: &Store, change: impl FnOnce(&mut Vec<String>)) -> Resu
     static WRITING: Mutex<()> = Mutex::new(());
     let _one = crate::invariants::gate(&WRITING);
     let _others = crate::shared_write::hold(store.root(), "codex-cloud-turns")?;
-    let mut held = followed(store);
+    let mut held = followed(store)?;
     let before = held.clone();
     change(&mut held);
     if held == before { return Ok(()); }
@@ -254,7 +259,7 @@ fn follow<L: std::marker::Send + 'static>(what: Following, store: Store, mut run
 /// Goes back to every cloud task Locust was following when it closed: it went on without us. Only the engine that owns
 /// the profile does this, once, as it starts.
 pub(crate) fn rejoin_all(store: &Store) {
-    for id in followed(store) {
+    for id in followed(store).unwrap_or_default() {
         if owns(&id) || CLOSING.load(Ordering::SeqCst) { continue; }
         match rejoin(store, &id) {
             Ok(true) => {}

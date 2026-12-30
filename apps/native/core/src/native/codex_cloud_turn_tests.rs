@@ -78,7 +78,7 @@ fn a_cloud_task_is_a_conversation_and_a_follow_up_stays_in_the_cloud() {
     assert_eq!(said(&turn.events), ["First words", "Last words"]);
     assert_eq!(turn.events.iter().filter(|e| e["type"] == "run.completed").count(), 1);
     assert_eq!(CloudTaskService::rows_of(&rig.store()).row(THREAD).unwrap().status.state, CloudState::Ready, "the Cloud tasks panel lists it");
-    assert!(followed(&rig.store()).is_empty());
+    assert!(followed(&rig.store()).unwrap().is_empty());
     assert!(rig.args().starts_with("exec\n--cloud\n--json\n"), "{}", rig.args());
 
     // An ordinary message, from anywhere: it asks for no cloud, and never runs here.
@@ -146,7 +146,7 @@ fn after_a_restart_the_conversation_fills_in_what_was_said_meanwhile() {
     assert_eq!(said(&events), ["First words", "Last words"]);
     assert_eq!(events.iter().map(|e| e["sequence"].as_u64().unwrap()).collect::<Vec<_>>(), (1..=events.len() as u64).collect::<Vec<_>>());
     assert!(!rig.root.join("args").exists(), "the task is never started again");
-    assert!(followed(&rig.store()).is_empty());
+    assert!(followed(&rig.store()).unwrap().is_empty());
     rejoin_all(&rig.store());
     assert_eq!(rig.events("mission_left").len(), events.len());
     assert!(LedgerWriter::reopen(&rig.store(), "mission_left").is_err(), "a turn that ended is not written on");
@@ -160,7 +160,7 @@ fn a_task_codex_never_named_is_said_to_be_uncertain_after_a_restart() {
     rejoin_all(&rig.store());
     assert!(rig.events("mission_unnamed").iter().any(|e| e["type"] == "run.failed"
         && e["payload"]["message"].as_str().unwrap().contains(codex_cloud::START_UNCERTAIN)));
-    assert!(followed(&rig.store()).is_empty() && !rig.root.join("args").exists());
+    assert!(followed(&rig.store()).unwrap().is_empty() && !rig.root.join("args").exists());
 }
 
 #[test]
