@@ -36,6 +36,9 @@ if n < len(deaths):
         elif os.fork() == 0:
             time.sleep(0.2)
             sys.stderr.write(deaths[n]); sys.stderr.flush()
+            if os.environ.get('LOCUST_LINGERS') == '1':
+                os.close(2)
+                time.sleep(0.3)
             os._exit(0)
         os._exit(1)
     sys.stderr.write(deaths[n]); sys.stderr.flush()
@@ -141,6 +144,19 @@ fn reads_words_that_trail_the_exit_before_deciding() {
     assert_eq!(end.kind, "run.completed", "{}", kinds(&events));
     assert_eq!(end.payload["process"]["exitCode"], 0);
     assert_eq!(server.started().len(), 2);
+}
+
+/// What the dead server started lets go of the pipe a moment before it is gone: that is waited for, not taken for a
+/// server that would not end.
+#[cfg(unix)]
+#[test]
+fn a_child_of_the_dead_server_that_ends_a_moment_later_is_waited_for() {
+    let mut server = servers(&[LOCKED], true);
+    server.command.env("LOCUST_LINGERS", "1");
+    let events = run(&mut server, Arc::new(AtomicBool::new(false)));
+    let end = events.last().unwrap();
+    assert_eq!(end.kind, "run.completed", "{}", kinds(&events));
+    assert_eq!(server.started(), ["died", "listening"]);
 }
 
 #[test]

@@ -1669,6 +1669,8 @@ pub fn recover_mission_from_path(path: &std::path::Path) -> Option<Value> {
 
     let mut metadata: Option<Value> = None;
     let mut schema_version: u64 = 0;
+    // As `ledger::recover` holds a body to its header: the same version, or none in either.
+    let mut header_version = Value::Null;
     let mut events: Vec<Value> = Vec::new();
     let mut host_failures: Vec<Value> = Vec::new();
     let mut checkpoints: Vec<Value> = Vec::new();
@@ -1691,8 +1693,8 @@ pub fn recover_mission_from_path(path: &std::path::Path) -> Option<Value> {
         }
         // A record past `MAX_RECORD_BYTES`, or of another version than its header, is a bad record (readLedgerFile).
         let Ok(rec) = serde_json::from_str::<Value>(trimmed).map_err(|_| ()).and_then(|rec| {
-            let other_version = metadata.is_some() && rec.get("schemaVersion").and_then(Value::as_u64) != Some(schema_version);
-            if line.len() > crate::ledger::MAX_RECORD_BYTES || other_version { Err(()) } else { Ok(rec) }
+            let bad = metadata.is_some() && (line.len() > crate::ledger::MAX_RECORD_BYTES || rec["schemaVersion"] != header_version);
+            if bad { Err(()) } else { Ok(rec) }
         }) else {
             push_issue(&mut issues, "invalid-record");
             break;
@@ -1715,6 +1717,7 @@ pub fn recover_mission_from_path(path: &std::path::Path) -> Option<Value> {
                     }
                     schema_version = ver;
                 }
+                header_version = rec["schemaVersion"].clone();
                 if let Some(meta) = rec.get("metadata").filter(|v| v.is_object()) {
                     if let Some(at) = meta.get("createdAt").and_then(Value::as_str) {
                         last_updated_at = at.to_owned();

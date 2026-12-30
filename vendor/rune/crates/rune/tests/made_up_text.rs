@@ -473,3 +473,23 @@ fn a_sideways_wheel_by_a_value_that_is_not_a_number_leaves_the_scroll_where_it_w
         assert!((left(&rt) - before).abs() > 39.5, "by {bad}: a wheel after it still scrolls, {before} then {}", left(&rt));
     }
 }
+
+/// The first delta of a trackpad gesture picks its axis. One that is not a number must not pick the wrong one.
+#[test]
+fn a_gesture_that_begins_with_a_value_that_is_not_a_number_still_scrolls_sideways() {
+    use rune::{GesturePhase, WheelEvent};
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let s = S { text: "a long line ".repeat(40), width: 2000.0, links: Vec::new(), opened: Vec::new(), field: TextEdit::new(""),
+            with_field: false, anywhere: false, spans: Vec::new() };
+        let mut rt = Runtime::new(s, sideways, (500.0, 400.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        let pane = find(&rt, "pane");
+        let (x, y) = (pane.rect[0] + 50.0, pane.rect[1] + 50.0);
+        let before = find(&rt, "t").rect[0];
+        rt.wheel_event(WheelEvent::new(bad, 0.0).at(x, y).phase(GesturePhase::Began));
+        rt.wheel_event(WheelEvent::new(-40.0, 0.0).at(x, y));
+        wait(&mut rt);
+        let after = find(&rt, "t").rect[0];
+        assert!((after - before).abs() > 39.5, "by {bad}: {before} then {after}");
+    }
+}

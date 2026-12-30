@@ -21,6 +21,8 @@ impl<S: 'static> Runtime<S> {
     /// phase. The innermost [`El::on_wheel`] handler there hears it first, up to the nearest
     /// scroll view; what none takes scrolls as [`Self::wheel_xy`] does.
     pub fn wheel_event(&mut self, ev: WheelEvent) {
+        // A delta that is not a number moves nothing and picks no axis; the gesture's phase still counts.
+        let ev = if ev.dx.is_finite() && ev.dy.is_finite() { ev } else { WheelEvent { dx: 0.0, dy: 0.0, ..ev } };
         if ev.phase == GesturePhase::Began { self.wheel_began(); }
         let moved = ev.dx != 0.0 || ev.dy != 0.0;
         if moved {
