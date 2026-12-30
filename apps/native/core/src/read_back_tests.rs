@@ -370,11 +370,8 @@ fn the_history_orders_conversations_by_when_they_happened_however_their_times_ar
     expect_ordered_by_instant(&listed, expected);
 }
 
-/// The same for the ledger's own listing, which the history cache is held to in tests. Its owner's to repair
-/// (ledger.rs): `try_list_recent` sorts by the time's spelling, and `last_activity_at` compares the last event's time
-/// with the creation time as strings.
+/// The same for the ledger's own listing, which the history cache is held to in tests.
 #[test]
-#[ignore = "ledger.rs fault, not repaired here: try_list_recent and last_activity_at compare times as strings"]
 fn the_ledgers_own_listing_orders_conversations_by_when_they_happened_however_their_times_are_written() {
     let folder = Folder::new();
     let expected = conversations_with_times_spelled_otherwise(&folder);
