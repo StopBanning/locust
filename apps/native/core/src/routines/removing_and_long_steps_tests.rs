@@ -118,3 +118,46 @@ fn job200_completed_copy_can_be_removed_without_abandoning_an_attempt() {
     assert_eq!(std::fs::read_to_string(original.join("file.txt")).unwrap(), "original");
     std::fs::remove_dir_all(root).unwrap();
 }
+
+/// A Keep reads the copy that removing a routine deletes, so the two wait for each other.
+#[test]
+fn a_routine_is_not_removed_while_its_changes_are_being_kept() {
+    let (root, store, id) = with_attempt(None);
+    let copies = crate::routine_copy::RoutineCopies::in_store(&store);
+    let original = root.join("work");
+    std::fs::create_dir_all(&original).unwrap();
+    let copy = copies.make(&id, &original).unwrap();
+    let keeping = progress::try_run_gate(&store, &id).unwrap();
+    assert!(remove(&store, &id).is_err());
+    assert_eq!(list(&store).unwrap()["routines"].as_array().unwrap().len(), 1);
+    remove_for_teammate(&store, "codec").unwrap();
+    assert_eq!(list(&store).unwrap()["routines"], json!([]), "a teammate who goes takes their routines along");
+    assert!(copy.exists(), "what a Keep is reading stays");
+    drop(keeping);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// A Keep under way finishes while its routine is still there, and the copy goes with the routine then.
+#[test]
+fn removing_a_teammate_waits_for_a_keep_of_theirs() {
+    let (root, store, id) = with_attempt(None);
+    let copies = crate::routine_copy::RoutineCopies::in_store(&store);
+    let original = root.join("work");
+    std::fs::create_dir_all(&original).unwrap();
+    let copy = copies.make(&id, &original).unwrap();
+    let keeping = progress::try_run_gate(&store, &id).unwrap();
+    let (removing, theirs) = (std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)), store.clone());
+    let started = removing.clone();
+    let worker = std::thread::spawn(move || {
+        started.store(true, std::sync::atomic::Ordering::SeqCst);
+        remove_for_teammate(&theirs, "codec").unwrap();
+    });
+    while !removing.load(std::sync::atomic::Ordering::SeqCst) { std::thread::yield_now(); }
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert_eq!(one(&store)["routineId"], id.as_str(), "its row is there for the Keep to settle");
+    drop(keeping);
+    worker.join().unwrap();
+    assert_eq!(list(&store).unwrap()["routines"], json!([]));
+    assert!(!copy.exists());
+    std::fs::remove_dir_all(root).unwrap();
+}

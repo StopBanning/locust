@@ -270,6 +270,9 @@ impl<S: 'static> Runtime<S> {
                     return false;
                 }
                 e.break_history_group();
+                if self.focused_index().and_then(|i| self.textarea_frame(i)).is_some() {
+                    self.caret_follow = true;
+                }
                 one.instant = true;
                 true
             }

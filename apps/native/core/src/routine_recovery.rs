@@ -81,8 +81,9 @@ fn settle_current(store: &Store, copies: &RoutineCopies, routine_id: &str, expec
     };
     let name = routine["name"].as_str().unwrap_or("");
     let said = match decision {
+        // A copy that is gone, or is another run's, is no reason to hold the routine up: only the note goes, and
+        // `discard_settled_copy` leaves such a copy alone.
         Settle::Discard => {
-            copies.source_for(routine_id, staged)?;
             format!("Discarded. Nothing from that run of \"{name}\" reached the folder.")
         }
         Settle::Keep => match copies.keep_staged(routine_id, staged)? {
@@ -94,7 +95,17 @@ fn settle_current(store: &Store, copies: &RoutineCopies, routine_id: &str, expec
             BringIn::Nothing => "Nothing to write: the folder already matches.".into(),
         },
     };
-    progress::settle_staged_exact(store, routine_id, staged)?;
+    if let Err(why) = progress::settle_staged_exact(store, routine_id, staged) {
+        // The routine went while its files were written: there is no card left to press Keep on.
+        if matches!(decision, Settle::Keep) && matches!(read(), Ok(None)) {
+            discard_settled_copy(copies, routine_id, staged);
+            return Ok(said);
+        }
+        return Err(match decision {
+            Settle::Keep => format!("{said} That could not be saved: {why} Press Keep once more."),
+            Settle::Discard => why,
+        });
+    }
     discard_settled_copy(copies, routine_id, staged);
     Ok(said)
 }

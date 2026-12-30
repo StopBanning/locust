@@ -500,6 +500,7 @@ pub(super) struct State {
     pub(super) window_focused: bool,
     /// When motion rests (useCoverActivity's rule): made at the first poll, fed by `cover_watch::observe`.
     pub(super) cover: Option<locust_core::cover_activity::CoverActivity>,
+    pub(super) cover_work_inputs: Option<crate::cover_watch::WorkInputs>,
     /// The platform's last input (`rune::last_input`) the cover has been told of.
     pub(super) cover_input_seen: Option<rune::time::Instant>,
     pub(super) told_cards: std::collections::HashSet<String>,
@@ -726,6 +727,7 @@ pub(super) struct State {
     // --- P4 conversation organization ---
     pub(super) org: org::OrgState,
     pub(super) sidebar_query: TextEdit,
+    pub(super) sidebar_search: crate::conversation_search::SidebarSearch,
     /// Which conversations the sidebar lists, and whether its menu is open (Sidebar.tsx `sourceFilter`).
     pub(super) sidebar_source: crate::conversation_list::ConversationSource,
     pub(super) sidebar_source_open: bool,
@@ -819,6 +821,7 @@ pub(super) struct State {
     /// Expanded "What Locust sent" disclosures on `CheckFixLine` items.
     pub(super) open_check_fix_prompts: std::collections::HashSet<String>,
     pub(super) last_restore: Option<locust_core::profile_backup::RestoreOutcome>,
+    pub(super) window_crash_notice: window_crash_notice::Notice,
     /// "Find your folders on this computer": the restored folders missing here, and what was chosen for each.
     pub(super) restore_folders: crate::restored_folders_card::Finding,
     pub(super) restore_apply: Latest<crate::restored_folders_card::ApplyReceipt>,
@@ -1082,6 +1085,7 @@ impl Default for State {
             reference_work: Default::default(),
             window_focused: true,
             cover: None,
+            cover_work_inputs: None,
             cover_input_seen: None,
             told_cards: std::collections::HashSet::new(),
             live_turns: std::collections::HashSet::new(),
@@ -1242,6 +1246,7 @@ impl Default for State {
             scene_popup: ComposerScenePopup::None,
             org: org::OrgState::default(),
             sidebar_query: TextEdit::new(""),
+            sidebar_search: Default::default(),
             sidebar_source: Default::default(),
             sidebar_source_open: false,
             sidebar_source_active: -1,
@@ -1306,6 +1311,7 @@ impl Default for State {
             running_checks: HashMap::new(),
             open_check_fix_prompts: std::collections::HashSet::new(),
             last_restore: None,
+            window_crash_notice: Default::default(),
             restore_folders: Default::default(),
             restore_apply: Latest::default().own_workers(),
             folder_remote_jobs: HashMap::new(),

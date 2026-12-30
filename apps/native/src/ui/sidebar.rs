@@ -3,8 +3,10 @@ use rune_kit::ScrollBar as _;
 use crate::conversation_list::{
     SidebarMission, conversation_keys, held_for, narrowing_line, needs_you_pinned_and_recent, rows_with_children,
 };
-use crate::conversation_search::missions_matching;
+use crate::conversation_search;
 use crate::settled::is_put_away;
+use locust_core::ledger::SearchHit;
+use std::collections::HashSet;
 
 /// A run that is never a conversation: Scout's own looks and a comparison's judge (App.tsx `isHiddenRun`). Scout names
 /// its looks' turns in its state (`lookIds`); a turn that says it was started by Scout or a judge is one too.
@@ -538,53 +540,54 @@ pub(super) fn poll_snoozes(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     landed || caught_up
 }
 
-pub(super) fn sidebar_missions_now(s: &State) -> Vec<SidebarMission> {
+pub(super) fn visible_sidebar_missions<'a>(s: &State, missions: &'a [SidebarMission]) -> Vec<&'a SidebarMission> {
     let now_ms = s.sidebar_snooze.shown_ms.unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
     let selected = selected_conversation(s)
         .and_then(|(_, c)| c.conversation_id.clone())
         .or_else(|| s.ledger.as_ref().map(|p| p.snapshot.tip.clone()));
-    let query = s.sidebar_query.text.clone();
-    let searching = !query.trim().is_empty();
-    let missions = recent_missions(s);
-    let visible: Vec<SidebarMission> = missions
-        .iter()
+    let searching = !s.sidebar_query.text.trim().is_empty();
+    missions.iter()
         .filter(|m| comparison_row_visible(s, m))
         .filter(|m| {
-            let entry = held_for(m, &s.org.settled);
-            let put_away = is_put_away(m.last_at.as_deref(), entry, now_ms);
-            // A settled conversation that waits on the person is still listed (Sidebar.tsx `mission.needsYou ||`).
-            if !put_away || m.needs_you {
-                return true;
-            }
-            // Settled rows hide unless selected or searching (Electron Sidebar).
-            searching
-                || selected
-                    .as_deref()
-                    .is_some_and(|id| conversation_keys(m).iter().any(|k| k == id))
+            // Settled rows hide unless selected, waiting or searching (Electron Sidebar).
+            searching || m.needs_you || s.org.settled.is_empty()
+                || !is_put_away(m.last_at.as_deref(), held_for(m, &s.org.settled), now_ms)
+                || selected.as_deref().is_some_and(|id| conversation_keys(m).iter().any(|k| k == id))
         })
-        .cloned()
-        .collect();
-    let visible: Vec<SidebarMission> =
-        visible.into_iter().filter(|m| crate::conversation_list::conversation_source_matches(m, s.sidebar_source)).collect();
-    // A face's filter narrows the list to that teammate's conversations (Sidebar.tsx `faceFilter`).
-    let visible: Vec<SidebarMission> = match s.sidebar_face_filter.as_deref() {
-        Some(face) => visible.into_iter().filter(|m| row_owner(s, m).as_deref() == Some(face)).collect(),
-        None => visible,
-    };
-    let matched: Vec<SidebarMission> = missions_matching(
-        &visible,
-        &query,
-        Some(|row: &SidebarMission| {
-            s.recent
-                .iter()
-                .find(|r| r.id == row.mission_id)
-                .map(|r| r.teammate.clone())
-        }),
-    )
-    .into_iter()
-    .cloned()
-    .collect();
-    matched
+        .filter(|m| crate::conversation_list::conversation_source_matches(m, s.sidebar_source))
+        .filter(|m| s.sidebar_face_filter.as_deref().is_none_or(|face| row_owner(s, m).as_deref() == Some(face)))
+        .collect()
+}
+
+pub(super) fn sidebar_missions_now(s: &State) -> Vec<SidebarMission> {
+    let missions = recent_missions(s);
+    let query = &s.sidebar_query.text;
+    if query.trim().is_empty() {
+        return visible_sidebar_missions(s, &missions).into_iter().cloned().collect();
+    }
+    let mut visible = visible_sidebar_missions(s, &missions);
+    conversation_search::newest_first(&mut visible);
+    let immediate = conversation_search::immediate(s, &visible);
+    let matched: HashSet<_> = immediate.iter().map(|m| m.mission_id.as_str()).collect();
+    let mut person = Vec::new();
+    let mut replies = Vec::new();
+    for row in visible {
+        if matched.contains(row.mission_id.as_str()) {
+            person.push(row);
+        } else {
+            match s.sidebar_search.hit(query, &row.mission_id) {
+                Some(SearchHit::Person) => person.push(row),
+                Some(SearchHit::Reply(_)) => replies.push(row),
+                None => {}
+            }
+        }
+    }
+    person.into_iter().chain(replies).cloned().collect()
+}
+
+pub(super) fn clear_search(s: &mut State) {
+    s.sidebar_query.clear();
+    s.sidebar_search.clear();
 }
 
 /// The teammate a conversation belongs to (conversationList.ts `ownerOf`): the row's own owner, the team file's, else
@@ -802,14 +805,19 @@ fn mission_row(s: &State, p: &Palette, item: &SidebarMission, picked: bool) -> E
             .color(if picked { l.c("text-name") } else { l.c("text-secondary") })
             .group_color(l.c("text-name"))
     };
-    title = title.child(
-        name.font(rune::TextStyle::new(crate::look::type_::SIDEBAR_CONVERSATION_NAME_PX, 400.0))
-            .grow(1.0)
-            .shrink()
-            .min_w(0.0)
-            .truncate()
-            .key(format!("conversation-title-{}", item.mission_id)),
-    );
+    let name = name.font(rune::TextStyle::new(type_::SIDEBAR_CONVERSATION_NAME_PX, 400.0))
+        .min_w(0.0)
+        .truncate()
+        .key(format!("conversation-title-{}", item.mission_id));
+    let snippet = s.sidebar_search.hit(&s.sidebar_query.text, &item.mission_id);
+    title = title.child(if let Some(SearchHit::Reply(words)) = snippet {
+        col().grow(1.0).shrink().min_w(0.0)
+            .child(name.w_full())
+            .child(text(words.clone()).font(type_::SIDEBAR_CAPTION).color(l.c("text-muted"))
+                .w_full().truncate().key(format!("conversation-match-{}", item.mission_id)))
+    } else {
+        name.grow(1.0).shrink()
+    });
     // What follows the title, in the age's slot (`.lc-conv__age`), which steps out of sight while the `⋯` is over it.
     let mut tail: Vec<El> = Vec::new();
     if item.needs_you {
@@ -998,7 +1006,7 @@ pub(super) fn on_a_call(l: &crate::look::controls::Look, id: &str) -> El {
         .key(format!("conversation-call-{id}"))
 }
 
-/// `.lc-conv`'s height: one line, never two.
+/// `.lc-conv`'s height, including a search excerpt when present.
 pub(super) const CONVERSATION_ROW_HEIGHT: f32 = 32.0;
 /// `.lc-conv { border-radius: var(--lc-radius-control) }` (shell.css:19913 at 3f8b2e0b2; tokens.css `--lc-radius-control:
 /// 7px`).
@@ -1118,7 +1126,11 @@ fn source_menu(s: &State, l: &crate::look::controls::Look) -> Option<El> {
         // Search stands 14 in (`.lc-search { margin: 0 14px }`); the inline select's own padding takes eight of those
         // points, so its words start on the search box's edge (`.lc-sidebar__source`: 14px less the control's padding).
         row().key("sidebar-source-row").w_full().pl(SEARCH_SIDE - SOURCE_TRIGGER_PAD).pr(SEARCH_SIDE)
-            .child(source_select(s).trigger(&quiet).on_key(source_key))
+            .child(source_select(s).trigger(&quiet)
+                // Select.tsx:333; shell.css:13476–13480: the quiet
+                // trigger has no layout border, but its keyboard glow stays.
+                .focus_ring(3.0, 0.0, l.c("focus-glow"))
+                .on_key(source_key))
     })
 }
 
@@ -1421,6 +1433,7 @@ pub(super) fn begin_delete(s: &mut State, store: crate::store::Store, groups: Ve
 
 fn apply_deleted(s: &mut State, store: &crate::store::Store, deleted: &[String]) -> Result<(), String> {
     if deleted.is_empty() { return Ok(()); }
+    s.sidebar_search.clear();
     let ids: Vec<_> = deleted.iter().map(String::as_str).collect();
     // The small pin/settled settings write is made to what the file says
     // now, not to a snapshot which can overwrite a later rename.
@@ -1569,6 +1582,7 @@ fn nested_order<'a>(list: &'a [SidebarMission], all: &'a [SidebarMission]) -> Ve
 fn drawn_missions(s: &State) -> Vec<SidebarMission> {
     drawn_list_built();
     let missions = sidebar_missions_now(s);
+    if !s.sidebar_query.text.trim().is_empty() { return missions; }
     let (waiting, pinned, recent) = needs_you_pinned_and_recent(&missions, &s.org.pins);
     let mut out: Vec<_> = nested_order(&waiting, &missions).into_iter().cloned().collect();
     out.extend(nested_order(&pinned, &missions).into_iter().cloned());
@@ -1691,6 +1705,8 @@ fn list_more_button(l: &crate::look::controls::Look, remaining: usize, budget: u
 /// Sidebar.tsx: a search that matches nothing says so, rather than emptying into what reads as "you have none". The
 /// noun is the list's own: it holds conversations, which the Missions screen does not filter.
 const NO_MATCH: &str = "No conversations match that.";
+/// Said instead while the answers are still being read.
+const LOOKING: &str = "Looking through answers\u{2026}";
 
 /// `.lc-sidebar__nav.lc-sidebar__places` (shell.css:9562 at 3f8b2e0b2): `padding: var(--lc-space-2) var(--lc-space-3)
 /// var(--lc-space-3)` (4 6 6). The pinned rows' own `padding-top: 0` (:9623) is one class against two, so it loses and
@@ -1950,9 +1966,14 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
     let all_rows: Vec<SidebarMission> = recent_missions(s).iter().filter(|m| comparison_row_visible(s, m)).cloned().collect();
     let all_count = all_rows.len();
     let owned: Vec<(Option<String>, Option<String>)> = all_rows.iter().map(|m| (row_owner(s, m), m.last_at.clone())).collect();
-    let (waiting, pinned, recent_rows) = needs_you_pinned_and_recent(&missions, &s.org.pins);
-    let show_sections = !s.org.pins.is_empty();
-    let groups_shown = !s.org.groups.is_empty() && !s.org.groups_unreadable;
+    let flat_search = !s.sidebar_query.text.trim().is_empty();
+    let (waiting, pinned, recent_rows) = if flat_search {
+        (Vec::new(), Vec::new(), missions.clone())
+    } else {
+        needs_you_pinned_and_recent(&missions, &s.org.pins)
+    };
+    let show_sections = !flat_search && !s.org.pins.is_empty();
+    let groups_shown = !flat_search && !s.org.groups.is_empty() && !s.org.groups_unreadable;
 
     // An ungrouped list has no extra heading or refresh control (Sidebar.tsx).
     // `.lc-sidebar__scroll { padding: 0 var(--lc-space-4) }` and `.lc-convlist { padding: … var(--lc-space-3) }`: the
@@ -1988,7 +2009,7 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
                     .group_color(l.c("text-name")))
                 .on_press(|s: &mut State| {
                     s.sidebar_face_filter = None;
-                    s.sidebar_query.clear();
+                    clear_search(s);
                 }))
     });
 
@@ -2059,8 +2080,8 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
         // Sidebar.tsx:1928–1963. "Below" means the composer, never a page without it.
         let words = if s.recents.is_pending() && s.recent.is_empty() {
             "Loading…".to_owned()
-        } else if !s.sidebar_query.text.trim().is_empty() {
-            NO_MATCH.to_owned()
+        } else if flat_search {
+            if conversation_search::still_looking(s) { LOOKING } else { NO_MATCH }.to_owned()
         } else if !s.recent.is_empty() {
             // A face/source filter can hide every held row; its narrowing already says why.
             "Nothing in here yet.".to_owned()
@@ -2092,6 +2113,9 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
                 })
         };
         let append_rows = |mut container: El, list: &[SidebarMission]| -> El {
+            if flat_search {
+                return container.children(list.iter().map(|item| mission_row(s, p, item, is_picked(item))));
+            }
             for (item, nested) in rows_with_children(list, &missions) {
                 if nested {
                     container = container.child(col().key(format!("nested-{}", item.mission_id)).w_full().ml(14.0).pl(6.0)
@@ -2194,7 +2218,7 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
                     if in_group.is_empty() {
                         recent = recent.child(
                             sidebar_meta_note(
-                                if s.sidebar_query.text.trim().is_empty() { "Nothing in here yet." } else { NO_MATCH }.into(),
+                                "Nothing in here yet.".into(),
                                 format!("group-empty-{gid}"), true, p, &l),
                         );
                     } else {
@@ -2213,7 +2237,11 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
             recent_rows.clone()
         };
         // Each room is one row among them, where its newest answer was (conversationList.ts `withRoomsFolded`).
-        let entries = with_rooms_folded(&rest, &s.rooms.rooms);
+        let mut entries = with_rooms_folded(&rest, &s.rooms.rooms);
+        if flat_search {
+            // A room nobody has posted to holds nothing to find.
+            entries.retain(|entry| !matches!(entry, ListEntry::Room { answers, .. } if answers.is_empty()));
+        }
         if !entries.is_empty() && (show_sections || groups_shown) {
             recent = recent.child(section_name(
                 if groups_shown { "Ungrouped" } else { "Recents" },
@@ -2277,6 +2305,12 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
                     .color(l.c("text-primary"))
                     .placeholder("Search conversations", l.c("text-muted"))
                     .on_edit_field(|s: &mut State| &mut s.sidebar_query)
+                    .on_input_change(|s: &mut State, tx| {
+                        s.sidebar_search.clear();
+                        if s.data.is_some() && !s.sidebar_query.text.trim().is_empty() {
+                            tx.wake_after(std::time::Duration::ZERO);
+                        }
+                    })
                     // Sidebar.tsx:1120–1126: the focused field has first
                     // refusal; when empty it lets Escape reach the window.
                     .on_input_key(|s: &mut State, event, tx| {
@@ -2288,7 +2322,7 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
                             // Sidebar.tsx lets the empty input's key bubble.
                             return crate::on_key(s, event, tx);
                         }
-                        s.sidebar_query.clear();
+                        clear_search(s);
                         true
                     }),
             ),

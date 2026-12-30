@@ -23,7 +23,7 @@ fn ledger_worker_results_share_the_next_minute_wake() {
                 started_at: "2026-11-27T05:00:00Z".into(),
                 started_label: Some("Started 1 min ago".into()),
                 ..Default::default()
-            }, false, Vec::new()))
+            }.into(), false, Vec::new()))
         });
         woke.recv_timeout(Duration::from_secs(20)).expect("the ledger worker landed");
         rt.frame(0.1);
@@ -126,7 +126,7 @@ fn a_turn_first_read_when_it_is_over_is_asked_about_its_plan() {
     rt.frame(0.0);
     for (tip, asked) in [("m_1", false), ("m_2", true)] {
         rt.state.ledger_job.request((), move |()| Ok((ledger::Session::new(std::path::PathBuf::new(), "m_1".into()),
-            ledger::Snapshot { tip: tip.into(), failed: true, ..Default::default() }, false, Vec::new())));
+            ledger::Snapshot { tip: tip.into(), failed: true, ..Default::default() }.into(), false, Vec::new())));
         woke.recv_timeout(Duration::from_secs(20)).expect("the read landed");
         rt.frame(0.1);
         rt.state.ledger.as_mut().unwrap().due = f64::INFINITY;

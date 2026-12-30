@@ -278,6 +278,11 @@ pub(crate) fn changed_by_the_person(before: &BTreeMap<String, String>, changes: 
     Ok(yours)
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static BEFORE_WRITING: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+}
+
 /// Puts a copy's changes into the folder, all of them or none: what they replace is set aside in `aside` first, and put
 /// back when a step fails. What goes is removed before what comes is written, so a file can become a folder.
 pub(crate) fn put_in(copy: &Path, changes: &CopyChanges, aside: &Path, place: &dyn Fn(&str) -> Result<PathBuf, String>, synced: Option<&Path>) -> Result<(), String> {
@@ -361,16 +366,29 @@ pub struct RoutineCopies {
     /// Whose folders a Keep takes turns over (`Store::hold_folders`).
     store: Option<crate::store::Store>,
     limits: Limits,
+    /// Where Electron keeps its copies. A routine brought over from it can have changes waiting there: Keep reads them,
+    /// and nothing here ever changes or removes them.
+    electrons: Option<PathBuf>,
+    /// Where a Keep sets aside what it replaces, when that is not beside the copy.
+    aside: Option<PathBuf>,
+}
+
+/// `ROUTINE_COPY_ROOT` (main/routine-copy.ts); in tests a folder in the made-up Electron profile, never the person's own.
+fn electrons_copies(store: &crate::store::Store) -> Option<PathBuf> {
+    if cfg!(any(test, feature = "test-hooks")) {
+        return Some(store.electron().join("routine-copies"));
+    }
+    crate::home_folder::path().map(|home| home.join(".locust").join("routines"))
 }
 
 impl RoutineCopies {
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into(), store: None, limits: LIMITS }
+        Self { root: root.into(), store: None, limits: LIMITS, electrons: None, aside: None }
     }
 
     /// The copies of this data folder: `<native data>/routine-copies`.
     pub fn in_store(store: &crate::store::Store) -> Self {
-        Self { store: Some(store.clone()), ..Self::new(store.root().join("routine-copies")) }
+        Self { store: Some(store.clone()), electrons: electrons_copies(store), ..Self::new(store.root().join("routine-copies")) }
     }
 
     /// Copies kept outside a data folder, whose Keep takes turns with that data folder's others.
@@ -493,7 +511,7 @@ impl RoutineCopies {
         if source.get("copyId") != receipt.get("copyId")
             || receipt["folder"].as_str().is_some_and(|path| crate::store::resolved(Path::new(path)).ok().as_ref() != Some(&folder))
         {
-            return Err("That copy no longer matches the saved run. Nothing was removed.".into());
+            return Err("That copy no longer matches the saved run. Nothing was kept.".into());
         }
         Ok(folder)
     }
@@ -515,8 +533,53 @@ impl RoutineCopies {
     }
 
     pub(crate) fn keep_staged(&self, routine_id: &str, staged: &serde_json::Value) -> Result<BringIn, String> {
-        let folder = self.source_for(routine_id, staged)?;
-        self.keep_at(routine_id, folder, false, true, true)
+        match self.source_for(routine_id, staged) {
+            Ok(folder) => self.keep_at(routine_id, folder, false, true, true),
+            Err(why) => match self.electrons_for(routine_id, staged) {
+                Some((copies, folder)) => {
+                    let still = || self.electrons_for(routine_id, staged).is_some_and(|(_, now)| now == folder);
+                    copies.keep_while(routine_id, folder.clone(), false, true, true, &still)
+                }
+                None if self.path(routine_id)?.exists() => Err(why),
+                None => Err("The copy with these changes is not on this computer, or a later run took its place. Nothing was kept. Discard lets the routine run again.".into()),
+            },
+        }
+    }
+
+    /// Where the waiting changes can be looked at.
+    pub fn staged_path(&self, routine_id: &str, staged: &serde_json::Value) -> Result<PathBuf, String> {
+        if self.source_for(routine_id, staged).is_err() && let Some((copies, _)) = self.electrons_for(routine_id, staged) {
+            return copies.path(routine_id);
+        }
+        self.path(routine_id)
+    }
+
+    /// Electron's copy for a run it left waiting. Its notes carry no copy id, so the folder and the very files the note
+    /// lists have to be the copy's own, and the copy made before that run finished: a later run there replaces it, under
+    /// the same name and perhaps with the same files.
+    fn electrons_for(&self, routine_id: &str, staged: &serde_json::Value) -> Option<(Self, PathBuf)> {
+        if staged.get("copyId").is_some() {
+            return None;
+        }
+        let copies = Self { root: self.electrons.clone()?, electrons: None, aside: Some(self.root.clone()), ..self.clone() };
+        let finished = chrono::DateTime::parse_from_rfc3339(staged["finishedAt"].as_str()?).ok()?;
+        let made = fs::metadata(copies.manifest(routine_id).ok()?).ok()?.modified().ok()?;
+        if chrono::DateTime::<chrono::Utc>::from(made) > finished {
+            return None;
+        }
+        let folder = copies.source(routine_id)?.canonicalize().ok()?;
+        if crate::store::resolved(Path::new(staged["folder"].as_str()?)).ok()? != folder {
+            return None;
+        }
+        let listed = |key: &str| {
+            let mut names: Vec<String> = staged[key].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect();
+            names.sort();
+            names
+        };
+        let mut now = copies.changes(routine_id).ok()?;
+        now.changed.sort();
+        now.deleted.sort();
+        (now.changed == listed("changed") && now.deleted == listed("deleted")).then_some((copies, folder))
     }
 
     pub(crate) fn checked_source(&self,routine_id:&str,expected:&Path)->Result<PathBuf,String>{
@@ -538,6 +601,11 @@ impl RoutineCopies {
     }
 
     fn keep_at(&self,routine_id:&str,folder:PathBuf,checked:bool,write:bool,synced:bool)->Result<BringIn,String>{
+        self.keep_while(routine_id,folder,checked,write,synced,&||true)
+    }
+
+    /// `still` is asked right before the first write: Electron makes its copies under no lock of ours.
+    fn keep_while(&self,routine_id:&str,folder:PathBuf,checked:bool,write:bool,synced:bool,still:&dyn Fn()->bool)->Result<BringIn,String>{
         let _turn = match &self.store {
             Some(store) if write => Some(store.hold_folders()?),
             _ => None,
@@ -569,7 +637,16 @@ impl RoutineCopies {
             return Ok(BringIn::YourChanges(yours));
         }
         if write {
-            put_in(&copy, &changes, &copy.with_extension("before"), &in_folder, synced.then_some(folder.as_path()))?;
+            #[cfg(test)]
+            if let Some(f) = BEFORE_WRITING.with(|hook| hook.borrow_mut().take()) { f(); }
+            if !still() {
+                return Err("A later run took this copy\u{2019}s place just now. Nothing was kept. Discard lets the routine run again.".into());
+            }
+            let aside = match &self.aside {
+                Some(root) => root.join(copy.file_name().ok_or("The copy could not be read.")?),
+                None => copy.clone(),
+            };
+            put_in(&copy, &changes, &aside.with_extension("before"), &in_folder, synced.then_some(folder.as_path()))?;
         }
         touched.sort();
         Ok(BringIn::Brought(touched))

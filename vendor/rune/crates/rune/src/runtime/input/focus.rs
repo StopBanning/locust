@@ -277,6 +277,11 @@ impl<S: 'static> Runtime<S> {
     }
     pub(super) fn focus_ring_visible(&self, mut i: usize) -> bool {
         if !self.keyboard_focus { return false; }
+        if self.nodes[i].focus.ring.is_some()
+            && self.focused_index().and_then(|input| self.textarea_frame(input)) == Some(i)
+        {
+            return true;
+        }
         loop {
             if self.focused.as_deref() == Some(&self.nodes[i].path) { return true; }
             // A nested focusable owns its ring, never inherit another control's focus.

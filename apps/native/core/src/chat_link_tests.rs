@@ -159,7 +159,8 @@ impl ChatApp for FakeApp {
         format!("_{text}_")
     }
     fn answer_parts(&self, name: &str, markdown: &str) -> Vec<String> {
-        vec![format!("*{name}*\n\n{markdown}")]
+        // "|" stands for where a long answer is cut.
+        format!("*{name}*\n\n{markdown}").split('|').map(str::to_owned).collect()
     }
     fn whole(&self, text: &str, room: usize) -> String {
         crate::chat_apps::whole_within(text, room, |part| format!("`{part}`"), |more| format!("_+{more}_"))
@@ -1337,4 +1338,423 @@ fn waiting_says_so_when_every_card_is_already_in_the_chat() {
     assert_eq!(cards(), 1, "not a second card");
     let last = h.app.transport.sent.lock().unwrap().last().unwrap().text.clone();
     assert_eq!(last, "Everything waiting on you is already above. Answer it on its card.");
+}
+
+#[test]
+fn sleep_keeps_an_unsent_answer_and_starts_nothing_from_an_old_message() {
+    let h = make_harness("wake-answer", two_mates());
+    h.clock.store(3_600_000, Ordering::SeqCst);
+    pair_chat(&h);
+    let events = h.app.events.lock().unwrap().clone().unwrap();
+    events.message(incoming("user_1", "chat_1", "before", Some("/ada first"), 3_600_000));
+    assert_eq!(h.started.lock().unwrap().len(), 1);
+
+    let sent_before = h.app.transport.sent.lock().unwrap().len();
+    events.reconnecting(crate::chat_sleep::test_gap());
+    h.clock.store(10_801_000, Ordering::SeqCst);
+    h.link.on_run_ended("m_1");
+    assert_eq!(h.app.transport.sent.lock().unwrap().len(), sent_before);
+    let file = h.dir.join("fake-chat.json");
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert!(saved["turns"].as_array().unwrap().iter().any(|turn| turn["missionId"] == "m_1"));
+
+    events.connected();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while h.app.transport.sent.lock().unwrap().len() == sent_before {
+        assert!(std::time::Instant::now() < deadline, "queued answer was never sent");
+        std::thread::yield_now();
+    }
+    h.link.on_run_ended("m_1");
+    assert_eq!(h.app.transport.sent.lock().unwrap().len(), sent_before + 1);
+
+    // Hours old: said, and left to the person, as one that came while Locust was closed.
+    let said = || h.app.transport.sent.lock().unwrap().last().unwrap().text.clone();
+    let count = h.app.transport.sent.lock().unwrap().len();
+    for _ in 0..2 {
+        events.message(incoming("user_1", "chat_1", "during", Some("/ada while asleep"), 4_000_000));
+    }
+    assert_eq!(h.app.transport.sent.lock().unwrap().len(), count + 1, "delivered twice, answered once");
+    assert!(said().starts_with("This came while this computer was asleep (sent "), "{}", said());
+    events.message(incoming("user_1", "chat_1", "old", Some("/ada before open"), 2_000_000));
+    assert!(said().starts_with("This came while Locust was closed (sent "), "{}", said());
+    assert_eq!(h.started.lock().unwrap().len(), 1);
+    // One from the last minutes of the sleep still starts.
+    events.message(incoming("user_1", "chat_1", "late", Some("/ada just before waking"), 10_700_000));
+    assert_eq!(h.started.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn a_wake_from_a_removed_transport_cannot_mark_the_link_connected() {
+    let h = make_harness("wake-removed", two_mates());
+    pair_chat(&h);
+    let events = h.app.events.lock().unwrap().clone().unwrap();
+    h.link.remove();
+    events.reconnecting(crate::chat_sleep::test_gap());
+    events.connected();
+    assert!(h.app.transport.stopped.load(Ordering::SeqCst));
+    assert!(!h.link.settings().connected);
+    assert!(!events.may_reconnect());
+}
+
+fn says(h: &Harness, mission_id: &str, text: &str) {
+    h.missions.lock().unwrap().insert(mission_id.into(), ChatMission {
+        mission_id: mission_id.into(),
+        phase: "completed".into(),
+        events: vec![json!({"type": "message.delta", "payload": {"itemId": "a", "operation": "append", "text": text, "final": true}})],
+        started_by_kind: None,
+        continues_from_mission_id: None,
+        host_failure_message: None,
+    });
+}
+
+fn sent_after(h: &Harness, from: usize) -> Vec<(String, String)> {
+    h.app.transport.sent.lock().unwrap()[from..].iter().map(|sent| (sent.place.clone(), sent.text.clone())).collect()
+}
+
+fn wait_for_sent(h: &Harness, count: usize) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while h.app.transport.sent.lock().unwrap().len() < count {
+        assert!(std::time::Instant::now() < deadline, "the answer that waited was never sent");
+        std::thread::yield_now();
+    }
+}
+
+fn on_next_post(h: &Harness, act: impl FnOnce() + Send + 'static) {
+    *h.app.transport.during_post.lock().unwrap() = Some(Box::new(act));
+}
+
+/// The rest of a long answer belongs to the person who asked, whoever the link is paired with by then.
+#[test]
+fn an_answer_never_goes_on_in_the_next_persons_chat() {
+    let h = make_harness("next-person", two_mates());
+    pair_chat(&h);
+    let now = h.clock.load(Ordering::SeqCst);
+    h.link.handle_message(incoming("user_1", "chat_1", "q", Some("/ada private"), now));
+    says(&h, "m_1", "the first half|the second half");
+    let before = h.app.transport.sent.lock().unwrap().len();
+    let link = h.link.clone();
+    on_next_post(&h, move || {
+        link.remove();
+        let url = link.set_token(TokenInput::Single("tok_good".into())).link.unwrap().url;
+        let code = url.split("start=").nth(1).unwrap();
+        link.handle_message(incoming("user_2", "chat_2", "hello", Some(&format!("/start {code}")), now));
+    });
+    h.link.on_run_ended("m_1");
+    let sent = sent_after(&h, before);
+    assert_eq!(sent[0], ("chat_1".into(), "*Ada*\n\nthe first half".into()));
+    assert_eq!(sent.len(), 2, "the first half and the new person's welcome: {sent:?}");
+    assert!(sent[1].0 == "chat_2" && sent[1].1.starts_with("Paired with Locust"), "{sent:?}");
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(h.dir.join("fake-chat.json")).unwrap()).unwrap();
+    assert!(!saved.to_string().contains("m_1"), "nor is it anything the new person can reply to");
+}
+
+/// The computer sleeps halfway: what was sent stays sent once, and the rest follows on the next line.
+#[test]
+fn the_rest_of_an_answer_follows_after_a_reconnect() {
+    let h = make_harness("half-answer", two_mates());
+    pair_chat(&h);
+    let now = h.clock.load(Ordering::SeqCst);
+    h.link.handle_message(incoming("user_1", "chat_1", "q", Some("/ada long"), now));
+    says(&h, "m_1", "one|two|three");
+    let before = h.app.transport.sent.lock().unwrap().len();
+    let events = h.app.events.lock().unwrap().clone().unwrap();
+    let sleeping = events.clone();
+    on_next_post(&h, move || sleeping.reconnecting(crate::chat_sleep::test_gap()));
+    h.link.on_run_ended("m_1");
+    assert_eq!(sent_after(&h, before).len(), 1, "nothing is sent on a line that is being replaced");
+    h.link.on_run_ended("m_1");
+    events.connected();
+    wait_for_sent(&h, before + 3);
+    let words: Vec<String> = sent_after(&h, before).into_iter().map(|(_, text)| text).collect();
+    assert_eq!(words, ["*Ada*\n\none", "two", "three"]);
+}
+
+/// Two turns ended during the sleep: told in the order they ended, and the next message goes on from the newer one.
+#[test]
+fn answers_that_waited_keep_their_order_and_the_newest_conversation() {
+    let h = make_harness("two-answers", two_mates());
+    pair_chat(&h);
+    let now = h.clock.load(Ordering::SeqCst);
+    h.link.handle_message(incoming("user_1", "chat_1", "q1", Some("/ada one"), now));
+    h.link.handle_message(incoming("user_1", "chat_1", "q2", Some("/ada two"), now));
+    says(&h, "m_1", "the older");
+    says(&h, "m_2", "the newer");
+    let before = h.app.transport.sent.lock().unwrap().len();
+    let events = h.app.events.lock().unwrap().clone().unwrap();
+    events.reconnecting(crate::chat_sleep::test_gap());
+    // The newer turn ended first.
+    h.link.on_run_ended("m_2");
+    h.link.on_run_ended("m_1");
+    events.connected();
+    wait_for_sent(&h, before + 2);
+    let words: Vec<String> = sent_after(&h, before).into_iter().map(|(_, text)| text).collect();
+    assert_eq!(words, ["*Ada*\n\nthe newer", "*Ada*\n\nthe older"]);
+    // Both are settled: a message now goes on from the newer turn.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while h.link.still_answering() {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    h.link.handle_message(incoming("user_1", "chat_1", "q3", Some("/ada and then"), now));
+    assert_eq!(h.started.lock().unwrap().last().unwrap().2.as_deref(), Some("m_2"));
+}
+
+/// A message that waited for another one's turn, while the person removed the link, starts nothing.
+#[test]
+fn a_message_that_waited_is_dropped_with_its_link() {
+    let h = make_harness("waited", two_mates());
+    pair_chat(&h);
+    let events = h.app.events.lock().unwrap().clone().unwrap();
+    let now = h.clock.load(Ordering::SeqCst);
+    let turn = h.link.hold_turns();
+    let (came, at_the_gate) = std::sync::mpsc::channel();
+    let waiting = std::thread::spawn(move || {
+        crate::chat_link::AT_THE_GATE.with(|hook| *hook.borrow_mut() = Some(Box::new(move || came.send(()).unwrap())));
+        events.message(incoming("user_1", "chat_1", "w", Some("/ada go"), now));
+    });
+    at_the_gate.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+    // Until it stands at the gate, so a look at the link taken too early is one taken before the link went.
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    h.link.remove();
+    let url = h.link.set_token(TokenInput::Single("tok_good".into())).link.unwrap().url;
+    let code = url.split("start=").nth(1).unwrap().to_owned();
+    h.link.pair_now(&incoming("user_1", "chat_1", "again", Some(&format!("/start {code}")), now));
+    drop(turn);
+    waiting.join().unwrap();
+    assert!(h.started.lock().unwrap().is_empty(), "it came over the link that was removed");
+    h.link.handle_message(incoming("user_1", "chat_1", "after", Some("/ada go"), now));
+    assert_eq!(h.started.lock().unwrap().len(), 1, "the new link does start one");
+}
+
+/// Hours old, it neither starts anything nor decides where the next message goes, and it says only what is known.
+#[test]
+fn an_old_message_changes_nothing() {
+    let h = make_harness("old-changes-nothing", two_mates());
+    let opened = h.clock.load(Ordering::SeqCst);
+    pair_chat(&h);
+    h.link.handle_message(incoming("user_1", "chat_1", "q", Some("/ada hello"), opened));
+    says(&h, "m_1", "hi");
+    h.link.on_run_ended("m_1");
+    h.clock.store(opened + 7_200_000, Ordering::SeqCst);
+    let kept = || std::fs::read(h.dir.join("fake-chat.json")).unwrap();
+    let before = kept();
+    for (id, words) in [("o1", "/new"), ("o2", "/new start over"), ("o3", "/wren"), ("o4", "/wren do this"), ("o5", "just words")] {
+        h.link.handle_message(incoming("user_1", "chat_1", id, Some(words), opened + 60_000));
+        let said = h.app.transport.sent.lock().unwrap().last().unwrap().text.clone();
+        assert!(said.starts_with("This arrived late (sent "), "{words}: {said}");
+    }
+    assert_eq!(kept(), before);
+    assert_eq!(h.started.lock().unwrap().len(), 1);
+    h.link.handle_message(incoming("user_1", "chat_1", "new", Some("go on"), opened + 7_200_000));
+    let started = h.started.lock().unwrap().last().unwrap().clone();
+    assert_eq!((started.0.as_str(), started.2.as_deref()), ("t_ada", Some("m_1")));
+}
+
+/// A card is edited in the chat it was sent to, whoever is paired by the time its answer has been saved.
+#[test]
+fn a_settled_card_is_edited_in_its_own_chat() {
+    let h = make_harness("card-chat", two_mates());
+    pair_chat(&h);
+    h.link.settle_as_the_chat_changes("card_7", "chat_2");
+    let edited = h.app.transport.edited.lock().unwrap();
+    let last = edited.last().expect("the card says how it was answered");
+    assert_eq!((last.place.as_str(), last.message_id.as_str()), ("chat_1", "card_7"));
+}
+
+/// A message is not taken while the place after it cannot be saved: the next Locust would start it a second time.
+#[test]
+fn a_message_whose_place_cannot_be_saved_waits() {
+    let h = make_harness("place-refused", two_mates());
+    pair_chat(&h);
+    let events = h.app.events.lock().unwrap().clone().unwrap();
+    let now = h.clock.load(Ordering::SeqCst);
+    events.set_offset(41);
+    let blocked = h.dir.join("fake-chat.json.tmp");
+    std::fs::create_dir(&blocked).unwrap();
+    assert!(!events.message_at(incoming("user_1", "chat_1", "q", Some("/ada go"), now), 42));
+    assert!(h.started.lock().unwrap().is_empty());
+    assert_eq!(events.offset(), Some(41), "it is asked for again");
+    std::fs::remove_dir(&blocked).unwrap();
+    assert!(events.message_at(incoming("user_1", "chat_1", "q", Some("/ada go"), now), 42));
+    assert_eq!(h.started.lock().unwrap().len(), 1);
+    assert_eq!(events.offset(), Some(42));
+}
+
+/// The organization turns chat off, and the link's own look sees it, while the next place is being written. What comes
+/// back says when the link has stopped.
+fn refused_while_writing(h: &Harness) -> std::sync::mpsc::Receiver<()> {
+    let (link, refusal, looked) = (h.link.clone(), h.refusal.clone(), h.link.looking());
+    let (done, stopped) = std::sync::mpsc::channel();
+    crate::chat_link::WRITING_THE_PLACE.with(|hook| *hook.borrow_mut() = Some(Box::new(move || {
+        *refusal.lock().unwrap() = Some("Disabled by org.".into());
+        std::thread::spawn(move || {
+            link.stop_as_refused(&looked);
+            let _ = done.send(());
+        });
+        // Long enough for it to have stopped by now, if it were let.
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    })));
+    stopped
+}
+
+/// The same with a place that is saved: the message is not asked for again, so whoever sent it is told, not left waiting.
+#[test]
+fn a_message_taken_while_the_link_stops_is_answered() {
+    let h = make_harness("place-saved-stopping", two_mates());
+    pair_chat(&h);
+    let events = h.app.events.lock().unwrap().clone().unwrap();
+    let now = h.clock.load(Ordering::SeqCst);
+    let before = h.app.transport.sent.lock().unwrap().len();
+    let stopping = refused_while_writing(&h);
+    assert!(events.message_at(incoming("user_1", "chat_1", "q", Some("/ada go"), now), 42));
+    stopping.recv().unwrap();
+    let words: Vec<String> = sent_after(&h, before).into_iter().map(|(_, text)| text).collect();
+    assert_eq!(words, ["Disabled by org."]);
+    assert!(h.started.lock().unwrap().is_empty());
+    assert_eq!(events.offset(), None, "and then it stopped");
+}
+
+/// Locust lets the link go just before a message's place is looked at: neither the place nor the message is taken, so
+/// the next look is given it again.
+#[test]
+fn a_message_whose_link_is_let_go_first_is_left_for_the_next_look() {
+    let h = make_harness("place-let-go", two_mates());
+    pair_chat(&h);
+    let events = h.app.events.lock().unwrap().clone().unwrap();
+    let now = h.clock.load(Ordering::SeqCst);
+    events.set_offset(41);
+    let link = h.link.clone();
+    crate::chat_link::BEFORE_THE_PLACE.with(|hook| *hook.borrow_mut() = Some(Box::new(move || link.stop_transport())));
+    assert!(events.message_at(incoming("user_1", "chat_1", "q", Some("/ada go"), now), 42));
+    assert!(h.started.lock().unwrap().is_empty());
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(h.dir.join("fake-chat.json")).unwrap()).unwrap();
+    assert_eq!(saved["offset"], 41);
+}
+
+/// The organization turns chat off while a place is being refused by the disk. On again, the message is still asked for.
+#[test]
+fn a_place_refused_while_the_link_stops_is_asked_for_again() {
+    let h = make_harness("place-refused-stopping", two_mates());
+    pair_chat(&h);
+    let before = h.app.events.lock().unwrap().clone().unwrap();
+    let now = h.clock.load(Ordering::SeqCst);
+    before.set_offset(41);
+    let blocked = h.dir.join("fake-chat.json.tmp");
+    std::fs::create_dir(&blocked).unwrap();
+    let stopping = refused_while_writing(&h);
+    assert!(!before.message_at(incoming("user_1", "chat_1", "q", Some("/ada go"), now), 42));
+    stopping.recv().unwrap();
+    assert_eq!(before.offset(), None, "the old look is over");
+    assert!(h.started.lock().unwrap().is_empty());
+
+    std::fs::remove_dir(&blocked).unwrap();
+    *h.refusal.lock().unwrap() = None;
+    h.link.start_if_allowed();
+    let after = h.app.events.lock().unwrap().clone().unwrap();
+    assert_eq!(after.offset(), Some(41), "the message nobody took is asked for again");
+    assert!(after.message_at(incoming("user_1", "chat_1", "q", Some("/ada go"), now), 42));
+    assert_eq!(h.started.lock().unwrap().len(), 1);
+}
+
+/// The link is let go while the disk refuses a place: the place it had is the one it keeps, also in what is saved next.
+#[test]
+fn a_place_refused_as_the_link_is_let_go_is_not_kept_in_memory() {
+    let h = make_harness("place-refused-let-go", two_mates());
+    pair_chat(&h);
+    let events = h.app.events.lock().unwrap().clone().unwrap();
+    let now = h.clock.load(Ordering::SeqCst);
+    events.set_offset(41);
+    let blocked = h.dir.join("fake-chat.json.tmp");
+    std::fs::create_dir(&blocked).unwrap();
+    let link = h.link.clone();
+    crate::chat_link::WRITING_THE_PLACE.with(|hook| *hook.borrow_mut() = Some(Box::new(move || link.stop_transport())));
+    assert!(!events.message_at(incoming("user_1", "chat_1", "q", Some("/ada go"), now), 42));
+    std::fs::remove_dir(&blocked).unwrap();
+    h.link.set_alerts(true);
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(h.dir.join("fake-chat.json")).unwrap()).unwrap();
+    assert_eq!((&saved["offset"], &saved["alerts"]), (&serde_json::json!(41), &serde_json::json!(true)));
+}
+
+/// Chat is refused while a message is in hand, and by the time that is done the person has removed the link, or chat is
+/// allowed again: the late stop leaves what it finds as it is.
+#[test]
+fn a_late_stop_leaves_a_removed_link_and_an_allowed_one_alone() {
+    for removed in [true, false] {
+        let h = make_harness("late-stop", two_mates());
+        pair_chat(&h);
+        let events = h.app.events.lock().unwrap().clone().unwrap();
+        let now = h.clock.load(Ordering::SeqCst);
+        let (link, refusal, looked) = (h.link.clone(), h.refusal.clone(), h.link.looking());
+        let (done, stopped) = std::sync::mpsc::channel();
+        crate::chat_link::BEFORE_THE_PLACE.with(|hook| *hook.borrow_mut() = Some(Box::new(move || {
+            *refusal.lock().unwrap() = Some("Disabled by org.".into());
+            let late = link.clone();
+            std::thread::spawn(move || {
+                let _ = done.send(late.stop_as_refused(&looked));
+            });
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            if removed {
+                link.remove();
+            } else {
+                *refusal.lock().unwrap() = None;
+            }
+        })));
+        assert!(events.message_at(incoming("user_1", "chat_1", "q", Some("/ada go"), now), 42));
+        assert!(!stopped.recv().unwrap(), "removed: {removed}");
+        assert_eq!(h.link.settings().message, None, "removed: {removed}");
+        assert_eq!(events.offset(), (!removed).then_some(42));
+        assert_eq!(h.started.lock().unwrap().len(), usize::from(!removed));
+    }
+}
+
+/// Each good look at the chat asks for the answers that waited: a second look does not send past the first.
+#[test]
+fn a_second_look_does_not_send_a_later_answer_past_an_earlier_one() {
+    let h = make_harness("one-drain", two_mates());
+    pair_chat(&h);
+    let now = h.clock.load(Ordering::SeqCst);
+    h.link.handle_message(incoming("user_1", "chat_1", "q1", Some("/ada one"), now));
+    h.link.handle_message(incoming("user_1", "chat_1", "q2", Some("/ada two"), now));
+    says(&h, "m_1", "one|two");
+    says(&h, "m_2", "later");
+    let before = h.app.transport.sent.lock().unwrap().len();
+    let events = h.app.events.lock().unwrap().clone().unwrap();
+    events.reconnecting(crate::chat_sleep::test_gap());
+    h.link.on_run_ended("m_1");
+    h.link.on_run_ended("m_2");
+    let again = events.clone();
+    on_next_post(&h, move || {
+        again.connected();
+        // Long enough for that second look to have sent something, if it were let.
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    });
+    events.connected();
+    wait_for_sent(&h, before + 3);
+    let words: Vec<String> = sent_after(&h, before).into_iter().map(|(_, text)| text).collect();
+    assert_eq!(words, ["*Ada*\n\none", "two", "*Ada*\n\nlater"]);
+}
+
+/// The person can reply to the first half of an answer while the second half is still on its way.
+#[test]
+fn each_part_of_an_answer_is_known_as_soon_as_it_is_sent() {
+    let h = make_harness("part-receipts", two_mates());
+    pair_chat(&h);
+    let now = h.clock.load(Ordering::SeqCst);
+    h.link.handle_message(incoming("user_1", "chat_1", "q", Some("/ada long"), now));
+    says(&h, "m_1", "one|two");
+    let (file, transport) = (h.dir.join("fake-chat.json"), h.app.transport.clone());
+    let answers = move || {
+        let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        saved["answers"].as_array().map_or(0, Vec::len)
+    };
+    // The question is kept too: a reply to it goes on in the same conversation.
+    assert_eq!(answers(), 1, "the question");
+    let (told, seen) = std::sync::mpsc::channel();
+    let at_the_second = answers.clone();
+    on_next_post(&h, move || {
+        *transport.during_post.lock().unwrap() = Some(Box::new(move || told.send(at_the_second()).unwrap()));
+    });
+    h.link.on_run_ended("m_1");
+    assert_eq!(seen.try_recv().unwrap(), 2, "the first part, before the second went");
+    assert_eq!(answers(), 3);
 }

@@ -198,3 +198,94 @@ fn a_changed_file_that_leads_out_of_its_folder_is_refused_in_words() {
     assert_eq!(button.help.as_deref(), Some(super::UNREACHABLE_FILE));
     assert_eq!(board.text().as_deref().map(String::as_str), Some("copied before"));
 }
+
+// ActivityCard.tsx:1026, shell.css:2209–2214: a refused Show
+// remains beside the exact file row, in ordinary muted ink.
+#[inline(never)]
+fn reveal_notice_fixture() -> State {
+    let item = ledger::Item::Tool {
+        name: "edit".into(), summary: String::new(),
+        detail: Box::new(ledger::ToolDetail {
+            id: "c1".into(),
+            patch: Some(locust_core::activity_entries::Patch {
+                text: EDIT.into(), added: 0, removed: 0, truncated: false,
+            }),
+            ..Default::default()
+        }),
+        status: ledger::Status::Done,
+    };
+    let mut s = State::default();
+    // A relative path with no conversation folder, so the real Show must
+    // refuse before asking the desktop to open a file.
+    s.teammates.push(Teammate { id: "tm".into(), name: "Wren".into(),
+        role: String::new(), runtime: None, model: None, account: None,
+        busy: false, runs_in: "ask".into(), folder: None });
+    s.conversations.insert("tm".into(), Default::default());
+    s.appearance = Some(false);
+    s.ledger = Some(crate::messages::a_page_runs_tests::pane(&s, "m_edit", Vec::new()));
+    DRAWN_ITEM.with(|drawn| *drawn.borrow_mut() = Some(item));
+    s
+}
+
+fn draw_light_reveal(s: &State, _: &mut rune::Cx<State>) -> El {
+    let p = Palette::new(false);
+    col().w_full().h_full().fill(p.bg).padding(20.0).child(
+        DRAWN_ITEM.with(|i| crate::activity_drawers::activity_item_for_thread(
+            i.borrow().as_ref().unwrap(), &p, s, "conv", Some("m_edit"))))
+}
+
+#[inline(never)]
+fn light_reveal_window() -> Box<rune::Runtime<State>> {
+    let mut rt=Box::new(rune::Runtime::with_text(reveal_notice_fixture(),
+        draw_light_reveal,(900.0,500.0),rune::Env::new(false,1.0),
+        rune::text::TextSystem::new(crate::look::FONTS,crate::look::FAMILIES)));
+    rt.frame(0.0);
+    rt
+}
+
+#[test]
+fn a_refused_activity_file_reveal_paints_readable_light_words() {
+    let mut rt=light_reveal_window();
+    let key=offered(&rt,"Show src/cart.js in the file manager").expect("real file row Show");
+    assert!(!rt.elements().iter().any(|e|e.key.as_deref()==Some("conv/c1/file/0/notice")));
+    let _no_desktop=crate::handed_files::test_file_action(None,std::sync::Arc::new(|_| panic!("must refuse before desktop reveal")));
+    let (x,y)=rt.find(&key).expect("visible Show");
+    rt.pointer_down(x,y);
+    rt.pointer_up(x,y);
+    rt.frame(0.016);
+    rt.update(crate::handed_files::wait_for_file_actions_test);
+    for _ in 0..24 {rt.frame(0.016);}
+    let notice=rt.elements().into_iter().find(|e|!e.exiting&&e.key.as_deref()==Some("conv/c1/file/0/notice"))
+        .expect("the exact pressed row owns the visible refusal");
+    assert_eq!(notice.text.as_deref(),Some("Locust could not reach that file. Nothing was changed."));
+    assert_eq!(rt.state.handed_file_refusal.as_ref().map(|(k,_)|k.as_str()),Some("conv/c1/file/0"));
+    let (w,h)=(900u32,500u32);
+    let gpu=rune::render::Gpu::try_new(rune::render::Gpu::instance(),None).unwrap();
+    let format=if rt.srgb_blend(){rune::render::OFFSCREEN_FORMAT.remove_srgb_suffix()}else{rune::render::OFFSCREEN_FORMAT};
+    let mut painter=rune::render::Renderer::new(&gpu.device,format);
+    painter.set_srgb_blend(rt.srgb_blend());
+    let target=rune::render::Offscreen::with_format(&gpu.device,w,h,format);
+    painter.upload_images(&gpu.device,&gpu.queue,&mut rt.images);
+    painter.prepare(&gpu.device,&gpu.queue,&mut rt.text.atlas,&rt.instances,(w,h));
+    let mut encoder=gpu.device.create_command_encoder(&Default::default());
+    painter.draw(&mut encoder,&target.view,rt.clear_color());
+    target.copy(&mut encoder);
+    painter.submit(&gpu.queue,encoder);
+    let pixels=target.read(&gpu.device);
+    let [x,y,bw,bh]=notice.rect;
+    let mut colors=std::collections::HashMap::<[u8;3],usize>::new();
+    let (l,t,r,b)=(x.ceil().max(0.0) as usize,y.ceil().max(0.0) as usize,
+        (x+bw).floor().min(w as f32) as usize,(y+bh).floor().min(h as f32) as usize);
+    assert!(r>l&&b>t);
+    for yy in t..b {for xx in l..r {
+        let at=(yy*w as usize+xx)*4;
+        *colors.entry([pixels[at],pixels[at+1],pixels[at+2]]).or_default()+=1;
+    }}
+    let lum=|rgb:[u8;3]|{let d=rgb.map(|v|{let v=f64::from(v)/255.;if v<=0.04045 {v/12.92}else{((v+0.055)/1.055).powf(2.4)}});
+        0.2126*d[0]+0.7152*d[1]+0.0722*d[2]};
+    let bg=*colors.iter().max_by_key(|(_,n)|**n).unwrap().0;
+    let fg=*colors.keys().min_by(|a,b|lum(**a).total_cmp(&lum(**b))).unwrap();
+    let contrast=(lum(bg)+0.05)/(lum(fg)+0.05);
+    assert!(contrast>=4.5&&fg.iter().zip([95,101,99]).all(|(&a,b)|a.abs_diff(b)<=12),
+        "actual file reveal refusal {fg:?} against {bg:?}: {contrast:.3}:1, must be readable muted text");
+}

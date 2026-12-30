@@ -160,6 +160,8 @@ struct FakeDiscordServer {
     intents: Mutex<Vec<u64>>,
     identified: AtomicU64,
     resumed: AtomicU64,
+    resume_requests: Mutex<Vec<(String, i64)>>,
+    close_codes: Mutex<Vec<u16>>,
     heartbeats: AtomicU64,
     seq: AtomicU64,
     next_id: AtomicU64,
@@ -182,6 +184,8 @@ impl FakeDiscordServer {
             intents: Mutex::new(Vec::new()),
             identified: AtomicU64::new(0),
             resumed: AtomicU64::new(0),
+            resume_requests: Mutex::new(Vec::new()),
+            close_codes: Mutex::new(Vec::new()),
             heartbeats: AtomicU64::new(0),
             seq: AtomicU64::new(1),
             next_id: AtomicU64::new(1),
@@ -417,6 +421,9 @@ impl WsConnection for FakeDiscordWsConn {
             }
             Some(6) => {
                 self.server.resumed.fetch_add(1, Ordering::SeqCst);
+                let session = v["d"]["session_id"].as_str().unwrap_or_default().to_owned();
+                let seq = v["d"]["seq"].as_i64().unwrap_or_default();
+                self.server.resume_requests.lock().unwrap().push((session, seq));
                 let s = self.server.seq.fetch_add(1, Ordering::SeqCst);
                 std::thread::spawn(move || {
                     cb.on_message(json!({"op": 0, "s": s, "t": "RESUMED", "d": {}}).to_string());
@@ -434,6 +441,7 @@ impl WsConnection for FakeDiscordWsConn {
     }
 
     fn close(&self, code: u16, _reason: &str) {
+        self.server.close_codes.lock().unwrap().push(code);
         let cb = self.callbacks.clone();
         std::thread::spawn(move || {
             cb.on_close(code);
@@ -1238,4 +1246,46 @@ fn job249_c0_discord_entropy_refuses_before_transport_or_save_and_keeps_old_code
     h.link.handle_message(incoming(crate::chat_link::WRONG_CODES, &code));
     assert!(h.link.settings().chat.is_none(), "a code exhausted by guesses cannot pair after entropy fails");
     assert!(h.link.new_link().code.is_some(), "a deliberate fresh request can recover after entropy returns");
+}
+
+#[test]
+fn discord_wake_resumes_and_a_refused_gateway_stays_stopped() {
+    let server = FakeDiscordServer::new(60_000);
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let (msg_tx, msg_rx) = std::sync::mpsc::channel();
+    let transport = DiscordTransport::start(server.token.clone(), DiscordOptions {
+        http: server.clone(),
+        ws: Arc::new(FakeDiscordWsClient(server.clone())),
+        api: Some(Arc::new(|| "http://127.0.0.1:1".into())),
+        version: None,
+    }, Arc::new(DiscordGuardEvents {
+        connected_tx: Mutex::new(ready_tx),
+        msg_tx: Mutex::new(msg_tx),
+        panic_trouble_once: AtomicBool::new(false),
+    }));
+    ready_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+    let first = server.active_ws.lock().unwrap().clone().unwrap();
+    let seen = server.seq.fetch_add(1, Ordering::SeqCst) as i64;
+    first.on_message(discord_guard_message(seen, "before sleep"));
+    assert_eq!(msg_rx.recv_timeout(Duration::from_secs(2)).unwrap(), "before sleep");
+
+    transport.after_sleep(Instant::now(), crate::chat_sleep::test_gap());
+    ready_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+    assert_eq!(server.resumed.load(Ordering::SeqCst), 1);
+    assert_eq!(server.identified.load(Ordering::SeqCst), 1);
+    assert_eq!(server.close_codes.lock().unwrap().as_slice(), &[4000]);
+    let resumes = server.resume_requests.lock().unwrap();
+    assert_eq!(resumes.as_slice(), &[("sess_1".to_owned(), seen)]);
+    drop(resumes);
+    let second = server.active_ws.lock().unwrap().clone().unwrap();
+    second.on_message(discord_guard_message(seen, "duplicate replay"));
+    let next = server.seq.fetch_add(1, Ordering::SeqCst) as i64;
+    second.on_message(discord_guard_message(next, "after sleep"));
+    assert_eq!(msg_rx.recv_timeout(Duration::from_secs(2)).unwrap(), "after sleep");
+
+    second.on_close(4004);
+    assert!(transport.stopped.load(Ordering::SeqCst));
+    transport.after_sleep(Instant::now(), crate::chat_sleep::test_gap());
+    assert!(crate::invariants::lock(&transport.gw).retry.is_none());
+    assert_eq!(server.resumed.load(Ordering::SeqCst), 1);
 }

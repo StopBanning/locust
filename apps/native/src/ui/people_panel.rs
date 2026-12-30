@@ -1435,6 +1435,8 @@ fn try_saved_rule(panel: &Panel, p: &Palette) -> El {
     }
     body.child(saved_rule_note(&l, "Nothing runs here. It asks the saved rules the same question a card would.")
         .my(12.0))
+        .children(panel.rules.iter().any(|rule| rule.effect == crate::approval_rules::RuleEffect::Deny).then(|| saved_rule_note(&l,
+            "A never rule reads the command line. It can\u{2019}t see inside a script file.").key("never-rule-reads").mb(12.0)))
 }
 
 type RuleList = Vec<crate::approval_rules::ApprovalRule>;

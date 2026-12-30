@@ -535,6 +535,14 @@ pub(crate) struct ScrollEdges {
     pub(crate) scrollbar_lane: f32,
     /// Wheel deltas that overshoot a vertical end glide to it instead of cutting off.
     pub(crate) wheel_soft_stop: bool,
+    /// Set on a fixed textarea's inner viewport.
+    pub(crate) textarea: Option<TextareaBorder>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum TextareaBorder {
+    Layout,
+    Overlay,
 }
 
 /// The axes a scroll viewport moves on: `El::scroll` (vertical), `El::scroll_x`, `El::scroll_xy`.

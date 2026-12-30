@@ -299,9 +299,11 @@ fn home_shows_the_active_install_as_a_status_and_vendor_download_as_quiet_text()
     assert_eq!(status.text.as_deref(), Some("Installing…"));
     assert_eq!(status.role, "status");
     assert!(!status.focusable && status.fill.a == 0.0 && status.border_width == 0.0);
-    let download = find("agents-get-it-cursor");
+    // Cursor's page installs another program now, except on Windows: there is its install line to copy instead.
+    let (key, words) = if cfg!(windows) { ("agents-get-it-cursor", "Get it ↗") } else { ("agents-copy-line-cursor", "Copy install line") };
+    let download = find(key);
     assert!(download.focusable && download.fill.a == 0.0 && download.border_width == 0.0);
-    assert_eq!(download.label.as_deref(), Some("Get it ↗"));
+    assert_eq!(download.label.as_deref(), Some(words));
     drop(release);
 }
 

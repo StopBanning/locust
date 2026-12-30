@@ -18,6 +18,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 pub const ROUTINE_HOOKS_FILE: &str = "routine-hooks.json";
+/// Another window of this profile runs the routines, so the press belongs there.
+pub const RUN_BY_ANOTHER_WINDOW: &str = "Another Locust window is running your routines. Do this there.";
 pub const ROUTINE_HOOK_READ: &str = "routine:hook-read";
 pub const ROUTINE_HOOK_NEW: &str = "routine:hook-new";
 
@@ -286,6 +288,8 @@ struct Inner {
     disk: Option<String>,
     /// Link ids closed this process because their record could not be used: not asked again every sync.
     unusable: BTreeSet<String>,
+    /// Links to close although their schedule may be back: closing them could not be saved at the time.
+    owed_close: BTreeSet<String>,
 }
 
 /// Manages private routine link hooks, encrypted persistence, batch folding, and relay sync.
@@ -302,7 +306,7 @@ impl RoutineHooks {
             options,
             diagnostic_root: None,
             arrival_owner: None,
-            inner: Mutex::new(Inner { saved: Saved::default(), loaded: false, disk: None, unusable: BTreeSet::new() }),
+            inner: Mutex::new(Inner { saved: Saved::default(), loaded: false, disk: None, unusable: BTreeSet::new(), owed_close: BTreeSet::new() }),
         }
     }
 
@@ -672,6 +676,7 @@ impl RoutineHooks {
                 "The phone relay is reconnecting. The link will be available when it connects.",
             ));
         }
+        self.close_owed(inner, id)?;
         let existing = inner.saved.entries.get(id).cloned();
         if !replace {
             return match existing {
@@ -682,6 +687,11 @@ impl RoutineHooks {
                     "The relay has not confirmed a link yet. Save the routine, then try again when it is connected.",
                 )),
             };
+        }
+        // Closed here, and the relay not told yet: it still holds that link's old calls, and opened again it would hand
+        // them over as new ones.
+        if existing.as_ref().is_some_and(|e| e.closed && !e.released && e.room == room.room) && relay.hook_close(id) != Ok(true) {
+            return Ok(RoutineHookState::message("The relay did not confirm this link. Try again when it is connected."));
         }
         let mut entry = match existing {
             Some(e) if !e.closed && e.room == room.room && !replace => e,
@@ -720,7 +730,7 @@ impl RoutineHooks {
     }
 
     pub fn state(&self, id: &str, replace: bool) -> Result<RoutineHookState, String> {
-        if replace && !self.owns_arrivals() { return Err("Routines are owned by another Locust window.".into()); }
+        if replace && !self.owns_arrivals() { return Err(RUN_BY_ANOTHER_WINDOW.into()); }
         let _gate = self.write_gate()?;
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         self.state_inner(&mut inner, id, replace)
@@ -774,6 +784,10 @@ impl RoutineHooks {
             if let Err(err) = self.load(&mut inner) {
                 self.close_unusable(&mut inner);
                 return Err(err);
+            }
+
+            for id in inner.owed_close.clone() {
+                self.close_owed(&mut inner, &id)?;
             }
 
             let now = self.now_ms();
@@ -935,7 +949,7 @@ impl RoutineHooks {
         let Some(entry) = inner.saved.entries.get(id).cloned() else {
             return Ok(None);
         };
-        if entry.closed {
+        if entry.closed || inner.owed_close.contains(id) {
             return Ok(None);
         }
         let Some(mut pending) = entry.pending.clone() else {
@@ -969,7 +983,7 @@ impl RoutineHooks {
 
     /// Called after the runner has saved dispatch intent, before it starts anything: an uncertain run is never replayed.
     pub fn fired(&self, id: &str, batch: &HookBatch) -> Result<(), String> {
-        if !self.owns_arrivals() { return Err("Routines are owned by another Locust window.".into()); }
+        if !self.owns_arrivals() { return Err(RUN_BY_ANOTHER_WINDOW.into()); }
         let _gate = self.write_gate()?;
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         self.load(&mut inner)?;
@@ -999,7 +1013,7 @@ impl RoutineHooks {
     /// Recovery does not send. Retire only these exact ids, including a crash
     /// after the dispatch intent but before the pending receipt was consumed.
     pub(crate) fn retire_claim(&self, id: &str, ids: &[String]) -> Result<(), String> {
-        if !self.owns_arrivals() { return Err("Routines are owned by another Locust window.".into()); }
+        if !self.owns_arrivals() { return Err(RUN_BY_ANOTHER_WINDOW.into()); }
         let _gate = self.write_gate()?;
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         self.load(&mut inner)?;
@@ -1016,9 +1030,39 @@ impl RoutineHooks {
         self.put(&mut inner, id, entry)
     }
 
+    pub(crate) fn owned(&self) -> Result<(), String> {
+        if self.owns_arrivals() { Ok(()) } else { Err(RUN_BY_ANOTHER_WINDOW.into()) }
+    }
+
+    /// A held run that names no calls was put down: the calls that wait may be the ones it took, so none starts later.
+    /// Its link closes with them, or one more look could still collect from it before the schedule is seen to be off.
+    pub(crate) fn drop_waiting(&self, id: &str) -> Result<(), String> {
+        if !self.owns_arrivals() { return Err(RUN_BY_ANOTHER_WINDOW.into()); }
+        // Before anything that can fail, waiting for the file among it: until it is closed, whoever looks at the link next
+        // closes it first, even with its schedule put back by then.
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).owed_close.insert(id.to_owned());
+        let _gate = self.write_gate()?;
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        self.load(&mut inner)?;
+        self.close_owed(&mut inner, id)
+    }
+
+    /// Closes a link that had to be closed and could not be at the time. Called with the file just read.
+    fn close_owed(&self, inner: &mut Inner, id: &str) -> Result<(), String> {
+        if !inner.owed_close.contains(id) { return Ok(()); }
+        if let Some(mut entry) = inner.saved.entries.get(id).cloned().filter(|entry| !entry.closed) {
+            entry.retired = retiring(&entry.retired, Some((&entry.secret, entry.sealed.as_deref())), self.now_ms());
+            entry.pending = None;
+            entry.closed = true;
+            self.put(inner, id, entry)?;
+        }
+        inner.owed_close.remove(id);
+        Ok(())
+    }
+
     /// A proven preflight refusal dispatched nothing; keep its data for the next permitted start.
     pub fn restore(&self, id: &str, batch: &HookBatch) -> Result<(), String> {
-        if !self.owns_arrivals() { return Err("Routines are owned by another Locust window.".into()); }
+        if !self.owns_arrivals() { return Err(RUN_BY_ANOTHER_WINDOW.into()); }
         let _gate = self.write_gate()?;
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         self.load(&mut inner)?;

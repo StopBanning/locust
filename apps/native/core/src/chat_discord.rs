@@ -11,11 +11,12 @@ use crate::chat_link::{
     ChatPress, ChatSendExtra, ChatTransport, ChatWords, ParsedCommand, TokenInput, create_chat_link,
 };
 use chrono::DateTime;
+use crate::chat_sleep::{DISCORD_GRACE, Retry, SAMPLE_EVERY, SleepCheck, SleepGap};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const DISCORD_FILE: &str = "discord.json";
 pub const DISCORD_API: &str = "https://discord.com";
@@ -162,9 +163,12 @@ struct GatewayState {
     seq: Option<i64>,
     acked: bool,
     ready_conn: Option<u64>,
+    early_hello: Option<String>,
     beat_stop: Option<Arc<AtomicBool>>,
     backoff_ms: u64,
     quiet_for_ms: Option<u64>,
+    retry: Option<Retry>,
+    waking_until: Option<Instant>,
 }
 
 struct DiscordTransport {
@@ -175,6 +179,7 @@ struct DiscordTransport {
     stopped: AtomicBool,
     gw: Mutex<GatewayState>,
     wake: Condvar,
+    sleep: Mutex<SleepCheck>,
     #[cfg(test)]
     wait_wakes: std::sync::atomic::AtomicUsize,
 }
@@ -211,13 +216,23 @@ impl DiscordTransport {
                 seq: None,
                 acked: true,
                 ready_conn: None,
+                early_hello: None,
                 beat_stop: None,
                 backoff_ms: 1_000,
                 quiet_for_ms: None,
+                retry: None,
+                waking_until: None,
             }),
             wake: Condvar::new(),
+            sleep: Mutex::new(SleepCheck::start()),
             #[cfg(test)]
             wait_wakes: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let watch = t.clone();
+        std::thread::spawn(move || {
+            while watch.wait_for(SAMPLE_EVERY, None) {
+                watch.clone().check_wake();
+            }
         });
         let t2 = t.clone();
         std::thread::spawn(move || t2.open());
@@ -258,6 +273,15 @@ impl DiscordTransport {
     }
 
     fn open(self: &Arc<Self>) {
+        self.clone().check_wake();
+        let at = crate::invariants::lock(&self.gw).waking_until;
+        if let Some(at) = at {
+            let left = at.saturating_duration_since(Instant::now());
+            if !left.is_zero() {
+                self.later(left.as_millis() as u64);
+                return;
+            }
+        }
         if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.open_once())).is_err() {
             if self.stopped.load(Ordering::SeqCst) {
                 return;
@@ -276,7 +300,7 @@ impl DiscordTransport {
     }
 
     fn open_once(self: &Arc<Self>) {
-        if self.stopped.load(Ordering::SeqCst) {
+        if self.stopped.load(Ordering::SeqCst) || !self.events.may_reconnect() {
             return;
         }
         let need_gateway = {
@@ -289,25 +313,25 @@ impl DiscordTransport {
         if need_gateway {
             match discord_rest(&self.options, Some(&self.token), "GET", "/gateway/bot", None) {
                 Ok(Some(found)) => {
-                    if let Some(u) = found["url"].as_str() {
-                        if allowed_gateway_url(u, self.local) {
-                            crate::invariants::lock(&self.gw).gateway = Some(u.to_owned());
-                        }
-                    }
                     if found["session_start_limit"]["remaining"].as_u64() == Some(0) {
                         self.events.trouble("Discord asks the bot to wait before it connects again. Locust tries again later.", false);
                         let reset = found["session_start_limit"]["reset_after"].as_u64().unwrap_or(60_000).clamp(5_000, 3_600_000);
-                        self.later(reset);
+                        self.later_with_minimum(reset, true);
                         return;
+                    }
+                    if let Some(u) = found["url"].as_str().filter(|u| allowed_gateway_url(u, self.local)) {
+                        crate::invariants::lock(&self.gw).gateway = Some(u.to_owned());
                     }
                 }
                 Ok(None) => {}
                 Err(err) => {
                     if err.status == 401 {
-                        self.events.trouble(TOKEN_REFUSED, true);
+                        self.refused(TOKEN_REFUSED);
                         return;
                     }
-                    self.events.trouble("Discord could not be reached. Locust keeps trying.", false);
+                    if err.status != 0 || crate::invariants::lock(&self.gw).waking_until.is_none() {
+                        self.events.trouble("Discord could not be reached. Locust keeps trying.", false);
+                    }
                     let wait = {
                         let mut gw = crate::invariants::lock(&self.gw);
                         let w = gw.backoff_ms;
@@ -319,7 +343,7 @@ impl DiscordTransport {
                 }
             }
         }
-        if self.stopped.load(Ordering::SeqCst) {
+        if self.stopped.load(Ordering::SeqCst) || !self.events.may_reconnect() {
             return;
         }
         let (base, conn_id) = {
@@ -328,6 +352,7 @@ impl DiscordTransport {
                 return;
             }
             gw.conn_id += 1;
+            gw.early_hello = None;
             let base = gw
                 .session
                 .as_ref()
@@ -340,42 +365,104 @@ impl DiscordTransport {
         let handler = Arc::new(WsHandler { transport: self.clone(), conn_id });
         match self.options.ws.connect(&url, handler) {
             Ok(ws) => {
-                let mut gw = crate::invariants::lock(&self.gw);
-                if gw.conn_id == conn_id && !self.stopped.load(Ordering::SeqCst) {
+                let hello = {
+                    let mut gw = crate::invariants::lock(&self.gw);
+                    if gw.conn_id != conn_id || self.stopped.load(Ordering::SeqCst) {
+                        drop(gw);
+                        ws.close(1000, "stopped");
+                        return;
+                    }
                     gw.socket = Some(ws);
-                } else {
-                    ws.close(1000, "stopped");
+                    gw.early_hello.take()
+                };
+                if let Some(hello) = hello {
+                    self.received(conn_id, &hello);
                 }
             }
-            Err(_) => {
-                let wait = crate::invariants::lock(&self.gw).backoff_ms;
-                self.later(wait);
-            }
+            Err(_) => self.closed(conn_id, 1006),
         }
     }
 
     fn later(self: &Arc<Self>, ms: u64) {
-        if self.stopped.load(Ordering::SeqCst) {
-            return;
+        self.later_with_minimum(ms, false);
+    }
+
+    fn later_with_minimum(self: &Arc<Self>, ms: u64, service_wait: bool) {
+        {
+            let mut state = crate::invariants::lock(&self.gw);
+            if self.stopped.load(Ordering::SeqCst) || state.retry.is_some() {
+                return;
+            }
+            let at = Instant::now() + Duration::from_millis(ms);
+            state.retry = Some(Retry { at: at.max(state.waking_until.unwrap_or(at)), service_wait });
         }
         let t = self.clone();
         std::thread::spawn(move || {
-            if !t.wait_for(Duration::from_millis(ms), None) {
-                return;
+            {
+                let mut state = crate::invariants::lock(&t.gw);
+                while let Some(retry) = &state.retry {
+                    let left = retry.at.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        state.retry = None;
+                        break;
+                    }
+                    state = t.wake.wait_timeout(state, left).unwrap_or_else(|e| e.into_inner()).0;
+                }
             }
             t.open();
         });
     }
 
+    fn after_sleep(self: &Arc<Self>, now: Instant, gap: SleepGap) {
+        if !self.events.may_reconnect() {
+            return;
+        }
+        let (old, quiet) = {
+            let mut state = crate::invariants::lock(&self.gw);
+            if self.stopped.load(Ordering::SeqCst) {
+                return;
+            }
+            let at = now + DISCORD_GRACE;
+            state.waking_until = Some(at);
+            if let Some(retry) = &mut state.retry {
+                retry.after_sleep(at);
+            }
+            let old = state.socket.take();
+            if old.is_some() {
+                state.conn_id += 1;
+                self.stop_beats(&mut state);
+            }
+            let quiet = if old.is_some() { state.quiet_for_ms.take() } else { None };
+            (old, quiet)
+        };
+        self.events.reconnecting(gap);
+        self.wake.notify_all();
+        if let Some(ws) = old {
+            let grace_ms = DISCORD_GRACE.as_millis() as u64;
+            self.later_with_minimum(quiet.unwrap_or(0).max(grace_ms), quiet.is_some());
+            ws.close(4000, "computer woke");
+        }
+    }
+
+    fn refused(&self, message: &str) {
+        self.stop();
+        self.events.trouble(message, true);
+    }
+
     fn received(self: &Arc<Self>, conn_id: u64, raw: &str) {
         let Ok(payload) = serde_json::from_str::<Value>(raw) else { return };
         let op = payload["op"].as_u64();
-        if let Some(s) = payload["s"].as_i64() {
+        {
             let mut gw = crate::invariants::lock(&self.gw);
-            if gw.conn_id != conn_id {
+            if self.stopped.load(Ordering::SeqCst) || gw.conn_id != conn_id {
                 return;
             }
-            gw.seq = Some(s);
+            if op == Some(0) && let Some(seq) = payload["s"].as_i64() {
+                if gw.seq.is_some_and(|last| seq <= last) {
+                    return;
+                }
+                gw.seq = Some(seq);
+            }
         }
         // Sequence is already recorded above so one panicking event costs only that event
         // and is never replayed on resume.
@@ -385,6 +472,11 @@ impl DiscordTransport {
                 let (ws, identify_payload, beat_stop) = {
                     let mut gw = crate::invariants::lock(&self.gw);
                     if gw.conn_id != conn_id {
+                        return;
+                    }
+                    if gw.socket.is_none() {
+                        // NSURLSession can receive Hello before connect returns its task.
+                        gw.early_hello = Some(raw.to_owned());
                         return;
                     }
                     self.stop_beats(&mut gw);
@@ -434,11 +526,15 @@ impl DiscordTransport {
                 });
             }
             Some(11) => {
-                crate::invariants::lock(&self.gw).acked = true;
+                let mut gw = crate::invariants::lock(&self.gw);
+                if gw.conn_id == conn_id {
+                    gw.acked = true;
+                }
             }
             Some(1) => {
                 let (ws, seq) = {
                     let gw = crate::invariants::lock(&self.gw);
+                    if gw.conn_id != conn_id { return; }
                     (gw.socket.clone(), gw.seq)
                 };
                 if let Some(ws) = ws {
@@ -446,13 +542,19 @@ impl DiscordTransport {
                 }
             }
             Some(7) => {
-                if let Some(ws) = crate::invariants::lock(&self.gw).socket.clone() {
+                let ws = {
+                    let gw = crate::invariants::lock(&self.gw);
+                    if gw.conn_id != conn_id { return; }
+                    gw.socket.clone()
+                };
+                if let Some(ws) = ws {
                     ws.close(4000, "reconnect asked");
                 }
             }
             Some(9) => {
                 let ws = {
                     let mut gw = crate::invariants::lock(&self.gw);
+                    if gw.conn_id != conn_id { return; }
                     if payload["d"] != true {
                         gw.session = None;
                         gw.seq = None;
@@ -479,6 +581,7 @@ impl DiscordTransport {
                 let sid = data["session_id"].as_str().unwrap_or("").to_owned();
                 {
                     let mut gw = crate::invariants::lock(&self.gw);
+                    if gw.conn_id != conn_id { return; }
                     let resume = data["resume_gateway_url"]
                         .as_str()
                         .filter(|u| allowed_gateway_url(u, self.local))
@@ -488,14 +591,17 @@ impl DiscordTransport {
                     gw.session = Some((sid, resume));
                     gw.ready_conn = Some(conn_id);
                     gw.backoff_ms = 1_000;
+                    gw.waking_until = None;
                 }
                 self.events.connected();
             }
             "RESUMED" => {
                 {
                     let mut gw = crate::invariants::lock(&self.gw);
+                    if gw.conn_id != conn_id { return; }
                     gw.ready_conn = Some(conn_id);
                     gw.backoff_ms = 1_000;
+                    gw.waking_until = None;
                 }
                 self.events.connected();
             }
@@ -638,7 +744,7 @@ impl DiscordTransport {
     }
 
     fn closed(self: &Arc<Self>, conn_id: u64, code: u16) {
-        let (was_ready, wait_ms) = {
+        let (warn, wait_ms, service_wait) = {
             let mut gw = crate::invariants::lock(&self.gw);
             if gw.conn_id != conn_id {
                 return;
@@ -652,21 +758,23 @@ impl DiscordTransport {
                 return;
             }
             if code == 4004 {
+                self.stopped.store(true, Ordering::SeqCst);
                 drop(gw);
-                self.events.trouble(TOKEN_REFUSED, true);
+                self.refused(TOKEN_REFUSED);
                 return;
             }
             if code == 4013 || code == 4014 {
+                self.stopped.store(true, Ordering::SeqCst);
                 drop(gw);
-                self.events.trouble(
+                self.refused(
                     "Discord refused what Locust asks to read: only direct messages. Make a new application and paste its bot\u{2019}s token.",
-                    true,
                 );
                 return;
             }
             if matches!(code, 4010 | 4011 | 4012) {
+                self.stopped.store(true, Ordering::SeqCst);
                 drop(gw);
-                self.events.trouble("Discord closed the connection for good. Remove the bot here and add it again.", true);
+                self.refused("Discord closed the connection for good. Remove the bot here and add it again.");
                 return;
             }
             if code == 4007 || code == 4009 {
@@ -674,27 +782,36 @@ impl DiscordTransport {
                 gw.seq = None;
             }
             let was_ready = gw.ready_conn == Some(conn_id);
-            let wait = gw.quiet_for_ms.take().unwrap_or(if was_ready { 500 } else { gw.backoff_ms });
+            let quiet = gw.quiet_for_ms.take();
+            let wait = quiet.unwrap_or(if was_ready { 500 } else { gw.backoff_ms });
             if !was_ready {
                 gw.backoff_ms = (gw.backoff_ms * 2).min(60_000);
             }
-            (was_ready, wait)
+            (!was_ready && gw.waking_until.is_none(), wait, quiet.is_some())
         };
-        if !was_ready {
+        if warn {
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 self.events.trouble("Discord could not be reached. Locust keeps trying.", false);
             }));
         }
-        self.later(wait_ms);
+        self.later_with_minimum(wait_ms, service_wait);
     }
 }
 
 impl ChatTransport for DiscordTransport {
+    fn check_wake(self: Arc<Self>) {
+        let gap = crate::invariants::lock(&self.sleep).slept();
+        if let Some(gap) = gap {
+            self.after_sleep(Instant::now(), gap);
+        }
+    }
+
     fn stop(&self) {
         self.stopped.store(true, Ordering::SeqCst);
         let ws = {
             let mut gw = crate::invariants::lock(&self.gw);
             self.stop_beats(&mut gw);
+            gw.retry = None;
             self.wake.notify_all();
             gw.socket.take()
         };
@@ -717,7 +834,7 @@ impl ChatTransport for DiscordTransport {
                 if err.code == 50007 {
                     self.events.problem("Discord did not deliver the bot\u{2019}s message. In Discord, allow direct messages from members of the server the bot is in, then write to it again.");
                 } else if err.status == 401 {
-                    self.events.trouble(TOKEN_REFUSED, true);
+                    self.refused(TOKEN_REFUSED);
                 }
                 self.events.note(&format!("a message was not sent: {}", err.detail));
                 None
@@ -1264,11 +1381,15 @@ mod tests {
                     seq: None,
                     acked: true,
                     ready_conn: None,
+                    early_hello: None,
                     beat_stop: None,
                     backoff_ms: 1_000,
                     quiet_for_ms: None,
+                    retry: None,
+                    waking_until: None,
                 }),
                 wake: Condvar::new(),
+                sleep: Mutex::new(SleepCheck::start()),
                 wait_wakes: std::sync::atomic::AtomicUsize::new(0),
             })
         };
@@ -1320,6 +1441,7 @@ mod tests {
 
         // 3. The heartbeat a real hello starts listens to its own connection's stop: its thread lets the transport go.
         let t3 = make();
+        crate::invariants::lock(&t3.gw).socket = Some(Arc::new(FakeWsConn { sent: FakeDiscord::new() }));
         t3.received(1, &json!({"op": 10, "d": {"heartbeat_interval": 41_250}}).to_string());
         assert_eq!(Arc::strong_count(&t3), 2, "the heartbeat holds the transport while it waits");
         std::thread::sleep(Duration::from_millis(100));

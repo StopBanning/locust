@@ -798,6 +798,8 @@ pub struct Runtime<S: 'static> {
     live_at: Vec<u32>,
     live_subscriptions: Vec<Arc<crate::live::Subscription>>,
     live_dirty: bool,
+    /// A publication this frame consumed, even if the latest value drew the same pixels.
+    pub(crate) frame_had_live_wake: bool,
     /// Events whose handler said `Tx::live_only`, and so didn't commit.
     live_only_skips: u64,
     /// The clock at the last commit.
@@ -1128,6 +1130,7 @@ impl<S: 'static> Runtime<S> {
             live_at: Vec::new(),
             live_subscriptions: Vec::new(),
             live_dirty: false,
+            frame_had_live_wake: false,
             live_only_skips: 0,
             last_commit_clock: f64::NEG_INFINITY,
             #[cfg(debug_assertions)]

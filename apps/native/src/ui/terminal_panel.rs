@@ -818,7 +818,8 @@ pub(super) fn commands_with_cap(s: &State,p: &Palette,cap:Option<f32>)->El {
         out = out.child(
             text(own_command::MODE_NOTE)
                 .font(type_::LABEL)
-                .color(p.amber)
+                // OwnCommand.tsx:5–10; shell.css:24853–24859.
+                .color(l.c("text-muted"))
                 .w_full()
                 .wrap()
                 .role("status"),

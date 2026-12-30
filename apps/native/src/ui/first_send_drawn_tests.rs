@@ -90,7 +90,7 @@ fn a_model_the_agent_lists_no_more_is_said_beside_the_box_and_the_picker_opens_w
         s.attached = vec!["notes.md".into()];
     });
     rt.frame(0.05);
-    let said = |rt: &Runtime<State>| texts(rt).iter().any(|text| text == "Antigravity no longer offers gemini-4-argon.");
+    let said = |rt: &Runtime<State>| texts(rt).iter().any(|text| text == "Antigravity no longer offers Gemini 4 Argon.");
     assert!(said(&rt));
     // The list is the signed-in account's: another account may have the model still.
     rt.update(|s, _| s.teammates[0].account = Some("work".into()));

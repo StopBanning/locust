@@ -47,6 +47,7 @@ pub mod ledger_failure;
 pub mod setup_notes;
 pub mod chat_slack;
 pub mod chat_slack_fmt;
+mod chat_sleep;
 pub mod chat_telegram;
 pub mod chat_telegram_fmt;
 #[cfg(test)]
@@ -292,6 +293,7 @@ pub mod relay_socket;
 pub mod build_info;
 pub mod report_problem;
 pub mod diagnostic_log;
+pub mod window_run;
 pub mod room_exchange;
 pub mod room_history;
 pub mod room_store;

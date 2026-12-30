@@ -930,3 +930,206 @@ fn closing_does_not_wait_for_a_relay_that_says_nothing() {
     assert!(closing.elapsed() < Duration::from_millis(COMMAND_MS / 2), "{:?}", closing.elapsed());
     removing.join().unwrap();
 }
+
+/// A line that takes frames only while it is up.
+struct BreakingWire {
+    up: AtomicBool,
+    /// Refuses one frame, after this, and takes the rest.
+    first: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    took: Mutex<Vec<String>>,
+}
+
+impl BreakingWire {
+    fn new(up: bool) -> Arc<Self> {
+        Arc::new(Self { up: AtomicBool::new(up), first: Mutex::new(None), took: Mutex::new(Vec::new()) })
+    }
+    fn refusing_first(then: Option<Box<dyn FnOnce() + Send>>) -> Arc<Self> {
+        let wire = Self::new(true);
+        *wire.first.lock().unwrap() = Some(then.unwrap_or_else(|| Box::new(|| {})));
+        wire
+    }
+    fn took(&self) -> Vec<String> {
+        self.took.lock().unwrap().clone()
+    }
+}
+
+impl RelaySocket for BreakingWire {
+    fn send(&self, text: String) -> Result<(), String> {
+        let first = self.first.lock().unwrap().take();
+        if let Some(then) = first {
+            then();
+            return Err("the line took nothing yet".into());
+        }
+        if !self.up.load(Ordering::SeqCst) {
+            return Err("the line is gone".into());
+        }
+        let frame: Value = serde_json::from_str(&text).unwrap();
+        self.took.lock().unwrap().push(frame["n"].as_str().unwrap().to_owned());
+        Ok(())
+    }
+    fn close(&self) {}
+    fn set_callbacks(&self, _: Arc<dyn RelaySocketCallbacks>) {}
+}
+
+/// Takes each frame only once it is let.
+struct SlowWire { asked: Mutex<std::sync::mpsc::Sender<()>>, let_go: Mutex<std::sync::mpsc::Receiver<()>> }
+impl RelaySocket for SlowWire {
+    fn send(&self, _: String) -> Result<(), String> {
+        self.asked.lock().unwrap().send(()).unwrap();
+        self.let_go.lock().unwrap().recv().unwrap();
+        Ok(())
+    }
+    fn close(&self) {}
+    fn set_callbacks(&self, _: Arc<dyn RelaySocketCallbacks>) {}
+}
+
+/// A phone's answer leaves the queue only when a line took it, and one no line takes does not hold up the rest.
+#[test]
+fn a_phones_answer_waits_for_a_line_that_takes_it() {
+    let dir = TempDir::new("answer-waits");
+    let pc = PhoneAnywhere::new(PhoneAnywhereOptions {
+        directory: dir.path().clone(),
+        calls: Arc::new(NoCalls),
+        relay: Arc::new(|| "https://relay.invalid".to_owned()),
+        refusal: None,
+        changed: None,
+        connect: Arc::new(|_| panic!("the lines are put in by hand")),
+        now: None,
+        protect_file: Some(Arc::new(|_| Ok(()))),
+        retry_ms: None,
+        away: None,
+        hooks: None,
+        desk: None,
+        notes: None,
+        github_user: None,
+        computer_name: None,
+        mcp: None,
+    });
+    let link = LinkKeys { seal: [1; 32], open: [2; 32] };
+    let line = |id: u64, wire: &Arc<BreakingWire>| {
+        let mut st = pc.inner.state.lock().unwrap();
+        st.socket = Some((id, wire.clone()));
+        st.connected = true;
+    };
+    let gone = BreakingWire::new(false);
+    line(CURRENT, &gone);
+    {
+        let mut st = pc.inner.state.lock().unwrap();
+        st.keys.insert("phone".into(), link);
+        st.saved = Some(Saved {
+            relay: "https://relay.invalid".into(),
+            room: "room_answers_001".into(),
+            token: "tok".into(),
+            private_key: None,
+            public_key: String::new(),
+            devices: vec![SavedDevice {
+                id: "phone".into(), name: "Phone".into(), key: String::new(), added: 0, seen: None, seq: 0, push: None,
+                desk: false, desk_seen: HashMap::new(), via: None,
+            }],
+            pending_removals: Vec::new(),
+            night_approvals: false,
+            notes_taken: Vec::new(),
+            closing: false,
+            github: None,
+        });
+    }
+    let message = DeviceMessage {
+        connection: CURRENT, room: "room_answers_001".into(), link, n: String::new(), c: String::new(),
+    };
+    let answer = |words: &str| pc.inner.send_device_reply("phone", &message, json!({ "t": "send", "to": "phone", "n": words }));
+    answer("first");
+    answer("second");
+    assert_eq!(pc.inner.state.lock().unwrap().deferred_replies.len(), 2);
+
+    // The next line fails as well: both are still there, in order.
+    line(CURRENT + 1, &gone);
+    pc.inner.flush_device_replies(CURRENT + 1);
+    assert_eq!(pc.inner.state.lock().unwrap().deferred_replies.len(), 2);
+    let good = BreakingWire::new(true);
+    line(CURRENT + 2, &good);
+    pc.inner.flush_device_replies(CURRENT + 2);
+    assert_eq!(good.took(), ["first", "second"]);
+    assert!(pc.inner.state.lock().unwrap().deferred_replies.is_empty());
+
+    // One that no line takes is let go in the end, and the one behind it is sent.
+    line(CURRENT, &gone);
+    answer("never");
+    answer("behind it");
+    line(CURRENT + 3, &gone);
+    pc.inner.flush_device_replies(CURRENT + 3);
+    assert_eq!(pc.inner.state.lock().unwrap().deferred_replies.len(), 2, "refused by two lines, it still waits");
+    // The third line refuses it and then takes frames: the one behind it goes on that same line.
+    let once = BreakingWire::refusing_first(None);
+    line(CURRENT + 4, &once);
+    pc.inner.flush_device_replies(CURRENT + 4);
+    assert_eq!(once.took(), ["behind it"]);
+    assert!(pc.inner.state.lock().unwrap().deferred_replies.is_empty());
+
+    // A new line comes while the old one is failing, and finds nothing waiting: the reply still goes on it.
+    line(CURRENT, &gone);
+    answer("between lines");
+    let next = BreakingWire::new(true);
+    let (inner, newer) = (pc.inner.clone(), next.clone());
+    let failing = BreakingWire::refusing_first(Some(Box::new(move || {
+        inner.state.lock().unwrap().socket = Some((CURRENT + 6, newer.clone()));
+        inner.flush_device_replies(CURRENT + 6);
+    })));
+    line(CURRENT + 5, &failing);
+    pc.inner.flush_device_replies(CURRENT + 5);
+    assert_eq!(next.took(), ["between lines"]);
+
+    // One refused on a line that then takes the next answer is not left waiting for another line.
+    let shaky = BreakingWire::refusing_first(None);
+    line(CURRENT, &shaky);
+    answer("refused once");
+    answer("taken");
+    assert_eq!(shaky.took(), ["taken", "refused once"]);
+
+    // The same, with the next answer taken while the first is still on its way to being refused: nothing waited yet when
+    // it was sent. First for one just being answered, then for one that had waited already.
+    let while_it_fails = |name: &'static str| {
+        let (inner, words) = (pc.inner.clone(), DeviceMessage {
+            connection: CURRENT, room: "room_answers_001".into(), link, n: String::new(), c: String::new(),
+        });
+        BreakingWire::refusing_first(Some(Box::new(move || {
+            inner.send_device_reply("phone", &words, json!({ "t": "send", "to": "phone", "n": name }));
+        })))
+    };
+    let busy = while_it_fails("taken meanwhile");
+    line(CURRENT, &busy);
+    answer("refused meanwhile");
+    assert_eq!(busy.took(), ["taken meanwhile", "refused meanwhile"]);
+    line(CURRENT, &gone);
+    answer("waited");
+    let busy = while_it_fails("taken beside it");
+    line(CURRENT, &busy);
+    pc.inner.flush_device_replies(CURRENT);
+    assert_eq!(busy.took(), ["taken beside it", "waited"]);
+    assert!(pc.inner.state.lock().unwrap().deferred_replies.is_empty());
+
+    // What the line before took late says nothing of this one: it is not tried again here, and the next line has it.
+    line(CURRENT, &gone);
+    answer("for the third line");
+    let ((asked, was_asked), (let_go, may_go)) = (std::sync::mpsc::channel(), std::sync::mpsc::channel());
+    pc.inner.state.lock().unwrap().socket =
+        Some((CURRENT, Arc::new(SlowWire { asked: Mutex::new(asked), let_go: Mutex::new(may_go) })));
+    let late = {
+        let (inner, words) = (pc.inner.clone(), DeviceMessage {
+            connection: CURRENT, room: "room_answers_001".into(), link, n: String::new(), c: String::new(),
+        });
+        std::thread::spawn(move || inner.send_device_reply("phone", &words, json!({ "t": "send", "to": "phone", "n": "late" })))
+    };
+    was_asked.recv().unwrap();
+    let second = BreakingWire::refusing_first(Some(Box::new(move || {
+        let_go.send(()).unwrap();
+        late.join().unwrap();
+    })));
+    second.up.store(false, Ordering::SeqCst);
+    line(CURRENT + 1, &second);
+    pc.inner.flush_device_replies(CURRENT + 1);
+    let third = BreakingWire::new(true);
+    line(CURRENT + 2, &third);
+    pc.inner.flush_device_replies(CURRENT + 2);
+    assert_eq!(third.took(), ["for the third line"]);
+    pc.dispose();
+}

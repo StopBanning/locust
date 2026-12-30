@@ -47,7 +47,11 @@ fn every_row_says_what_electrons_agents_screen_says() {
         let integration = integration_of(id);
         assert_eq!(integration.as_str(), r["integration"], "{id}'s integration");
         let got = row_status(&found(id, name, state), integration, r["active"] == true, r["limited"].as_str());
-        let want = &r["status"];
+        let mut want = r["status"].clone();
+        // Cursor's page installs Grok Build now, so its row gives the line for Cursor's own program.
+        if id == "cursor" && got.tag == "NOT INSTALLED" {
+            want["detail"] = install_sentence(id, name).into();
+        }
         if got.tag != want["tag"] || got.selectable != want["selectable"].as_bool().unwrap() || got.detail != want["detail"] {
             differ.push(format!("{id}/{}/active={}/limited={}: got {got:?}, Electron {want}", r["state"], r["active"], !r["limited"].is_null()));
         }
@@ -61,7 +65,10 @@ fn install_and_sign_in_lines_are_electrons() {
     for (id, want) in g["install"].as_object().unwrap() {
         let name = g["rows"].as_array().unwrap().iter().find(|r| r["id"] == *id).unwrap()["displayName"].as_str().unwrap();
         assert_eq!(install_command(id).as_deref(), want["command"].as_str(), "{id} install command");
-        assert_eq!(install_sentence(id, name), want["sentence"].as_str().unwrap(), "{id} install sentence");
+        // Cursor's own sentence has a test of its own.
+        if id != "cursor" {
+            assert_eq!(install_sentence(id, name), want["sentence"].as_str().unwrap(), "{id} install sentence");
+        }
         // Electron opens a bare `claude`, `codex`, `copilot` or `agy`, where the person has to type /login. Each has a login
         // command of its own now, so ours starts that.
         let ours = match id.as_str() {
@@ -247,8 +254,13 @@ fn says_what_to_do_next_not_only_what_is_missing() {
     );
     assert_eq!(
         install_sentence("cursor", "Cursor Agent"),
-        "Cursor Agent was not found on this machine. It installs from https://cursor.com/cli.",
+        format!("Cursor Agent was not found on this machine. Cursor is now Grok Build. Locust runs Cursor\u{2019}s own program, cursor-agent, and can\u{2019}t run the new grok yet.{}",
+            if cfg!(windows) { "" } else { " This line installs Cursor\u{2019}s own; run it in a terminal." }),
     );
+    assert_eq!(by_hand_line("cursor").is_some(), !cfg!(windows));
+    assert_eq!(by_hand_line("codex"), None);
+    // It is for the person to run: Install never runs it by itself.
+    assert_eq!(install_line("cursor", false), None);
 }
 
 #[test]

@@ -50,6 +50,7 @@ pub struct Tx {
     pub(crate) drag_repeat: bool,
     /// `Tx::drag_repeat_after`.
     pub(crate) drag_repeat_after: Option<std::time::Duration>,
+    pub(crate) textarea_resized: bool,
     /// `Tx::input_time`.
     pub(crate) input_time: Option<crate::time::Instant>,
     pub(crate) physical_key: Option<crate::PhysicalKeyCode>,

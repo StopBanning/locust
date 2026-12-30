@@ -1,7 +1,10 @@
 //! A vertical textarea grip. The editor keeps the used height until its host remounts it.
 use std::sync::Arc;
 
-use crate::{Color, Cursor, El, Icon, Phase, TextEdit, col, icon, row};
+use crate::el::TextareaBorder;
+use crate::{Color, Cursor, El, Icon, Phase, ScrollSpec, TextEdit, col, icon, row};
+use taffy::style::FlexDirection;
+use taffy::util::ResolveOrZero;
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct TextareaResize {
@@ -42,26 +45,69 @@ pub fn resize_textarea_vertical<S: 'static>(
     opts: VerticalTextarea,
     edit: impl Fn(&mut S) -> Option<&mut TextEdit> + 'static,
 ) -> El {
+    let height = draft.textarea_resize.as_ref().and_then(|resize| resize.height).unwrap_or(opts.initial_height);
+    let frame = scroll_field(field, height);
     let Some(resize) = &draft.textarea_resize else {
-        return field.h(opts.initial_height);
+        return frame;
     };
     let owner = resize.owner.clone();
-    let height = resize.height.unwrap_or(opts.initial_height);
-    col().w_full().child(field.h(height)).child(
+    col().w_full().child(frame).child(
         row().key(opts.handle_key).size(16.0, 16.0)
             .pin(None, None, Some(0.0), Some(0.0))
             .cursor(Cursor::ResizeRow)
             .preserve_focus_on_press(true)
             .a11y_hidden()
             .child(icon(&GRIP, 16.0).color(Color::WHITE))
-            .on_drag(move |s: &mut S, drag: &mut crate::Drag, _| {
+            .on_drag(move |s: &mut S, drag: &mut crate::Drag, tx| {
                 let Some(state) = edit(s).and_then(|draft| draft.textarea_resize.as_mut())
                     .filter(|state| Arc::ptr_eq(&state.owner, &owner)) else { return };
                 match drag.phase {
                     Phase::Down => drag.data = height,
-                    Phase::Move if drag.dy.is_finite() => state.height = Some((drag.data + drag.dy).max(opts.min_height)),
+                    Phase::Move if drag.dy.is_finite() => {
+                        let next = (drag.data + drag.dy).max(opts.min_height);
+                        tx.textarea_resized = next != state.height.unwrap_or(height);
+                        state.height = Some(next);
+                    }
                     _ => {}
                 }
             }),
     )
+}
+
+fn scroll_field(mut field: El, height: f32) -> El {
+    let padding = field.style.padding();
+    let [t, r, b, l] = [padding.top, padding.right, padding.bottom, padding.left]
+        .map(|p| p.resolve_or_zero(None, |_, _| 0.0));
+    let mut frame = col();
+    frame.style = std::mem::replace(
+        &mut field.style,
+        col().grow_from_content(1.0).shrink_weight(0.0)
+            .pl(l).pr(r).pt(t).pb(b).style,
+    );
+    frame.style.set_flex_direction(FlexDirection::Column);
+    frame.vis = std::mem::take(&mut field.vis);
+    field.vis.paint_alpha = frame.vis.paint_alpha;
+    frame.inert = field.inert;
+    frame.focus.ring = field.focus.ring.take();
+    frame.focus.within = field.focus.within;
+    frame.focus.within_glow = field.focus.within_glow.take();
+    frame.focus.hover_ring = field.focus.hover_ring.take();
+    frame.focus.flat_within = field.focus.flat_within;
+    field.focus.flat_within = false;
+
+    let mut viewport = col().grow(1.0).min_h(0.0).w_full()
+        .scroll(ScrollSpec { stick_bottom: false });
+    viewport.scroll_edges.textarea = Some(if frame.vis.border_layout {
+        TextareaBorder::Layout
+    } else {
+        TextareaBorder::Overlay
+    });
+    let [t, r, b, l] = frame.vis.border_sides.unwrap_or([frame.vis.border_width; 4]);
+    let corners = [t.max(l), t.max(r), b.max(r), b.max(l)];
+    let radii = std::array::from_fn(|i| (frame.vis.radius[i] - corners[i]).max(0.0));
+    if radii != [0.0; 4] {
+        viewport = viewport.clip_corners(radii);
+        viewport.vis.continuous_corners = frame.vis.continuous_corners;
+    }
+    frame.h(height).padding(0.0).border_layout().child(viewport.child(field))
 }

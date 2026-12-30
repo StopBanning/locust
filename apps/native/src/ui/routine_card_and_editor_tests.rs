@@ -689,6 +689,45 @@ fn job231_step_grid_has_number_field_compact_remove_and_checkbox_box() {
 }
 
 #[test]
+fn long_routine_step_does_not_paint_on_the_next_row() {
+    let mut s = screen(vec![], None);
+    let mut r = routine(None);
+    r["steps"] = json!(["Read notes.", "Report it."]);
+    edit(&mut s, r);
+    wait_for_folder_labels_test(&mut s);
+    let mut rt = Runtime::new(s, crate::view, (1200.0, 1800.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+
+    let bounds = |rt: &Runtime<State>, key: &str| {
+        rt.elements().into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key)).unwrap().rect
+    };
+    let area = bounds(&rt, "routine-step-0");
+    let next = bounds(&rt, "routine-step-row-1");
+    let glyphs_in_row = |rt: &Runtime<State>| {
+        let [x, y, w, h] = next;
+        rt.instances.iter().filter_map(|i| {
+            let [left, top, width, height] = i.rect;
+            let [cl, ct, cr, cb] = i.clip;
+            (i.params[1] == rune::render::KIND_GLYPH
+                && left.max(cl).max(x) < (left + width).min(cr).min(x + w)
+                && top.max(ct).max(y) < (top + height).min(cb).min(y + h))
+                .then_some((i.rect, i.fill))
+        }).collect::<Vec<_>>()
+    };
+    let baseline = glyphs_in_row(&rt);
+    assert!(!baseline.is_empty(), "the second row must be visible");
+
+    rt.update(|s, _| {
+        s.routines.steps[0].text = "Read the long list of notes and record what changed. ".repeat(40);
+    });
+    rt.frame(0.0);
+    assert_eq!(bounds(&rt, "routine-step-0"), area);
+    assert_eq!(bounds(&rt, "routine-step-row-1"), next);
+    assert_eq!(glyphs_in_row(&rt), baseline);
+}
+
+#[test]
 fn job231_editor_schedule_and_inputs_use_shared_control_chrome_and_note_types() {
     let mut s = file_routine("accept-edits");
     s.routines.input_rows.push(InputDraft {
@@ -859,6 +898,16 @@ fn job231_routine_cards_and_editor_name_both_remembered_duplicate_folders_by_id(
 // own folder, and the OS answer never blocks the window.
 #[test]
 fn job249_open_the_routine_copy_uses_the_held_folder_worker_once() {
+    opens_the_copy(false);
+}
+
+/// Changes Electron left waiting are in Electron's own copy: that is the folder to look at.
+#[test]
+fn open_the_copy_opens_electrons_own_for_changes_it_left_waiting() {
+    opens_the_copy(true);
+}
+
+fn opens_the_copy(left_by_electron: bool) {
     use std::sync::{Arc, Mutex, mpsc, atomic::{AtomicU64, Ordering}};
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let root = std::env::temp_dir().join(format!("routine-open-copy-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
@@ -868,11 +917,20 @@ fn job249_open_the_routine_copy_uses_the_held_folder_worker_once() {
     let mut r = routine(None);
     r["routineId"] = json!("rt_inbox");
     r["inCopy"] = json!(true);
-    r["staged"] = json!({"attemptId":"made_up","finishedAt":"2026-10-01T10:00:00.000Z","folder":root.join("work"),"changed":["notes.md"],"deleted":[]});
+    r["staged"] = json!({"attemptId":"made_up","finishedAt":if left_by_electron { "2099-01-01T10:00:00.000Z" } else { "2026-10-01T10:00:00.000Z" },"folder":root.join("work"),"changed":["notes.md"],"deleted":[]});
+    let electrons = locust_core::routine_copy::RoutineCopies::new(store.electron().join("routine-copies"));
     let mut s = screen(vec![r], None);
     s.data = Some(store);
-    let path = super::engine(&mut s).unwrap().host.routine_copies().path("rt_inbox").unwrap();
-    std::fs::create_dir_all(&path).unwrap();
+    let own = super::engine(&mut s).unwrap().host.routine_copies().path("rt_inbox").unwrap();
+    let path = if left_by_electron {
+        std::fs::create_dir_all(root.join("work")).unwrap();
+        let path = electrons.make("rt_inbox", &root.join("work")).unwrap();
+        std::fs::write(path.join("notes.md"), "From Electron").unwrap();
+        path
+    } else {
+        std::fs::create_dir_all(&own).unwrap();
+        own
+    };
     let (started, starts) = mpsc::channel();
     let (release, released) = mpsc::channel();
     let held = Arc::new(Mutex::new(released));

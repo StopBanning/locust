@@ -331,6 +331,9 @@ pub(super) fn folder_menu(s: &State, l: &crate::look::controls::Look) -> Option<
 /// ReferenceChips.tsx:94–97; shell.css:21845–21875. This uses the same ring, top highlight and paddings as the
 /// composer chips without changing the composer or the shared controls for this picker.
 fn picker_button(l: &crate::look::controls::Look, words: &str, with_folder: bool, disabled: bool) -> El {
+    // ReferenceChips.tsx:94–97; shell.css:9153–9156. Disabled changes
+    // the inherited ink, not the opacity of the text or its metal pill.
+    let ink = l.c(if disabled { "text-muted" } else { "chip-text" });
     let ring = rune::Shadow { spread: 1.0, color: l.c("chip-ring"), inset: true, ..rune::Shadow::default() };
     let top = rune::Shadow { y: 1.0, color: l.c("chip-highlight"), inset: true, ..rune::Shadow::default() };
     let pill = row().h(36.0).pl(11.0).pr(14.0).center_y().gap(6.0).radius(crate::look::shape::REFERENCE_CHIPS_PICKER_BUTTON_PILL)
@@ -338,7 +341,7 @@ fn picker_button(l: &crate::look::controls::Look, words: &str, with_folder: bool
         .focusable(!disabled).disabled(disabled).role("button")
         .focus_ring(2.0, 2.0, l.c("lime-border-strong")).label(words.to_owned());
     let pill = if disabled {
-        pill.opacity(0.5)
+        pill
     } else {
         let rest = l.c("chip-bg");
         let hover = l.c("chip-bg-hover");
@@ -353,12 +356,12 @@ fn picker_button(l: &crate::look::controls::Look, words: &str, with_folder: bool
         pill.hover(hover)
     };
     let pill = if with_folder {
-        pill.child(crate::look::controls::glyph(l, &crate::look::icons::FOLDER, 13.0, Some(l.c("chip-text")))
+        pill.child(crate::look::controls::glyph(l, &crate::look::icons::FOLDER, 13.0, Some(ink))
             .key("reference-folder-icon"))
     } else {
         pill
     };
-    pill.child(text(words.to_owned()).font(type_::CHIP_BUTTON).color(l.c("chip-text")))
+    pill.child(text(words.to_owned()).font(type_::CHIP_BUTTON).color(ink))
 }
 
 fn reference_note(l: &crate::look::controls::Look, words: impl Into<String>) -> El {

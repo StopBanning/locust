@@ -447,6 +447,7 @@ pub const SETTINGS_PAGES: &[SettingsPage] = &[
             (
                 "AI agents & accounts",
                 &[
+                    "grok build",
                     "runtime",
                     "runtimes",
                     "node",
