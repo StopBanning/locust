@@ -89,3 +89,11 @@ fn draws_bars_labels_and_an_axis() {
     let budget = format!("gantt\n{}", (0..=MAX_ITEMS).map(|i| format!("T{i} :2024-01-01, 1d")).collect::<Vec<_>>().join("\n"));
     assert!(crate::parse(&budget).is_none());
 }
+
+#[test]
+fn days_of_the_month_label_the_axis_by_day_when_no_axis_format_is_given() {
+    // ganttRenderer.js makeGrid: with `dateFormat D` and no `axisFormat`, the axis reads `%d`.
+    assert_eq!(gantt("gantt\ndateFormat D\nA : 1, 3d").axis, "%d");
+    assert_eq!(gantt("gantt\ndateFormat D\naxisFormat %m/%d\nA : 1, 3d").axis, "%m/%d", "a given axisFormat wins");
+    assert_eq!(gantt("gantt\nA : 2024-01-01, 3d").axis, "%Y-%m-%d");
+}
