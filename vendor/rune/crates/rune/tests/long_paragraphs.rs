@@ -538,3 +538,13 @@ fn indexed_line_and_highlight_lookups_draw_what_walking_every_line_and_highlight
         }
     }
 }
+
+#[test]
+fn painting_a_paragraph_of_many_pills_grows_with_their_number_not_its_square() {
+    let g = growth(160, |n| {
+        let mut rt = rune::Runtime::new(Coded { pieces: 4 * n, pills: true }, coded, (640.0, 16000.0), rune::Env::new(true, 2.0));
+        rt.frame(0.0);
+        assert!(rt.instances.len() > n, "{} drawn", rt.instances.len());
+    });
+    assert!(g < 8.0, "four times the pills took {g:.1} times the steps");
+}
