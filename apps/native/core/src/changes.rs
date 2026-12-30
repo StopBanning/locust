@@ -432,13 +432,40 @@ fn repository_with(folder: &Path, git: &dyn Fn(&[&str]) -> Result<String, GitFai
         Err(GitFailed::Said(why)) => why.to_lowercase().contains("not a git repository").then_some(false),
     }
 }
+/// A name written the way git writes it with `core.quotePath=false`: one with a quote, a backslash or a control
+/// character stands in quotes, with those bytes escaped, so that `parse` reads it back whole.
+fn git_written(prefix: &str, path: &str) -> String {
+    if !path.bytes().any(|b| b == b'"' || b == b'\\' || b < 0x20 || b == 0x7f) {
+        return format!("{prefix}{path}");
+    }
+    let mut out = String::from("\"");
+    out.push_str(prefix);
+    for c in path.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\u{7}' => out.push_str("\\a"),
+            '\u{8}' => out.push_str("\\b"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\u{b}' => out.push_str("\\v"),
+            '\u{c}' => out.push_str("\\f"),
+            '\r' => out.push_str("\\r"),
+            c if (c as u32) < 0x20 || c as u32 == 0x7f => out.push_str(&format!("\\{:03o}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
 pub fn new_file(path: &str, bytes: &[u8]) -> String {
-    let head = format!("diff --git a/{path} b/{path}\nnew file mode 100644\n");
+    let (old, new) = (git_written("a/", path), git_written("b/", path));
+    let head = format!("diff --git {old} {new}\nnew file mode 100644\n");
     if bytes.is_empty() {
         return head;
     }
     if bytes.iter().take(8000).any(|b| *b == 0) {
-        return format!("{head}Binary files /dev/null and b/{path} differ\n");
+        return format!("{head}Binary files /dev/null and {new} differ\n");
     }
     let text = String::from_utf8_lossy(bytes);
     let ends_with_newline = text.ends_with('\n');
@@ -458,7 +485,7 @@ pub fn new_file(path: &str, bytes: &[u8]) -> String {
         "\\ No newline at end of file\n"
     };
     format!(
-        "{head}--- /dev/null\n+++ b/{path}\n@@ -0,0 {range} @@\n{}\n{tail}",
+        "{head}--- /dev/null\n+++ {new}\n@@ -0,0 {range} @@\n{}\n{tail}",
         lines
             .iter()
             .map(|l| format!("+{l}"))
@@ -677,7 +704,7 @@ fn read_inner(folder: &Path, sha: Option<&str>, browser:bool) -> Result<Folder, 
                 // Pathnames from git are not browser authority either.
                 // A checked descriptor, not stat/readFile across a link.
                 if let Ok(file)=crate::file_authority::checked_read(&full.to_string_lossy(),&[folder.to_owned()],|_|false) {
-                    if file.len>512*1024 {text.push_str(&format!("diff --git a/{p} b/{p}\nnew file mode 100644\n"));}
+                    if file.len>512*1024 {text.push_str(&new_file(p,b""));}
                     else if let Ok(bytes)=file.bytes(512*1024){text.push_str(&new_file(p,&bytes));}
                 }
                 continue;
@@ -688,7 +715,7 @@ fn read_inner(folder: &Path, sha: Option<&str>, browser:bool) -> Result<Folder, 
                     continue;
                 }
                 if info.len() > 512 * 1024 {
-                    text.push_str(&format!("diff --git a/{p} b/{p}\nnew file mode 100644\n"));
+                    text.push_str(&new_file(p, b""));
                 } else if let Ok(bytes) = std::fs::read(&full) {
                     text.push_str(&new_file(p, &bytes));
                 }
