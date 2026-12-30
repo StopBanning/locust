@@ -407,7 +407,8 @@ impl Apple {
                 match super::process::read_line(&mut reader, &mut line) {
                     Ok(0) => break,
                     Ok(_) if line.len() as u64 > MAX_LINE => {
-                        reader_control.fail("Apple's on-device model sent a line longer than 1 MiB, so the run was stopped.");
+                        eprintln!("Apple's helper sent a line longer than {MAX_LINE} bytes.");
+                        reader_control.fail(OVERFLOW_MESSAGE);
                         break;
                     }
                     Ok(_) => {

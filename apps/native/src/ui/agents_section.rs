@@ -1106,7 +1106,7 @@ fn install_detail(s: &State, l: &crate::look::controls::Look, f: &Found, command
             .child(text(s.agents_install.shown_log.join("\n")).font(type_::SIDEBAR_MONO_CAPTION.lh(type_::SIDEBAR_MONO_CAPTION.size*1.55))
                 .color(l.c("text-muted")).w_full().wrap_anywhere().selectable(true)));
     }
-    part.children(shown_command.map(|command| copy_line(l, format!("agents-copy-install-{}", f.id), command)))
+    part.children(shown_command.map(|command| copy_line(s, l, format!("agents-copy-install-{}", f.id), command)))
 }
 
 /// PublicRuntimeStatus's `status` word for a probe: the two rules read only "probe-failed" and "offline" as no answer.
@@ -1195,14 +1195,21 @@ fn shown_detail(_f: &Found, status: &RowStatus) -> String {
 }
 
 /// A line to run, with Copy (Electron's InstallCommand).
-fn copy_line(l: &crate::look::controls::Look, key: String, line: String) -> El {
+/// A line to run in a terminal was copied: the agents are asked again when Locust's window is back in front.
+fn copy_to_run(s: &mut State, line: String, tx: &mut rune::Tx) {
+    crate::reply_actions::request_copy(tx, line);
+    s.agents_install.vendor_visit = VendorVisit::Opened;
+}
+
+fn copy_line(s: &State, l: &crate::look::controls::Look, key: String, line: String) -> El {
     let copied = line.clone();
+    let word = crate::reply_actions::copy_label(s.copy_feedback.as_ref(), &line, std::time::Instant::now());
     row()
         .gap(8.0)
         .center_y()
         .child(text(line).font(l.ty.mono).color(l.c("text-primary")))
         .child(
-            text("Copy")
+            text(word)
                 .font(l.ty.label)
                 .color(l.c("text-secondary"))
                 .px(6.0)
@@ -1211,8 +1218,8 @@ fn copy_line(l: &crate::look::controls::Look, key: String, line: String) -> El {
                 .hover(l.c("hover-surface"))
                 .key(key)
                 .role("button")
-                .label(format!("Copy: {copied}"))
-                .on_press_tx(move |_s: &mut State, tx| crate::reply_actions::request_copy(tx, copied.clone())),
+                .label(format!("{word}: {copied}"))
+                .on_press_tx(move |s: &mut State, tx| copy_to_run(s, copied.clone(), tx)),
         )
 }
 
@@ -1911,11 +1918,12 @@ fn section_inner(s: &State, p: &Palette, for_home: bool, more: Option<El>) -> El
             let key = format!("agents-copy-line-{}", f.id);
             if for_home {
                 // One line high like every row there: the line itself is in the hint, and in Settings.
-                row_action = Some(home_quiet_action(s, &l, key, "Copy install line", false)
+                let word = crate::reply_actions::copy_label(s.copy_feedback.as_ref(), line, std::time::Instant::now());
+                row_action = Some(home_quiet_action(s, &l, key, if word == "Copy" { "Copy install line" } else { word }, false)
                     .help(format!("Paste it in a terminal: {line}"))
-                    .on_press_tx(move |_s: &mut State, tx| crate::reply_actions::request_copy(tx, line.to_owned())));
+                    .on_press_tx(move |s: &mut State, tx| copy_to_run(s, line.to_owned(), tx)));
             } else {
-                words = words.child(copy_line(&l, key, line.to_owned()));
+                words = words.child(copy_line(s, &l, key, line.to_owned()));
             }
         } else if for_home && status.tag == "NOT INSTALLED"
             && let Some(agents::RuntimeInstallFacts { install: agents::RuntimeInstall::Vendor(url), .. }) =
@@ -2013,7 +2021,7 @@ fn section_inner(s: &State, p: &Palette, for_home: bool, more: Option<El>) -> El
             .child(text(format!("{} {}", failure.what, failure.next))
                 .font(type_::BODY.lh(type_::BODY.size * 1.42)).color(l.c("text-primary")).wrap_anywhere()
                 .role("alert").key("agents-install-refusal"))
-            .children(failure.command.clone().map(|command| copy_line(&l, format!("agents-copy-install-{id}"), command)))));
+            .children(failure.command.clone().map(|command| copy_line(s, &l, format!("agents-copy-install-{id}"), command)))));
     }
     if !deferred.is_empty() {
         let flags: Vec<bool> = deferred.iter().map(|(f, _)| agents::install_command(&f.id).is_some()).collect();

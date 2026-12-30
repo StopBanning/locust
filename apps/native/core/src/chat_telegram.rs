@@ -416,7 +416,7 @@ impl TelegramTransport {
                                     }
                                     if matches!(handed, Ok(false)) {
                                         // It and the rest are asked for again, once the disk takes the place after it.
-                                        self.events.trouble("Locust could not save its place in this chat, so new messages wait. It keeps trying.", false);
+                                        self.events.trouble("Locust could not save to this computer's disk, so new Telegram messages wait. Check that the disk is not full. Locust keeps trying.", false);
                                         self.back_off(PLACE_UNSAVED_MS, false);
                                         return false;
                                     }
@@ -1129,7 +1129,7 @@ mod tests {
             }
             fn connected(&self) {}
             fn trouble(&self, message: &str, stop: bool) {
-                assert!(message.contains("could not save its place") && !stop, "{message}");
+                assert!(message.contains("new Telegram messages wait") && !stop, "{message}");
                 crate::invariants::lock(&self.transport).take().unwrap().stop();
             }
             fn problem(&self, _: &str) {}

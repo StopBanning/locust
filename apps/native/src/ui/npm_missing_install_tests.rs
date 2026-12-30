@@ -373,3 +373,30 @@ fn job233_install_output_is_bounded_disclosure_while_running_and_after_refusal()
     INSTALL_STAND_IN.with(|c|c.set(None));
     NPM_STAND_IN.with(|c|c.set(None));
 }
+
+/// Cursor's own program is installed by a line run in a terminal: the button says it was copied, and coming back from
+/// the terminal looks for the agent again, as coming back from a download page does.
+#[cfg(not(windows))]
+#[test]
+fn copying_cursors_install_line_says_so_and_looks_again_afterwards() {
+    let key = "agents-copy-line-cursor";
+    let line = agents::by_hand_line("cursor").unwrap();
+    for on_home in [false, true] {
+        let mut rt = window_of(("cursor", "Cursor"), None, 1100.0, false);
+        if on_home {
+            rt = rune::Runtime::with_text(rt.state, |s: &State, _| home_section(s, &Palette::new(true)), (1100.0, 1400.0),
+                rune::Env::new(true, 1.0), rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES));
+            settle(&mut rt);
+        }
+        let board = rune::clipboard::memory();
+        rt.use_clipboard(&board);
+        assert!(!words(&rt).contains("Copied"));
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no copy button, on Home: {on_home}"));
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        for _ in 0..3 { rt.frame(0.016); }
+        assert_eq!(board.text().as_deref().map(String::as_str), Some(line));
+        assert!(words(&rt).contains("Copied"), "on Home: {on_home}: {}", words(&rt));
+        assert!(rt.state.agents_install.vendor_visit == VendorVisit::Opened, "on Home: {on_home}");
+    }
+}

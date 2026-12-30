@@ -390,7 +390,7 @@ fn a_line_too_long_to_read_ends_the_turn_in_words() {
                 .unwrap();
         rt.start(&t).unwrap();
         let events = drive(&mut rt, &mut writer);
-        assert_eq!(failure(&events), "Apple's on-device model sent a line longer than 1 MiB, so the run was stopped.");
+        assert_eq!(failure(&events), apple::OVERFLOW_MESSAGE);
     }
 }
 
