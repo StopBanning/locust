@@ -549,7 +549,16 @@ impl Serve {
             }
             let said = crate::invariants::lock(&p.stderr).trim().to_owned();
             let busy = said.contains("database is locked") || said.contains("SQLITE_BUSY");
-            if !p.stop() {
+            // It ended by itself, and what it started can be a moment behind: it lets go of the pipe before it is gone.
+            // Asked again, `stop` only looks; the ended server is not signalled a second time.
+            let ended = p.exited()?.is_some();
+            let gone_by = Instant::now() + Duration::from_secs(2);
+            let mut gone = p.stop();
+            while ended && !gone && Instant::now() < gone_by && !self.cancelled() {
+                std::thread::sleep(Duration::from_millis(10));
+                gone = p.stop();
+            }
+            if !gone {
                 return Err(err(
                     "OpenCode's server did not confirm its exit; no replacement was started",
                 ));
