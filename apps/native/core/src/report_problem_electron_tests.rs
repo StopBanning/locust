@@ -73,7 +73,7 @@ fn public_report_keeps_the_end_within_the_address_budget() {
     // case: keeps a long conversation's END, and the whole address under the limit
     let long = (0..400).map(|i| format!("line {i}: {}", "é".repeat(20))).collect::<Vec<_>>().join("\n");
     let cut = feedback_url(&windows(), &report("It froze.", Some(&long)));
-    assert!(cut.len() <= MAX_REPORT_URL, "public issue stays within the address budget");
+    assert!(cut.len() <= 7_500, "public issue stays within the address budget");
     let body = part(&cut, "body");
     assert!(body.contains("line 399:"), "the public issue keeps the end");
     assert!(!body.contains("line 0:"));
@@ -122,7 +122,7 @@ fn email_preview_contains_subject_words_facts_and_fitting_conversation() {
     assert!(body.contains(words));
     assert!(body.contains("Locust 0.593.0 (dev) on Windows 11, build 26100 (x64)"));
     assert!(body.contains("Wren: done"));
-    assert!(mail.len() <= MAX_MAILTO_URL);
+    assert!(mail.len() <= 1_900);
 }
 
 #[test]
@@ -131,7 +131,7 @@ fn email_preview_keeps_the_end_or_explains_that_only_file_can_fit_it() {
     // case: keeps the END of a long conversation while it fits, and when none fits says the file carries it
     let long = (0..400).map(|i| format!("line {i}: the teammate said something here")).collect::<Vec<_>>().join("\n");
     let mail = support_mailto_url(&support_facts(), &report("Slow.", Some(&long)));
-    assert!(mail.len() <= MAX_MAILTO_URL);
+    assert!(mail.len() <= 1_900);
     let body = part(&mail, "body");
     assert!(body.contains("line 399:"), "email keeps the end while the conversation fits");
     assert!(!body.contains("line 0:"));

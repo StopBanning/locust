@@ -667,6 +667,7 @@ fn a_refresh_key_lasts_ninety_days_unused_is_for_its_own_app_and_each_use_replac
 
 #[test]
 fn an_apps_last_use_is_written_down_at_most_once_a_minute_not_with_every_call() {
+    assert_eq!(USED_SAVE_MS, 60_000);
     let room = world("used");
     room.remote.set_enabled(&json!(true));
     let (keys, _) = room.connected();
