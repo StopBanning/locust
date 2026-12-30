@@ -205,3 +205,104 @@ fn approval_rules_with_an_unknown_field_keep_it_when_a_rule_is_added() {
     rule["note"] = json!("from the release checklist");
     approval_case(json!({"schemaVersion": 1, "rules": [rule], "sortedBy": "pattern"}).to_string().as_bytes());
 }
+
+// ---- teammates.json: the roster and the workspace settings ----------------------------------------------------------
+
+fn teammates_case(body: &[u8]) {
+    let p = profile();
+    let path = p.put("teammates.json", body);
+    let _ = crate::people::team(&p.store);
+    let result = crate::people::save_teammate(&p.store, json!({"name": "Atlas", "hue": "lime", "role": "Code & Migrations"}));
+    kept_or_refused(&path, body, result, &[]);
+}
+
+fn a_teammate(p: &Profile) -> Value {
+    json!({"teammateId": "tm_wren", "name": "Wren", "role": "Code & Migrations", "hue": "lime", "createdAt": "2026-09-16T00:00:00.000Z", "folder": p.base.join("work")})
+}
+
+#[test]
+fn teammates_half_written_wrong_typed_newer_or_too_large_are_refused() {
+    let p = profile();
+    let whole = json!({"schemaVersion": 1, "teammates": [a_teammate(&p)], "missionOwners": {}, "settings": {}});
+    teammates_case(&half(&whole));
+    teammates_case(&too_large(&whole, "note"));
+    teammates_case(json!({"schemaVersion": 1, "teammates": {"tm_wren": a_teammate(&p)}, "missionOwners": {}, "settings": {}}).to_string().as_bytes());
+    teammates_case(json!({"schemaVersion": 2, "teammates": [a_teammate(&p)], "missionOwners": {}, "settings": {}}).to_string().as_bytes());
+}
+
+#[test]
+fn teammates_with_an_unknown_field_keep_it_when_one_is_added() {
+    let p = profile();
+    let mut wren = a_teammate(&p);
+    wren["badge"] = json!("night shift");
+    teammates_case(json!({"schemaVersion": 1, "teammates": [wren], "missionOwners": {}, "settings": {"layout": "wide"}, "pins": ["tm_wren"]}).to_string().as_bytes());
+}
+
+// ---- memories.json: what teammates remember -------------------------------------------------------------------------
+
+fn a_memory(id: &str) -> Value {
+    json!({"memoryId": id, "text": "The build runs on Linux only", "scope": "global", "workspaceId": "", "createdAt": "2026-10-01T00:00:00.000Z"})
+}
+
+fn memories_case(body: &[u8]) {
+    let p = profile();
+    let path = p.put("memories.json", body);
+    let _ = crate::people::memories(&p.store);
+    let result = crate::people::add_memory(&p.store, "Tests run in one process", None, "global", "", json!({"kind": "person"}), "kept");
+    kept_or_refused(&path, body, result, &[]);
+}
+
+#[test]
+fn memories_half_written_wrong_typed_newer_or_too_large_are_refused() {
+    let whole = json!({"schemaVersion": 1, "memories": [a_memory("mem_1")]});
+    memories_case(&half(&whole));
+    memories_case(&too_large(&whole, "note"));
+    memories_case(json!({"schemaVersion": 1, "memories": {"mem_1": a_memory("mem_1")}}).to_string().as_bytes());
+    memories_case(json!({"schemaVersion": 2, "memories": [a_memory("mem_1")]}).to_string().as_bytes());
+}
+
+#[test]
+fn memories_with_an_unknown_field_or_an_unread_row_keep_them_when_one_is_added() {
+    let mut first = a_memory("mem_1");
+    first["pinned"] = json!(true);
+    memories_case(json!({"schemaVersion": 1, "memories": [first]}).to_string().as_bytes());
+    memories_case(json!({"schemaVersion": 1, "memories": [a_memory("mem_1"), {"memoryId": "mem_2", "text": 42, "scope": "global"}]}).to_string().as_bytes());
+}
+
+// ---- groups.json: projects ------------------------------------------------------------------------------------------
+
+fn groups_case(body: &[u8]) {
+    let p = profile();
+    let path = p.put("groups.json", body);
+    let _ = crate::groups::load_groups(&p.store);
+    let result = crate::groups::create_group(&p.store, "Launch").map(|_| ());
+    kept_or_refused(&path, body, result, &[]);
+}
+
+#[test]
+fn groups_half_written_wrong_typed_unknown_newer_or_too_large_are_kept_or_refused() {
+    let group = json!({"groupId": "grp_aaaaaaaaaaaa", "name": "Site", "createdAt": "2026-10-01T00:00:00.000Z", "instructions": "", "colour": "teal"});
+    let whole = json!({"schemaVersion": 1, "groups": [group], "assignments": {}});
+    groups_case(&half(&whole));
+    groups_case(&too_large(&whole, "note"));
+    groups_case(json!({"schemaVersion": 1, "groups": {"grp_aaaaaaaaaaaa": group}, "assignments": {}}).to_string().as_bytes());
+    groups_case(json!({"schemaVersion": 2, "groups": [group], "assignments": {}}).to_string().as_bytes());
+    groups_case(json!({"schemaVersion": 1, "groups": [group], "assignments": {}, "order": ["grp_aaaaaaaaaaaa"]}).to_string().as_bytes());
+}
+
+// ---- appearance.json: the view zoom, written on its own ------------------------------------------------------------
+
+#[test]
+fn the_view_zoom_keeps_or_refuses_whatever_the_appearance_file_holds() {
+    for body in [
+        json!({"theme": "light", "look": "frosted", "accent": "teal"}).to_string().into_bytes(),
+        json!(["light"]).to_string().into_bytes(),
+        half(&json!({"theme": "light", "look": "liquid"})),
+    ] {
+        let p = profile();
+        let path = p.put("appearance.json", &body);
+        assert_eq!(workspace_settings::load_view_zoom(&p.store), 0.0);
+        let result = workspace_settings::save_view_zoom(&p.store, 1.0);
+        kept_or_refused(&path, &body, result, &["nativeViewZoom"]);
+    }
+}
