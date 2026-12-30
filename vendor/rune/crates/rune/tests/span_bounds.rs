@@ -35,3 +35,18 @@ fn a_span_with_an_end_inside_a_character_still_draws_the_text() {
         }
     }
 }
+
+/// Its letter spacing covers the same characters its styling does.
+#[test]
+fn a_tracked_span_with_an_end_inside_a_character_spaces_what_it_covers() {
+    let xs = |start: usize, end: usize| {
+        let spans = vec![Span { tracking: Some(4.0), ..Span::new(start, end) }];
+        let mut rt = Runtime::new(S { spans, rich: true }, view, (400.0, 200.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        rt.instances.iter().filter(|i| i.params[1] == rune::render::KIND_GLYPH).map(|i| i.rect[0]).collect::<Vec<_>>()
+    };
+    let wide = TEXT.find('中').unwrap();
+    assert_ne!(xs(0, 0), xs(wide, TEXT.len()), "the tracking shows");
+    assert_eq!(xs(wide + 1, TEXT.len()), xs(wide, TEXT.len()), "a start inside the character takes the whole of it");
+    assert_eq!(xs(0, wide + 1), xs(0, wide), "an end inside the character leaves it out");
+}
