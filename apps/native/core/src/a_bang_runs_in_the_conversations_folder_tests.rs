@@ -96,10 +96,11 @@ fn stops_everything_the_command_started_and_the_shell_itself_only_when_that_fail
         assert_eq!(result.exit, None);
     }
 
-    #[cfg(target_os = "linux")]
+    // A child in a session of its own is outside the shell's group, so only its own signal can end it. Perl, because a Mac
+    // has no `setsid` command.
     {
         let mut r = Running::start_in(
-            r#"setsid sh -c 'echo $$ > detached.pid; exec sleep 180' & wait"#,
+            r#"perl -MPOSIX -e 'POSIX::setsid(); exec "sh", "-c", "echo \$\$ > detached.pid; exec sleep 180"' & wait"#,
             &dir,
             &allowed,
             process::release_terminal_tree,
@@ -116,10 +117,8 @@ fn stops_everything_the_command_started_and_the_shell_itself_only_when_that_fail
             std::thread::sleep(std::time::Duration::from_millis(5));
         };
         let working = || {
-            std::fs::read_to_string(format!("/proc/{detached}/stat"))
-                .ok()
-                .and_then(|stat| stat.rsplit_once(") ").and_then(|(_, rest)| rest.chars().next()))
-                .is_some_and(|state| state != 'Z' && state != 'X')
+            let said = std::process::Command::new("/bin/ps").args(["-o", "stat=", "-p", &detached.to_string()]).output().unwrap();
+            String::from_utf8_lossy(&said.stdout).trim().chars().next().is_some_and(|state| state != 'Z' && state != 'X')
         };
         assert!(working(), "the detached child must be running before Stop");
         r.stop();
