@@ -84,3 +84,10 @@ fn notes_are_drawn_beside_the_diagram_and_their_class() {
         assert!(texts.contains(&t), "{t} in {texts:?}");
     }
 }
+
+#[test]
+fn a_note_finds_its_class_wherever_the_class_is_declared() {
+    let c = cls("classDiagram\n    note for Later \"before\"\n    note for Nobody \"alone\"\n    note \"general\"\n    class Later\n    note for Later unquoted");
+    let notes: Vec<(&str, Option<&str>)> = c.notes.iter().map(|n| (n.text.as_str(), n.class.map(|i| c.classes[i].id.as_str()))).collect();
+    assert_eq!(notes, [("before", Some("Later")), ("alone", None), ("general", None)], "an unquoted note does not read");
+}
