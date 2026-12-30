@@ -608,3 +608,21 @@ fn a_line_too_long_to_record_is_said_to_be_why_the_run_ended() {
     assert!(failed.payload["message"].as_str().unwrap().contains("more than Locust could record"), "{}", failed.payload);
     assert_eq!(failed.payload["process"]["outputLimitExceeded"], true);
 }
+
+// A tool step Antigravity reports as running more than once is one tool row: started once, settled once.
+#[test]
+fn a_tool_step_reported_running_twice_is_one_tool_row() {
+    let running = || step(2, json!({"state": "ACTIVE", "step_type": "tool", "tool_name": "view_file",
+        "tool_info": {"parameters": {"AbsolutePath": "/w/note.txt"}}}));
+    let lines = [
+        running(),
+        running(),
+        step(2, json!({"state": "DONE", "step_type": "tool", "tool_name": "view_file",
+          "tool_info": {"parameters": {"AbsolutePath": "/w/note.txt"}, "output": "hello"}})),
+        r#"{"event":"result","result":{"conversation_id":"c1","status":"SUCCESS"}}"#.to_owned(),
+    ];
+    let events = turn_of(&lines, 0, Mode::Ask);
+    let rows = tools(&events);
+    assert_eq!(rows.iter().filter(|e| e.kind == "tool.started").count(), 1, "{:?}", types(&rows));
+    assert_eq!(settled(&events).len(), 1, "{:?}", types(&rows));
+}
