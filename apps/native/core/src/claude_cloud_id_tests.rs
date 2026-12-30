@@ -184,6 +184,39 @@ fn an_unconfirmed_hidden_start_is_not_started_again_in_a_window() {
     assert!(seen.windows.borrow().is_empty(), "a missing receipt is not a refusal before starting");
 }
 
+/// macOS, Claude Code 2.1.358, 29 Dec 2026: the same words as on Windows, so the start needs no window there either.
+#[test]
+fn a_mac_starts_out_of_sight_too_and_only_the_trust_question_opens_a_window() {
+    let choice = CloudChoice { model: Some("opus".into()), effort: None, environment: None };
+    for (drawn, windows, known) in [(CREATED, 0, true), (TRUST, 1, false)] {
+        let dir = TempDir::new();
+        let seen = Seen::default();
+        let mut cloud = cloud(&dir, &seen, Some(drawn))
+            .with_process_env(|| ["CLAUDECODE", "CLAUDE_CONFIG_DIR", "PATH"].map(|key| (key.to_owned(), "x".to_owned())).to_vec());
+        cloud.platform = CloudPlatform::Darwin;
+        let session = started(cloud.start("/work/app", "Fix \"it\" & $HOME", None, Some(&choice)));
+        assert_eq!(session.session_id.is_some(), known);
+        assert_eq!(seen.windows.borrow().len(), windows);
+        let runs = seen.runs.borrow();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].argv[1..], ["--model", "opus", "--cloud", "Fix \"it\" & $HOME"]);
+        assert_eq!(runs[0].cwd, "/work/app");
+        assert_eq!(runs[0].env_remove, ["CLAUDECODE"]);
+        assert_eq!(runs[0].stop_when, ASKS_THE_PERSON);
+    }
+}
+
+#[test]
+fn a_mac_start_with_no_receipt_is_not_started_again_in_a_window() {
+    let dir = TempDir::new();
+    let seen = Seen::default();
+    let mut cloud = cloud(&dir, &seen, Some("nothing readable"));
+    cloud.platform = CloudPlatform::Darwin;
+    assert_eq!(cloud.start("/work/app", "Do it", None, None),
+        ClaudeCloudAnswer::Err { message: super::UNCONFIRMED_START_MESSAGE.into() });
+    assert!(seen.windows.borrow().is_empty());
+}
+
 /// Electron's `known(gitChanges)`: a session started out of sight, then the windows list emptied.
 fn known<'a>(
     dir: &TempDir,
