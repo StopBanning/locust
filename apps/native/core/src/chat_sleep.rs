@@ -116,4 +116,23 @@ mod tests {
         assert_eq!(local.at, now + SLACK_GRACE);
         assert_eq!(provider.at, original);
     }
+
+    #[test]
+    fn elapsed_awake_time_does_not_interrupt_a_transport() {
+        let instant = Instant::now();
+        let wall = UNIX_EPOCH + Duration::from_secs(60);
+        let mut check = SleepCheck::new(instant, wall);
+        assert!(check.observe(instant + Duration::from_secs(5), wall + Duration::from_secs(5)).is_none(),
+            "a scheduling pause with the computer awake is not sleep");
+        assert!(check.observe(instant + Duration::from_secs(6), wall + Duration::from_millis(6_999)).is_none());
+    }
+
+    #[test]
+    fn exactly_two_seconds_of_extra_wall_time_reports_sleep() {
+        let instant = Instant::now();
+        let wall = UNIX_EPOCH + Duration::from_secs(60);
+        let mut check = SleepCheck::new(instant, wall);
+        assert!(check.observe(instant + Duration::from_secs(1), wall + Duration::from_secs(3)).is_some(),
+            "the two-second tolerance is inclusive");
+    }
 }

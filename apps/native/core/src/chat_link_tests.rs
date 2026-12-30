@@ -1631,3 +1631,30 @@ fn each_part_of_an_answer_is_known_as_soon_as_it_is_sent() {
     assert_eq!(seen.try_recv().unwrap(), 2, "the first part, before the second went");
     assert_eq!(answers(), 3);
 }
+
+/// A delayed message sent after wake is not a message that came during sleep.
+#[test]
+fn a_late_message_sent_after_wake_is_described_as_late_not_asleep() {
+    use std::time::{Duration, Instant, UNIX_EPOCH};
+    let h = make_harness("late-after-wake", two_mates());
+    pair_chat(&h);
+    let opened = h.clock.load(Ordering::SeqCst);
+    let start = Instant::now();
+    let wall = UNIX_EPOCH + Duration::from_millis(opened);
+    let mut check = crate::chat_sleep::SleepCheck::new(start, wall);
+    let wake = opened + 7_201_000;
+    let gap = check.observe(start + Duration::from_secs(1), UNIX_EPOCH + Duration::from_millis(wake))
+        .expect("a real clock-gap sample");
+    let events = h.app.events.lock().unwrap().clone().unwrap();
+    events.reconnecting(gap);
+    events.connected();
+    let sent = wake + 1;
+    h.clock.store(sent + crate::chat_apps::CHAT_STALE_MS + 1, Ordering::SeqCst);
+    let before = h.app.transport.sent.lock().unwrap().len();
+    events.message(incoming("user_1", "chat_1", "after-wake", Some("/ada delayed"), sent));
+    assert_eq!(h.app.transport.sent.lock().unwrap().len(), before + 1);
+    let words = h.app.transport.sent.lock().unwrap().last().unwrap().text.clone();
+    assert!(words.starts_with("This arrived late (sent "), "{words}");
+    assert!(words.ends_with("Send it again to start it now."));
+    assert!(h.started.lock().unwrap().is_empty(), "there must be no automatic start");
+}
