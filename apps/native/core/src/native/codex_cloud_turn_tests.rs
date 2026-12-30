@@ -191,3 +191,28 @@ fn what_a_cloud_task_cannot_take_is_refused_before_anything_starts() {
     assert!(refused(rig.job(None, "Look at it"), asked()).contains("works on a GitHub repository"));
     assert!(!rig.root.join("args").exists(), "Codex was never asked");
 }
+
+/// The window asks its engine over a socket: that it is a cloud task has to arrive with the words.
+#[test]
+fn a_cloud_task_sent_over_the_engines_socket_still_goes_to_the_cloud() {
+    use std::io::{BufRead, BufReader, Write};
+    let rig = Rig::new();
+    rig.codex(&[line("thread", ""), line("turn.started", ""), line("say", "Done"), line("turn.completed", "")].concat(), "");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let job = rig.job(None, "Look at it");
+    let window = std::thread::spawn(move || crate::engine_process::Client::chat_loopback(address).send(job, asked()));
+    // The stand-in for Codex belongs to this thread, so the engine's half answers here.
+    let (mut socket, _) = listener.accept().unwrap();
+    let mut request = String::new();
+    BufReader::new(&mut socket).read_line(&mut request).unwrap();
+    let answer = crate::engine_process::answer_chat_loopback(&serde_json::from_str(&request).unwrap());
+    writeln!(socket, "{answer}").unwrap();
+    let started = window.join().unwrap().unwrap();
+    let id = started.turn.unwrap();
+    over(&id);
+    let turn = turn_records(&id).unwrap();
+    assert!(marked(&turn.metadata));
+    assert_eq!(said(&turn.events), ["Done"]);
+    assert!(rig.args().starts_with("exec\n--cloud\n--json\n"), "{}", rig.args());
+}

@@ -772,6 +772,26 @@ fn job223_v2_compare_send_cannot_fall_back_to_an_older_engine(){
     owner.join().unwrap();
 }
 
+/// An engine from before cloud conversations answers "I do not know that": the task is refused, never run on this computer.
+#[test]
+fn an_older_engine_refuses_a_cloud_task_by_name() {
+    use std::io::{BufRead, Write};
+    let t = Temp::new();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let owner = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let mut line = String::new();
+        BufReader::new(&mut socket).read_line(&mut line).unwrap();
+        let request: Value = serde_json::from_str(&line).unwrap();
+        writeln!(socket, "{}", json!({"error": format!("The engine does not know the request {}.", request["op"].as_str().unwrap())})).unwrap();
+    });
+    let job = Send { teammate: codec(&t, "ask"), conversation: None, prompt: "Synthetic task".into(), model: None, effort: None };
+    let said = Client::chat_loopback(address).send(job, Origin { codex_cloud: true, ..Default::default() });
+    assert_eq!(said.unwrap_err(), "The engine does not know the request codex-cloud-send.");
+    owner.join().unwrap();
+}
+
 #[test]
 fn job223_real_inprocess_compare_refuses_an_unpermitted_marker_before_native_admission(){
     let t=Temp::new();let store=t.store();

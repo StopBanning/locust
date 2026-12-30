@@ -129,6 +129,15 @@ Cancelling aborts the request and discards late text, but cannot recall audio
 already sent to OpenAI. No upload occurs before consent, no request is made at
 rest, and nothing falls back to OpenAI from either local choice.
 
+**A Codex cloud task.** Pick Cloud with a Codex model and press Send, and your
+words go to Codex Cloud. Locust does not send them: Codex CLI does, with the
+ChatGPT sign-in you gave Codex (Locust never sees it), and OpenAI runs the task
+on its own computers from your folder's GitHub repository. The conversation goes
+on there too: each later message to it is sent the same way. While the task works,
+and after Locust is opened again before it has ended, Codex CLI reads its answer
+back. Nothing of it is sent before you press Send, and stopping it in Locust stops
+the following, which Locust says.
+
 **A voice call.** Talk, beside the chat box's microphone, starts a call with
 ChatGPT's own voice. Locust does not place it: Codex CLI does, with the ChatGPT
 sign-in you gave Codex (Locust never sees it), over Codex's own app server
