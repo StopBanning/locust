@@ -141,6 +141,12 @@ fn electrons_file_reads_here() {
     .unwrap();
     let rows = q.list().unwrap();
     assert_eq!(rows[0].held.as_deref(), Some("held — x"));
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, "a");
+    assert_eq!(rows[0].conversation_id, "c1");
+    assert_eq!(rows[0].text, "Hi");
+    assert_eq!(rows[0].message_id, "m1");
+    assert_eq!(rows[0].queued_at, "2026-12-01T00:00:00.000Z");
     q.hold_all("c1", "y").unwrap();
     let _ = std::fs::remove_dir_all(root);
 }

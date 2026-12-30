@@ -140,11 +140,16 @@ fn waiting_messages_are_quoted_as_claims_with_their_age_and_what_the_host_saw() 
 #[test]
 fn messages_are_shed_from_the_newest_end_only_when_that_brings_the_brief_under_the_cap() {
     let standing = vec!["s".repeat(MAX_RUNTIME_PROMPT_LENGTH - 1_000)];
-    let messages: Vec<Message> = (0..3).map(|i| message(&format!("wm_{i}"), &"m".repeat(500), "2026-09-01T17:50:00.000Z", None)).collect();
+    let messages: Vec<Message> = (0..3)
+        .map(|i| message(&format!("wm_{i}"), &format!("Message {i}: {}", "m".repeat(500)), "2026-09-01T17:50:00.000Z", None))
+        .collect();
     let (prompt, kept) = assemble(&standing, &messages, 0, &[], None, "ask");
     assert_eq!(kept, 1, "two of three are held for a later run");
     assert!(prompt.encode_utf16().count() <= MAX_RUNTIME_PROMPT_LENGTH);
     assert!(prompt.contains("(2 more are waiting"));
+    assert!(prompt.contains("Message 0:"));
+    assert!(!prompt.contains("Message 1:"));
+    assert!(!prompt.contains("Message 2:"));
     // When the person's own words are already over the cap, the messages were not the problem: they stay.
     let long_ask = "a".repeat(MAX_RUNTIME_PROMPT_LENGTH + 1);
     let (_, kept) = assemble(&[], &messages, 0, &[], None, &long_ask);

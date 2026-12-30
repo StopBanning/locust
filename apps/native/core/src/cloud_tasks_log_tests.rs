@@ -99,6 +99,10 @@ fn also_when_the_call_fails_and_with_two_calls_on_one_folder_at_once() {
             let cwd = Arc::clone(&shared_dir);
             std::thread::spawn(move || {
                 run_leaving_no_log(&["cloud", "list"], &cwd, |_args, dir| {
+                    assert!(
+                        super::folder_lock(dir).try_lock().is_err(),
+                        "the runner holds its folder lock until cleanup"
+                    );
                     append_log(dir, CODEX);
                     std::thread::sleep(std::time::Duration::from_millis(10));
                     Ok(Ran::new(0, "ok", ""))

@@ -95,5 +95,43 @@ fn stops_everything_the_command_started_and_the_shell_itself_only_when_that_fail
         assert!(result.stopped);
         assert_eq!(result.exit, None);
     }
+
+    #[cfg(target_os = "linux")]
+    {
+        let mut r = Running::start_in(
+            r#"setsid sh -c 'echo $$ > detached.pid; exec sleep 180' & wait"#,
+            &dir,
+            &allowed,
+            process::release_terminal_tree,
+        ).unwrap();
+        let until = Instant::now() + crate::load_waits::UNDER_LOAD;
+        let detached = loop {
+            if let Some(pid) = std::fs::read_to_string(dir.join("detached.pid"))
+                .ok()
+                .and_then(|text| text.trim().parse::<u32>().ok())
+            {
+                break pid;
+            }
+            assert!(Instant::now() < until, "the detached child never started");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        let working = || {
+            std::fs::read_to_string(format!("/proc/{detached}/stat"))
+                .ok()
+                .and_then(|stat| stat.rsplit_once(") ").and_then(|(_, rest)| rest.chars().next()))
+                .is_some_and(|state| state != 'Z' && state != 'X')
+        };
+        assert!(working(), "the detached child must be running before Stop");
+        r.stop();
+        let until = Instant::now() + crate::load_waits::UNDER_LOAD;
+        while working() && Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let survived = working();
+        if survived {
+            unsafe { libc::kill(detached as i32, libc::SIGKILL); }
+        }
+        assert!(!survived, "Stop left the detached child running");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

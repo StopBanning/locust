@@ -29,6 +29,10 @@ fn a_task_ask_or_file_block_inside_code_moves_asks_and_hands_nothing() {
     assert!(parse_task_blocks(&fenced("<locust-task>\nclaim :: Write the release notes\n</locust-task>")).is_empty());
     assert!(parse_decision(&fenced("<locust-ask>\nWhich way?\n- Rewrite it :: slower\n- Patch it :: quicker\n</locust-ask>")).is_none());
     assert!(parse_file_blocks(&fenced("<locust-file>\ndocs/report.md :: the rollup\n</locust-file>")).is_empty());
+    assert_eq!(
+        parse_file_blocks("<locust-file>\ndocs/report.md :: the rollup\n</locust-file>")[0].path,
+        "docs/report.md"
+    );
 }
 
 #[test]

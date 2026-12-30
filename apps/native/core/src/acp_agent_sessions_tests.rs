@@ -269,6 +269,12 @@ fn rejects_malformed_json_and_methods_without_sending_hidden_turns() {
     a.accept(&json!({"jsonrpc": "2.0", "method": "session/prompt", "params": {"sessionId": "x", "prompt": [{"type": "text", "text": "hidden"}]}}).to_string());
     std::thread::sleep(Duration::from_millis(30));
     assert!(names(&d).is_empty());
+
+    let (initialized, initialized_sent) = agent(&d, None);
+    let session = open(&initialized, &initialized_sent);
+    initialized.accept(&json!({"jsonrpc": "2.0", "method": "session/prompt", "params": {"sessionId": session, "prompt": [{"type": "text", "text": "hidden"}]}}).to_string());
+    assert!(initialized.lock().tasks.is_empty(), "reading a notification never starts a worker");
+    assert_eq!(names(&d), ["list_teammates", "cli/open"]);
 }
 
 #[test]

@@ -49,6 +49,15 @@ fn never_inlines_a_file_however_tempting() {
     // a line.
     let sent = with_attachments("Summarise it.", &paths(&["notes.md"]));
     assert!(utf16(&sent) < 200);
+
+    let file = std::env::temp_dir().join(format!("locust-reference-{}.md", crate::invariants::unique_nanos()));
+    let contents = "This text belongs only in the file.";
+    std::fs::write(&file, contents).unwrap();
+    let path = file.to_string_lossy().into_owned();
+    let sent = with_attachments("Summarise it.", std::slice::from_ref(&path));
+    std::fs::remove_file(file).unwrap();
+    assert!(sent.contains(&path));
+    assert!(!sent.contains(contents));
 }
 
 #[test]

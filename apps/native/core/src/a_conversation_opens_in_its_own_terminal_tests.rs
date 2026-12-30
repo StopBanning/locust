@@ -199,9 +199,9 @@ fn request_for(f: &Facts) -> Result<TerminalRequest, String> {
         "m1",
         &TerminalFacts {
             live: &|id| f.live.contains(&id),
-            mission: &|_| f.mission.clone(),
-            owner_of: &|_| f.owner.clone(),
-            cwd_for: &|_| f.cwd.clone(),
+            mission: &|id| if id == "m1" { f.mission.clone() } else { None },
+            owner_of: &|id| if id == "m1" { f.owner.clone() } else { None },
+            cwd_for: &|id| if id == "tm_wren" { f.cwd.clone() } else { None },
             workspace_path: "C:\\work".into(),
             launch_for: &|_| f.launch.clone(),
         },

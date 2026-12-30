@@ -117,6 +117,10 @@ time.sleep(30)
 
 #[test]
 fn a_runtime_gives_what_it_holds_without_waiting_and_waits_again_after() {
+    let mut already_ready = Script(vec![said("Already here."), None].into());
+    let ready = already_ready.ready_event().unwrap().expect("a queued event must be delivered");
+    assert_eq!(ready.payload["text"], "Already here.");
+
     let mut runtime = quiet_claude();
     // What the agent said reaches the runtime's reader.
     std::thread::sleep(Duration::from_millis(500));

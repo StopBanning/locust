@@ -26,10 +26,12 @@ fn rebuilds_an_appended_stream_instead_of_keeping_the_last_fragment() {
 }
 #[test]
 fn honors_a_replace_as_a_replace() {
-    assert_eq!(messages(&[
+    let replaced = messages(&[
         ("a", "partial", "append", false),
         ("a", "the whole answer", "replace", true),
-    ])[0].1, "the whole answer");
+    ]);
+    assert_eq!(replaced[0].1, "the whole answer");
+    assert_eq!(replaced, [("a".to_owned(), "the whole answer".to_owned(), true)]);
 }
 #[test]
 fn keeps_separate_messages_separate_and_in_order() {
