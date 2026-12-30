@@ -13,6 +13,8 @@ pub mod claude_commands;
 pub mod claude_events;
 pub mod codex;
 pub mod codex_voice;
+pub mod codex_cloud;
+mod codex_cloud_view;
 pub(crate) mod command_length;
 pub mod copilot;
 pub mod copilot_events;

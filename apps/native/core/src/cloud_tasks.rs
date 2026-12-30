@@ -83,7 +83,12 @@ pub const LEGACY_CLOUD_CHANGES: &str =
 
 pub(crate) enum CloudExecEvent {
     ThreadStarted(String),
-    Finished(CloudState),
+    TurnStarted,
+    /// One whole message of Codex's.
+    Said(String),
+    Finished,
+    /// With Codex's reason, such as a usage limit and when it ends.
+    Failed(Option<String>),
 }
 
 pub(crate) fn cloud_exec_event(line: &str) -> Option<CloudExecEvent> {
@@ -93,8 +98,12 @@ pub(crate) fn cloud_exec_event(line: &str) -> Option<CloudExecEvent> {
             let id = event.get("thread_id")?.as_str()?;
             is_cloud_thread(id).then(|| CloudExecEvent::ThreadStarted(id.to_owned()))
         }
-        "turn.completed" => Some(CloudExecEvent::Finished(CloudState::Ready)),
-        "turn.failed" => Some(CloudExecEvent::Finished(CloudState::Failed)),
+        "turn.started" => Some(CloudExecEvent::TurnStarted),
+        "item.completed" if event["item"]["type"] == "agent_message" => {
+            Some(CloudExecEvent::Said(event["item"]["text"].as_str()?.to_owned()))
+        }
+        "turn.completed" => Some(CloudExecEvent::Finished),
+        "turn.failed" => Some(CloudExecEvent::Failed(event["error"]["message"].as_str().map(str::to_owned))),
         _ => None,
     }
 }

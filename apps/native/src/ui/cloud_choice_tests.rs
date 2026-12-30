@@ -1233,3 +1233,37 @@ fn job215_a_an_older_uncertain_packet_cannot_be_put_in_a_different_unnamed_row_w
     assert_eq!(f.rt.state.draft.text, "First unnamed packet");
     assert_eq!(f.calls.load(Ordering::SeqCst), 1);
 }
+
+/// Cloud with a Codex model is a send like any other. From a conversation that works here, even one at work, the task
+/// starts its own; in one that is in Codex Cloud it goes on there. Refused, the words and the choice come back.
+#[test]
+fn a_codex_cloud_task_opens_as_a_conversation() {
+    use std::time::{Duration, Instant};
+    for (in_the_cloud, goes_to) in [(false, None), (true, Some("older".to_owned()))] {
+        let (_world, mut rt) = window("codex", false, false, Some("tip"));
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let heard = sent.clone();
+        rt.update(|s, tx| {
+            s.engine = Some(crate::Kind::Native);
+            let pane = s.ledger.as_mut().unwrap();
+            pane.snapshot.turn_metas[0].codex_cloud = in_the_cloud;
+            pane.snapshot.running = !in_the_cloud;
+            s.test_send = Some(Arc::new(move |conversation, words| {
+                heard.lock().unwrap().push((conversation, words));
+                Err("Not now".into())
+            }));
+            s.cloud.codex.on = true;
+            s.draft.replace_text("Look at it".into());
+            crate::submit_composer(s, tx, false);
+        });
+        let end = Instant::now() + Duration::from_secs(20);
+        while sent.lock().unwrap().is_empty() || rt.state.sending.is_pending() || rt.state.draft.text.is_empty() {
+            assert!(Instant::now() < end, "sent {:?}, note {:?}", sent.lock().unwrap(), rt.state.composer_note);
+            rt.update_if(|s, tx| crate::poll(s, 0.0, tx));
+            rt.frame(0.02);
+        }
+        assert_eq!(*sent.lock().unwrap(), [(goes_to, "Look at it".to_owned())], "in the cloud already: {in_the_cloud}");
+        assert_eq!(rt.state.draft.text, "Look at it");
+        assert!(rt.state.cloud.codex.on, "the next press is still for the cloud");
+    }
+}

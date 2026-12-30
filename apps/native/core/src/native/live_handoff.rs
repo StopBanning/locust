@@ -165,7 +165,7 @@ pub fn handoff(request: Request) -> Result<Accepted, String> {
         return Err(NOT_ACTIVE.to_owned());
     }
     // Its work is in the cloud's copy of the folder: the next agent would begin again here, in the folder itself.
-    if meta.get("cloudComputer").is_some_and(|mark| mark != &json!(false)) {
+    if meta.get("cloudComputer").is_some_and(|mark| mark != &json!(false)) || super::codex_cloud_turn::marked(&meta) {
         return Err(ON_THE_CLOUD.to_owned());
     }
     let mode = Mode::parse(&request.mode).ok_or("Choose a mode Locust knows. Nothing was changed.")?;

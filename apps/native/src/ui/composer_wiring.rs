@@ -1324,7 +1324,7 @@ pub(super) fn submit_composer(s: &mut State, tx: &mut Tx, send_now: bool) {
         return;
     }
     let here_is_running = queue_on_screen_running(s);
-    if composer_queue_waiting(s) {
+    if !crate::cloud_tasks::starts_its_own_chat(s) && composer_queue_waiting(s) {
         // Queued, it would go as a plain follow-up and start nothing again.
         if crate::edit_message::for_send(s).is_some() {
             s.composer_note = Some("Not sent: another turn is running here. Send your edit when it ends.".into());

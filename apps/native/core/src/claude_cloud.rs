@@ -1834,7 +1834,7 @@ fn session_from_json(value: &Value) -> Option<ClaudeCloudSession> {
 
 #[path = "claude_cloud_pty.rs"]
 mod pty;
-pub use pty::run_in_pseudo_terminal;
+pub use pty::{run_in_pseudo_terminal, run_in_wide_terminal};
 
 #[cfg(all(test, unix))]
 #[path = "claude_cloud_pty_tests.rs"]

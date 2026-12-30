@@ -102,6 +102,7 @@ pub const LEFT_OUT: &[(&str, &str)] = &[
     ("voice-settings.json", "your voice API key and consent: this computer locks the key to your account, so choose voice typing again after a restore"),
     ("claude-cloud.json", "cloud sessions, which belong to this machine and its sign-in"),
     ("cloud-tasks.json", "cloud tasks, which belong to this machine and its sign-in"),
+    ("codex-cloud-turns.json", "which Codex Cloud tasks Locust is following, which belong to this machine and its sign-in"),
     ("cloud-turns.json", "turns sent to your cloud computer, which name this machine's folders: their changes stay on the codespace, on GitHub (0.761)"),
     ("cloud-computers.json", "which of your codespaces Locust made, for which repository: the computers stay on GitHub, and a restore on another machine finds them again there (0.761)"),
     ("brief-sessions.json", "each agent's own session names, which do not carry to another machine"),

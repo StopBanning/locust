@@ -1,0 +1,302 @@
+//! A Codex Cloud task as a conversation's turn. It crosses the gates every send crosses, takes the ordinary run slot and
+//! writes an ordinary ledger; its agent is in the cloud (`runtime::codex_cloud`). A turn in such a conversation goes on
+//! in the cloud, never on this computer by itself, whoever sends it: the window, a phone, the queue or another app.
+use super::*;
+use crate::cloud_task_service::CloudTaskService;
+use crate::cloud_tasks::{CloudState, CloudTask};
+use crate::runtime::codex_cloud::{self, CodexCloud, Look};
+
+/// The turns that were following a cloud task, so the engine finds them again after Locust was closed.
+pub(crate) const FOLLOWED: &str = "codex-cloud-turns.json";
+/// The mark in a turn's own record.
+pub(crate) const MARK: &str = "codexCloud";
+
+const NO_FILES: &str = "Files on this computer cannot go with a cloud task. Take them off, or put what they say in your message.";
+const NO_EDIT: &str = "An earlier message of a cloud task cannot be changed. Send what you want changed as a new message.";
+const NO_SIDE: &str = "A question on the side cannot be asked about a cloud task. Send it as a message instead.";
+const NOT_INSTALLED: &str = "Codex is not installed on this computer, so Locust cannot reach Codex Cloud.";
+const OLD_CODEX: &str = "This version of Codex cannot start a cloud task Locust can follow. Update Codex, then send it again.";
+const NOT_CODEX: &str = "Only a Codex model can work in Codex Cloud. Pick one, or turn Cloud off.";
+const OWN_CHAT: &str = "A cloud task starts a conversation of its own. Start a new conversation, then send it there.";
+const MOVED_ON: &str = "The conversation moved on before this reply could start. Send it again.";
+
+#[cfg(test)]
+thread_local! {
+    /// A stand-in for Codex: the program that is run, and its view of a conversation.
+    pub(super) static STAND_IN: std::cell::RefCell<Option<(PathBuf, Look)>> = const { std::cell::RefCell::new(None) };
+}
+
+pub(crate) fn marked(metadata: &Value) -> bool {
+    metadata[MARK] == true
+}
+
+/// Whether this send belongs in Codex Cloud: asked for with a new conversation, or going on with one that is there.
+/// Another agent picked for the conversation is a hand-off to this computer, as from any other turn.
+pub(super) fn wanted(job: &Send, origin: &Origin, runtime: &str) -> bool {
+    if origin.codex_cloud { return true; }
+    if runtime != "codex" { return false; }
+    let tip = match (crate::side_question::parse_started_by(origin.started_by.as_ref()), &origin.rewind, &job.conversation) {
+        (Some(side), ..) => Some(side.of),
+        _ if origin.slot.is_some() => return false,
+        (None, Some(rewind), _) => Some(rewind.tip.clone()),
+        (None, None, Some(conversation)) => real_tip(conversation).ok(),
+        (None, None, None) => return false,
+    };
+    tip.and_then(|tip| turn_records(&tip)).is_some_and(|turn| marked(&turn.metadata))
+}
+
+struct Tools {
+    program: PathBuf,
+    env: Vec<(&'static str, String)>,
+    look: Look,
+}
+
+fn tools(store: &Store, account: Option<&str>, folder: &Path) -> Result<Tools, String> {
+    #[cfg(test)]
+    if let Some((program, look)) = STAND_IN.with(|held| held.borrow().clone()) {
+        return Ok(Tools { program, env: Vec::new(), look });
+    }
+    #[cfg(any(test, feature = "test-hooks"))]
+    if crate::invariants::lock(&hooks::STATE).0.is_some() {
+        return Err("Cloud is not available in this window.".into());
+    }
+    let program = crate::runtime::discovery::find().map_err(|_| NOT_INSTALLED)?;
+    if crate::cloud_task_service::installed_cli(&program, folder) != Some(crate::cloud_tasks::CloudCli::Exec) {
+        return Err(OLD_CODEX.into());
+    }
+    let env = account_launch_env(store, "codex", account)?;
+    let look = codex_cloud::look_with(program.clone(), folder.to_path_buf(), env.clone());
+    Ok(Tools { program, env, look })
+}
+
+fn followed(store: &Store) -> Vec<String> {
+    store.load_json(FOLLOWED).ok()
+        .and_then(|held| held["missions"].as_array().map(|rows| rows.iter()
+            .filter_map(|id| id.as_str()).filter(|id| crate::ledger::safe_id(id)).map(str::to_owned).collect()))
+        .unwrap_or_default()
+}
+
+/// One writer at a time: up to eight turns begin and end by themselves.
+fn change_followed(store: &Store, change: impl FnOnce(&mut Vec<String>)) -> Result<(), String> {
+    static WRITING: Mutex<()> = Mutex::new(());
+    let _one = crate::invariants::gate(&WRITING);
+    let _others = crate::shared_write::hold(store.root(), "codex-cloud-turns")?;
+    let mut held = followed(store);
+    let before = held.clone();
+    change(&mut held);
+    if held == before { return Ok(()); }
+    store.save_json(FOLLOWED, &json!({"missions": held}))
+}
+
+struct Following {
+    id: String,
+    teammate: Teammate,
+    /// The row in the Cloud tasks panel; its id comes with the thread.
+    row: Option<CloudTask>,
+}
+
+/// What the panel's row says from now on. The conversation is the record; a row that cannot be saved is only not listed.
+fn keep_row(store: &Store, row: &Mutex<Option<CloudTask>>, change: impl FnOnce(&mut CloudTask)) {
+    if let Some(row) = crate::invariants::lock(row).as_mut() {
+        change(row);
+        if !row.task_id.is_empty() {
+            let _ = CloudTaskService::rows_of(store).remember(row);
+        }
+    }
+}
+
+pub(super) fn send(job: Send, origin: Origin, store: Store, mode: Mode, clock: crate::start_timing::Clock,
+    account: Option<String>, expected_tip: Option<&str>) -> Result<Started, String> {
+    if crate::side_question::parse_started_by(origin.started_by.as_ref()).is_some() { return Err(NO_SIDE.into()); }
+    if origin.rewind.is_some() { return Err(NO_EDIT.into()); }
+    if !origin.picked_files.is_empty() || crate::attachments_for_run::names_an_unpicked_file(&job.prompt, &origin.picked_files) {
+        return Err(NO_FILES.into());
+    }
+    if job.teammate.runtime.as_deref().unwrap_or("codex") != "codex" { return Err(NOT_CODEX.into()); }
+    if let Some(why) = crate::org_policy::unmetered_refusal(Some(&crate::org_policy::current()), "codex", None, "auto", true, account.is_some()) {
+        return Err(why);
+    }
+    let previous = job.conversation.as_deref().map(real_tip).transpose()?;
+    if expected_tip.is_some_and(|expected| previous.as_deref() != Some(expected)) { return Err(MOVED_ON.into()); }
+    let mut thread = None;
+    if let Some(tip) = &previous {
+        if owns(tip) || prior_of(tip)?.running {
+            return Err("A turn is still running in that conversation. Wait for it or stop it first.".into());
+        }
+        thread = prior_of(tip)?.thread.filter(|thread| crate::cloud_tasks::is_cloud_thread(thread));
+    }
+    if let Some(tip) = &previous {
+        if !turn_records(tip).is_some_and(|turn| marked(&turn.metadata)) { return Err(OWN_CHAT.into()); }
+    }
+    let recorded = previous.as_deref().and_then(turn_records).and_then(|t| t.metadata["workspaceId"].as_str().map(str::to_owned));
+    let folder = match run_folder_choice(&store, store.electron(), &job.teammate, origin.folder.clone(), recorded.as_deref())? {
+        RunFolder::Here(folder) => folder.canonicalize().map_err(|_| "That folder could not be opened.")?,
+        other => return Err(other.refusal().unwrap_or_default()),
+    };
+    let lease = (crate::restored_folders::hold_run_folders(&store, &[&folder])?, account_use_lease(&store, "codex", account.as_deref())?);
+    let tools = tools(&store, account.as_deref(), &folder)?;
+    // A first message needs a repository the cloud can take; one that goes on has its copy there already.
+    let (row, notes) = if thread.is_none() {
+        let (mut row, notes) = CloudTaskService::rows_of(&store).new_row(&folder, &job.prompt)?;
+        row.teammate_id = (!is_nobody(&job.teammate)).then(|| job.teammate.id.clone());
+        (Some(row), notes)
+    } else { (None, Vec::new()) };
+    let model = job.model.clone().or_else(|| job.teammate.model.clone()).filter(|m| !m.is_empty() && m != "account-default");
+    let id = new_id();
+    let anchor = job.conversation.clone().unwrap_or_else(|| id.clone());
+    let flag = Arc::new(AtomicBool::new(false));
+    let registered = register_turn(&id, &anchor, &job.teammate, &folder, "codex", account.as_deref(), None, None, &flag, None, true, previous.as_deref())?;
+    if let Some(conversation) = &job.conversation
+        && real_tip(conversation)? != previous.as_deref().unwrap_or_default() {
+        return Err(MOVED_ON.into());
+    }
+    let args = codex_cloud::exec_args(thread.as_deref(), model.as_deref(), job.effort.as_deref(), &job.prompt);
+    let continuation = previous.as_ref().map(|tip| Continuation { mission_id: tip.clone(), thread: thread.clone() });
+    let mut extra = json!({"cwd": folder, "workspaceId": crate::workspace_settings::workspace_id_for(&folder),
+        "mode": mode.as_str(), "sandbox": mode.sandbox(), "resolvedRouteId": route_id_at_start("codex", model.as_deref(), account.as_deref())});
+    extra[MARK] = json!(true);
+    if let Some(effort) = &job.effort { extra["effort"] = json!(effort); }
+    if let Some(account) = &account { extra["account"] = json!(account); }
+    if let Some(by) = &origin.started_by { extra["startedBy"] = by.clone(); }
+    if let Some(relay) = &origin.relay { extra["relay"] = relay.clone(); }
+    if let Some(marker) = origin.window_send_id.as_deref().filter(|id| crate::ledger::safe_id(id)) { extra["windowSendId"] = json!(marker); }
+    let unsaved = |e: io::Error| format!("Locust could not save this conversation, so nothing was started: {e}");
+    let mut writer = LedgerWriter::create_runtime_with(&store, &id, &job.prompt, model.as_deref().unwrap_or("account-default"),
+        &tools.program.to_string_lossy(), "codex", &args, continuation.as_ref(), &extra).map_err(unsaved)?;
+    for note in notes {
+        writer.append("adapter.diagnostic", json!({"level": "info", "code": "codex.cloud_note", "terminal": false, "message": note, "evidence": {"redacted": true}}), None)
+            .map_err(unsaved)?;
+    }
+    if !is_nobody(&job.teammate) {
+        crate::people::record_owner(&store, &id, &job.teammate.id)?;
+        approvals_channel().register_teammate(&id, &job.teammate.id);
+        let mut route = json!({"runtime": "codex", "model": model.as_deref().unwrap_or("account-default"), "mode": mode.as_str()});
+        if let Some(effort) = &job.effort { route["effort"] = json!(effort); }
+        if let Some(account) = &account { route["account"] = json!(account); }
+        let _ = crate::people::remember_route_of_start(&store, &job.teammate.id, &route);
+    }
+    // Before the task can start: one that Locust would not find again after a restart is not begun.
+    let told = id.clone();
+    if let Err(why) = change_followed(&store, |held| held.push(told)) {
+        record_failure(&mut writer, false, &io::Error::other(format!("Locust could not note this cloud task, so it did not start it. {why}")));
+        return Err(why);
+    }
+    let began = clock.clone();
+    clock.track(origin.window_send_id.as_deref(), "codex");
+    writer.when_began(Box::new(move || began.began()));
+    clock.admitted(&id);
+    clock.show(crate::start_timing::Phase::StartingRuntime);
+    let turn = Turn { prompt: job.prompt.clone(), folder: folder.clone(), model: model.clone(), effort: job.effort.clone(),
+        resume: thread, mode, approvals: None, mission_id: id.clone(), run_id: format!("run_{id}") };
+    let runtime = CodexCloud::new(tools.program, tools.env, tools.look);
+    follow(Following { id: id.clone(), teammate: job.teammate, row },
+        store, runtime, Some(turn), writer, flag, registered, lease)?;
+    Ok(Started { conversation_id: anchor, mode: mode.as_str().into(), turn: Some(id) })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn follow<L: std::marker::Send + 'static>(what: Following, store: Store, mut runtime: CodexCloud, turn: Option<Turn>, mut writer: LedgerWriter,
+    flag: Arc<AtomicBool>, registered: Registered, lease: L) -> Result<(), String> {
+    #[cfg(any(test, feature = "test-hooks"))]
+    let counted = TurnThread::begin();
+    let row = Arc::new(Mutex::new(what.row.clone()));
+    let (row_for, store_for) = (row.clone(), store.clone());
+    runtime.on_thread(Box::new(move |thread| keep_row(&store_for, &row_for, |row| row.task_id = thread.to_owned())));
+    std::thread::Builder::new().name("codex-cloud-turn".into()).spawn(move || {
+        let _lease = lease;
+        #[cfg(any(test, feature = "test-hooks"))]
+        let _counted = counted;
+        let channel = approvals_channel();
+        let mission = what.id.clone();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if let Some(turn) = &turn && let Err(error) = runtime.start(turn) {
+                record_failure(&mut writer, flag.load(Ordering::Acquire), &error);
+                return DriveEnd::DurableTerminal;
+            }
+            let pipe = Pipe { max_waiting: MAX_WAITING_EVENTS, before_append: &|_| {} };
+            drive_runtime_controlled(&mut runtime, &mut writer, &flag, &mut None, &channel, &mission, &store, pipe, Some(&CLOSING))
+        }));
+        // Ends the line to the cloud, not the task.
+        drop(runtime);
+        release_and_flush_approvals(&mut writer, &channel, &mission);
+        drop(writer);
+        let end = result.unwrap_or(DriveEnd::Unknown);
+        if end != DriveEnd::DurableTerminal {
+            // Locust is closing, or could not write: the task may go on, and the next start of the engine finds it.
+            drop(registered);
+            relay().on_slot_released();
+            crate::rooms::on_slot_released(&store);
+            crate::engine_api::changed();
+            return;
+        }
+        let ending = turn_records(&mission).and_then(|turn| turn.events.iter().rev()
+            .find_map(|e| e["type"].as_str().filter(|kind| terminal(kind)).map(str::to_owned)));
+        keep_row(&store, &row, |row| row.status.state = match ending.as_deref() {
+            Some("run.completed") => CloudState::Ready,
+            Some("run.failed") => CloudState::Failed,
+            _ => CloudState::Unknown,
+        });
+        if let Err(why) = change_followed(&store, |held| held.retain(|id| id != &mission)) {
+            eprintln!("A cloud task that ended is still noted as followed: {why}");
+        }
+        drop(registered);
+        live_handoff::writer_finished(&mission);
+        crate::approval_record_note::on_run_ended(&store, &mission);
+        crate::chat_host::on_run_ended(&mission);
+        // Codex was given the person's words and no briefing, so nothing it says is a message to a teammate or a memory.
+        let peer = crate::people::peer_roster_entry(&store, &what.teammate.id);
+        relay().on_run_ended(&crate::relay::EndedMission { mission_id: mission.clone(), peer, relay: None });
+        crate::rooms::on_run_ended(&store, &mission);
+        crate::engine_api::changed();
+    }).map(|_| ()).map_err(|e| format!("The cloud task could not be followed: {e}"))
+}
+
+/// Goes back to every cloud task Locust was following when it closed: it went on without us. Only the engine that owns
+/// the profile does this, once, as it starts.
+pub(crate) fn rejoin_all(store: &Store) {
+    for id in followed(store) {
+        if owns(&id) || CLOSING.load(Ordering::SeqCst) { continue; }
+        match rejoin(store, &id) {
+            Ok(true) => {}
+            // It ended, or it is not here any more.
+            Ok(false) => { let _ = change_followed(store, |held| held.retain(|one| one != &id)); }
+            // Kept for the next start.
+            Err(why) => push_relay_notice(&id, &format!("Locust could not go back to this cloud task: {why}"), "warning"),
+        }
+    }
+}
+
+fn rejoin(store: &Store, id: &str) -> Result<bool, String> {
+    let Some(turn) = turn_records(id) else { return Ok(false) };
+    if !marked(&turn.metadata) || turn.events.iter().any(|e| e["type"].as_str().is_some_and(terminal)) { return Ok(false); }
+    let text = |key: &str| turn.metadata[key].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+    let folder = turn.metadata["command"]["cwd"].as_str().map(PathBuf::from).filter(|dir| dir.is_dir())
+        .ok_or("its folder is not there any more.")?;
+    let thread = turn.events.iter().find_map(|e| e["payload"]["runtimeThreadId"].as_str().map(str::to_owned));
+    let mut writer = LedgerWriter::reopen(store, id).map_err(|e| e.to_string())?;
+    let Some(thread) = thread.filter(|thread| crate::cloud_tasks::is_cloud_thread(thread)) else {
+        // Closed before Codex named the task: it may have started, and nothing here can say.
+        record_failure(&mut writer, false, &io::Error::other(codex_cloud::START_UNCERTAIN));
+        return Ok(false);
+    };
+    let tools = tools(store, text("account").as_deref(), &folder)?;
+    let said = turn.events.iter().filter(|e| e["type"] == "message.delta" && e["payload"]["final"] == true)
+        .filter_map(|e| e["payload"]["text"].as_str().map(str::to_owned)).collect();
+    let told = turn.events.iter().any(|e| e["payload"]["code"] == "codex.cloud_line_dropped");
+    let asked = text("prompt").unwrap_or_default();
+    let owner = crate::people::team(store).ok().and_then(|team| team["missionOwners"][id].as_str().map(str::to_owned));
+    let mut teammate = nobody(Some("codex".into()), text("model"));
+    if let Some(owner) = owner { teammate.id = owner; }
+    let anchor = first_turn_of(id);
+    let flag = Arc::new(AtomicBool::new(false));
+    let registered = register_turn(id, &anchor, &teammate, &folder, "codex", text("account").as_deref(), None, None, &flag, None, true, None)?;
+    let row = CloudTaskService::rows_of(store).row(&thread);
+    let runtime = CodexCloud::rejoin(tools.program, tools.env, tools.look, thread, asked, said, told);
+    let lease = account_use_lease(store, "codex", text("account").as_deref())?;
+    follow(Following { id: id.to_owned(), teammate, row }, store.clone(), runtime, None, writer, flag, registered, lease)?;
+    Ok(true)
+}
+
+#[cfg(all(test, unix))]
+#[path = "codex_cloud_turn_tests.rs"]
+mod codex_cloud_turn_tests;

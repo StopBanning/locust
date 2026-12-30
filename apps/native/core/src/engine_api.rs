@@ -457,6 +457,7 @@ impl EngineApi for InProcess {
         // fallback); room recovery cannot wait for a chat transport.
         if let Some(store) = native::store() {
             crate::rooms::resume_after_restart(&store);
+            native::codex_cloud_turn::rejoin_all(&store);
         }
         // This is already the engine's startup worker, never a window draw.
         if crate::cloud_service::enabled() { let _ = crate::cloud_service::owner(); }

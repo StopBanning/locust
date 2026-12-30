@@ -3066,6 +3066,8 @@ pub struct Origin {
     pub allow_cut_off: bool,
     pub cloud_queue: bool,
     pub cloud_after: Option<String>,
+    /// The person chose Cloud for a new conversation with a Codex model: it works in Codex Cloud, never here.
+    pub codex_cloud: bool,
     /// The files the person picked for this message, by the names the composer holds. Only these may be copied from
     /// outside the project for a turn on another computer.
     pub picked_files: Vec<String>,
@@ -3720,6 +3722,8 @@ pub fn send_cloud(job: Send, origin: Origin) -> Result<Started, crate::cloud_tur
 #[cfg(unix)]
 #[path = "native/cloud_native.rs"]
 mod cloud_native;
+#[path = "native/codex_cloud_turn.rs"]
+pub(crate) mod codex_cloud_turn;
 
 fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_handoff::Reservation>, cloud_error: Option<&mut Option<crate::cloud_turn_dispatch::CloudDispatchError>>, checkpoint_resume:Option<&ResumePrepared>, panel_prompt: bool) -> Result<Started, String> {
     let cloud = cloud_error.is_some();
@@ -3957,6 +3961,9 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
                 .map_err(|failure| { *error = Some(failure); "Cloud start was refused.".into() });
         }
         return Err("Cloud is not available in this window.".into());
+    }
+    if codex_cloud_turn::wanted(&job, &origin, runtime_name) {
+        return codex_cloud_turn::send(job, origin, store, mode, clock, effective_account, conversation_route.as_ref().map(|(tip, _)| tip.as_str()));
     }
     // codex-mission.ts: whether the runtime is ready is asked before anything is recorded or started, and a start on
     // one that is not says which kind of not ready.

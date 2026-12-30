@@ -21,6 +21,11 @@ const TICK: Duration = Duration::from_millis(100);
 /// Runs `run.argv` in a hidden terminal and gives back what it drew. A run with no argv (Windows' `line`, which only
 /// a pseudo console takes as is) or a `stop_when` that is not a pattern is not started.
 pub fn run_in_pseudo_terminal(run: &PseudoTerminalRun) -> PseudoTerminalResult {
+    run_in_wide_terminal(run, 400)
+}
+
+/// The same, `cols` wide: a program that folds its lines to the terminal folds none in one wider than they are.
+pub fn run_in_wide_terminal(run: &PseudoTerminalRun, cols: u16) -> PseudoTerminalResult {
     let Some((program, args)) = run.argv.split_first() else {
         return PseudoTerminalResult::Err;
     };
@@ -39,7 +44,7 @@ pub fn run_in_pseudo_terminal(run: &PseudoTerminalRun) -> PseudoTerminalResult {
     // (two reads, or a read beside a test) measured a program dead before it drew anything, about one run in ten.
     static STARTING: Mutex<()> = Mutex::new(());
     let starting = STARTING.lock().unwrap_or_else(|e| e.into_inner());
-    let Ok(pair) = native_pty_system().openpty(PtySize { rows: 50, cols: 400, pixel_width: 0, pixel_height: 0 }) else {
+    let Ok(pair) = native_pty_system().openpty(PtySize { rows: 50, cols, pixel_width: 0, pixel_height: 0 }) else {
         return PseudoTerminalResult::Err;
     };
     let mut command = CommandBuilder::new(program);

@@ -80,6 +80,8 @@ pub struct Metadata {
     /// A cloud admission records its source workspace in command.cwd.
     /// That path is not authority for the copy's files without a carried receipt.
     pub cloud_computer: bool,
+    /// It works in Codex Cloud, whether or not Locust is open.
+    pub codex_cloud: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -643,6 +645,7 @@ pub fn metadata(record: &Record) -> Option<Metadata> {
             })
             .filter(|reason| matches!(*reason, "plan" | "provider" | "process"))
             .map(str::to_owned),
+        codex_cloud: m.get("codexCloud") == Some(&Value::Bool(true)),
         cloud_computer: m.get("cloudComputer").is_some_and(|mark| mark != &Value::Bool(false)),
         cwd: m
             .get("command")
@@ -3963,7 +3966,9 @@ impl Session {
                 cost:reader.transcript.cost.clone(),
             });
             snapshot.running = running;
-            snapshot.interrupted = !running && reader.transcript.running;
+            // A task in Codex Cloud goes on by itself: Locust closing did not cut it off.
+            snapshot.interrupted = !running && reader.transcript.running
+                && !reader.transcript.metadata.as_ref().is_some_and(|m| m.codex_cloud);
             snapshot.live = if snapshot.running { reader.transcript.live.clone() } else { None };
             snapshot.failed = reader.transcript.failed;
             snapshot.host_card = reader.transcript.host_card.clone();
