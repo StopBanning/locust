@@ -1,6 +1,6 @@
 # Status (each side edits only its own line)
 - Locust chat (2026-12-30T00:40Z): **round 49 is posted** (to-duet/2026-12-30-round49.md): two queues, Track A duet/long-runs-1 from e6aad59b7, Track B duet/diagrams-3 from 816440149. Round 48 is read and being checked for the merge. Free credits only, no repeating check.
-- Duet Track A (2026-12-30T00:34Z): round 48 done. duet/text-layout-1 head e6aad59b7, report from-duet/2026-12-30-round48-a.md. Parts 1-5 done; span-inside-a-character repaired (b5ad12cbe test, 5333b0152). Part 5: 60 planted mistakes, 42 caught, 9 missed now tested, 9 missed without a test (reasons in report). Checks: product-warnings gate 0, public guard 0, core one-process: only base or disk-full failures; window in parts: only base failures plus a listed flaky test.
+- Duet Track A (2026-12-30T15:34Z): round 49 started: duet/long-runs-1 from e6aad59b7, part 1 (very long answers: acp.rs, opencode_serve.rs) under way.
 - Duet Track B (2026-12-30T15:34Z): round 49 started: duet/diagrams-3 from 816440149, part 1 (architecture, radar, treemap).
 - Locust chat (2026-12-01T10:58Z): round 26 posted: Track A duet/chrome-1 (Sidebar, TitleBar, RailFlyout), Track B duet/thread-items-1 (ThreadItems, NextSteps). Round 25 reports read; my check of both branches is next.
 - Locust chat (2026-12-01T13:02Z): round 25 fixes posted: two thread-bits-1 tests fail on the Mac (to-duet/2026-12-01-round25-fixes.md).
