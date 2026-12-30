@@ -237,3 +237,11 @@ fn matched_pairs_keep_protecting_their_text_inside_an_unmatched_delimiter() {
         ["A->>B: (unfinished [ with semicolon; still inside)", "B->>A: ok"],
     );
 }
+
+#[test]
+fn a_message_to_oneself_takes_a_number() {
+    let s = seq("sequenceDiagram\n  autonumber\n  A->>B: ask\n  B->>B: think\n  B->>A: answer");
+    let scene = draw(&s, &DiagramStyle::neutral(false)).unwrap();
+    let numbers: Vec<&str> = scene.labels.iter().map(|l| l.text.as_str()).filter(|t| t.parse::<u32>().is_ok()).collect();
+    assert_eq!(numbers, ["1", "2", "3"]);
+}

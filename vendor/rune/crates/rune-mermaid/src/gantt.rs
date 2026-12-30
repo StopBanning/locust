@@ -8,7 +8,7 @@ use rune::{Align, TextStyle};
 use super::canvas::{Canvas, Measured, Scene, measure, measure_wrap, over_color, room, rounded_rect};
 use super::chart::{axis_x, ink, soft, strong};
 use super::date::{self, DAY, Span, Step};
-use super::{DiagramStyle, MAX_ITEMS, clean, clean_quoted, oklab_mix, statements};
+use super::{DiagramStyle, MAX_ITEMS, clean, clean_quoted, oklab_mix, statements, word};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Tags {
@@ -121,7 +121,7 @@ pub(crate) fn parse<'a>(header: &'a str, body: &[&'a str], rejected: &mut Option
         g.excludes.weekdays[b] = true;
     }
     for stmt in lines {
-        if let Some(rest) = stmt.strip_prefix("excludes") {
+        if let Some(rest) = word(stmt, "excludes") {
             for part in rest.split([',', ' ']).map(str::trim).filter(|p| !p.is_empty()) {
                 if let Some(t) = date::parse(part, &format) {
                     g.excludes.days.insert((t / DAY).floor() as i64);
@@ -129,7 +129,7 @@ pub(crate) fn parse<'a>(header: &'a str, body: &[&'a str], rejected: &mut Option
             }
             continue;
         }
-        if let Some(rest) = stmt.strip_prefix("section") {
+        if let Some(rest) = word(stmt, "section") {
             if g.sections.len() + raws.len() >= MAX_ITEMS {
                 *rejected = Some(crate::Rejected::Limit(stmt));
                 return None;

@@ -38,7 +38,9 @@ fn view(s: &S, _: &mut Cx<S>) -> El {
         .child(el().key("shape").w(40.0).h(40.0).focusable(true)
             .on_key_up(|s: &mut S, e, _| { s.ups.push(("shape", e.key.clone(), e.mods)); false }))
         .child(text_input(&s.edit, TextStyle::new(14.0, 400.0)).single_line().key("field").w(100.0).h(32.0)
-            .on_edit(|s: &mut S| &mut s.edit));
+            .on_edit(|s: &mut S| &mut s.edit))
+        .child(el().key("other").w(40.0).h(20.0).focusable(true)
+            .on_key_up(|s: &mut S, e, _| { s.ups.push(("other", e.key.clone(), e.mods)); false }));
     let plain = el().key("plain").w(100.0).h(40.0)
         .on_drag(|s: &mut S, _, _| s.plain_drags += 1)
         .on_press(|s: &mut S| s.plain_presses += 1);
@@ -191,7 +193,7 @@ fn a_key_release_goes_to_the_focused_element_then_up_to_the_root() {
     rt.state.space = true;
     assert!(rt.key_up(space.clone()));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.ups, [("shape", Key::Text(" ".into()), Mods::default()), ("root", Key::Text(" ".into()), Mods::default())], "with nothing focused, every handler hears it, the deepest first");
+    assert_eq!(rt.state.ups, [("other", Key::Text(" ".into()), Mods::default()), ("shape", Key::Text(" ".into()), Mods::default()), ("root", Key::Text(" ".into()), Mods::default())], "with nothing focused, every handler hears it, the deepest first");
     assert!(!rt.state.space);
 
     let (x, y) = rt.find("shape").unwrap();

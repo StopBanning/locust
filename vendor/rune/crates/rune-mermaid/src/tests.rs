@@ -269,3 +269,12 @@ fn every_kind_refused_for_its_size_says_it_is_too_big() {
         assert!(reason.ends_with(": the diagram is too big to draw here") && (2..=big.lines().count()).contains(&line), "{kind}: {reason:?}");
     }
 }
+
+#[test]
+fn an_entity_keeps_its_statement_whole() {
+    assert_eq!(statements("A -->|a &amp; b| B; B --> C"), ["A -->|a &amp; b| B", "B --> C"]);
+    assert_eq!(statements("A : x &#38; y; B : &lt;z"), ["A : x &#38; y", "B : &lt;z"]);
+    assert_eq!(statements("A & B --> C; D"), ["A & B --> C", "D"]);
+    assert_eq!(statements("A --> B &C; D"), ["A --> B &C", "D"], "a node's name is no entity");
+    assert_eq!(statements("style A fill:#333; A --> B"), ["style A fill:#333", "A --> B"], "a colour is no entity");
+}

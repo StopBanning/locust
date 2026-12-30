@@ -66,3 +66,11 @@ fn draws_cards_inside_their_frames() {
     }
     assert!(at("User")[1] < at("Web")[1], "the person comes first");
 }
+
+#[test]
+fn a_boundary_may_open_on_the_next_line() {
+    let d = c4("C4Context\nBoundary(a, \"A\")\n{\nBoundary(b, \"B\") {\nSystem(s, \"S\")\n}\nSystem(t, \"T\")\n}\nSystem(u, \"U\")");
+    let inside: Vec<_> = d.elements.iter().map(|e| e.boundary).collect();
+    assert_eq!(inside, [Some(1), Some(0), None]);
+    assert_eq!(d.boundaries[1].parent, Some(0));
+}

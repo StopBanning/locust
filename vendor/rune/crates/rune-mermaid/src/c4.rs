@@ -78,9 +78,17 @@ pub(crate) fn parse<'a>(header: &str, body: &[&'a str], rejected: &mut Option<cr
     let mut ids: HashMap<String, usize> = HashMap::new();
     let mut rels: Vec<Rel> = Vec::new();
     let mut stack: Vec<usize> = Vec::new();
+    let mut unopened = None;
     for &l in body {
         if l.starts_with('}') {
             stack.pop();
+            continue;
+        }
+        // A boundary's `{` may stand on the line below it.
+        if let Some(waiting) = unopened.take()
+            && l.starts_with('{')
+        {
+            stack.push(waiting);
             continue;
         }
         if let Some(rest) = word(l, "title") {
@@ -105,6 +113,8 @@ pub(crate) fn parse<'a>(header: &str, body: &[&'a str], rejected: &mut Option<cr
             d.boundaries.push(Boundary { title, parent: stack.last().copied() });
             if l[close + 1..].trim_start().starts_with('{') {
                 stack.push(d.boundaries.len() - 1);
+            } else {
+                unopened = Some(d.boundaries.len() - 1);
             }
         } else if let Some((base, store, external)) = element(name) {
             let Some(alias) = args.first().filter(|a| !a.is_empty()) else { continue };

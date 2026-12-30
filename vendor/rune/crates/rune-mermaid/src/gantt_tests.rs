@@ -89,3 +89,11 @@ fn draws_bars_labels_and_an_axis() {
     let budget = format!("gantt\n{}", (0..=MAX_ITEMS).map(|i| format!("T{i} :2024-01-01, 1d")).collect::<Vec<_>>().join("\n"));
     assert!(crate::parse(&budget).is_none());
 }
+
+#[test]
+fn a_task_named_like_a_keyword_is_a_task() {
+    let g = gantt("gantt\ndateFormat YYYY-MM-DD\nsection Real\nsections :2024-01-01, 1d\nexcludes_check :2024-01-02, 1d");
+    assert_eq!(g.sections, ["Real"]);
+    assert_eq!(span_of(&g, "sections").0, day(2024, 1, 1));
+    assert_eq!(span_of(&g, "excludes_check").0, day(2024, 1, 2));
+}

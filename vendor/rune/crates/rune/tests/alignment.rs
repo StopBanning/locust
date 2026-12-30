@@ -11,7 +11,7 @@ fn view(case: &u8, _: &mut Cx<u8>) -> El {
     match case {
         0 => parent.items_end().children(kids()),
         1 => parent.items_center().children(kids()),
-        2 => parent.children([el().key("a").size(20.0, 10.0).self_end(), el().key("b").w(20.0).self_stretch()]),
+        2 => parent.items_start().children([el().key("a").size(20.0, 10.0).self_end(), el().key("b").w(20.0).self_stretch()]),
         3 => parent.justify_center().children(kids()),
         4 => parent.justify_around().children(kids()),
         5 => parent.justify_evenly().children(kids()),

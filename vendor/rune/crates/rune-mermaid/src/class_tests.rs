@@ -68,3 +68,12 @@ fn every_prefix_draws_or_falls_back_without_panicking() {
         false,
     );
 }
+
+#[test]
+fn a_generic_class_reads_at_every_letter_of_its_name() {
+    let src = "classDiagram\nclass Runtime~S~";
+    for end in "classDiagram\n".len()..=src.len() {
+        let _ = crate::parse(&src[..end]);
+    }
+    assert_eq!(cls(src).classes[0].label, "Runtime<S>");
+}

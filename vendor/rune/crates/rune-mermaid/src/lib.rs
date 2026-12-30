@@ -810,6 +810,15 @@ pub(crate) fn word<'a>(l: &'a str, w: &str) -> Option<&'a str> {
     l.strip_prefix(w).filter(|r| r.is_empty() || r.starts_with(char::is_whitespace)).map(str::trim)
 }
 
+/// Whether a `;` right after `before` closes an HTML entity (`&amp;`, `&#38;`). A `#` alone may start a colour
+/// (`fill:#333;`), so only `&` counts.
+fn ends_an_entity(before: &str) -> bool {
+    before.rsplit_once('&').is_some_and(|(_, name)| {
+        matches!(name, "amp" | "lt" | "gt" | "quot" | "apos" | "nbsp")
+            || name.strip_prefix('#').is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric()))
+    })
+}
+
 /// A line split at `;` outside quotes and brackets (and never at an HTML entity's `;`).
 pub(crate) fn statements(line: &str) -> Vec<&str> {
     let mut out = Vec::new();
@@ -831,7 +840,7 @@ pub(crate) fn statements(line: &str) -> Vec<&str> {
             '"' => quoted = true,
             '[' | '(' | '{' => brackets += 1,
             ']' | ')' | '}' => brackets = brackets.saturating_sub(1),
-            ';' if brackets == 0 => {
+            ';' if brackets == 0 && !ends_an_entity(&line[start..i]) => {
                 out.push(&line[start..i]);
                 start = i + 1;
             }

@@ -81,3 +81,9 @@ fn draws_tables_and_feet() {
     let budget = format!("erDiagram\n{}", (0..MAX_ITEMS).map(|i| format!("E{i} ||--o{{ F{i} : r")).collect::<Vec<_>>().join("\n"));
     assert!(crate::parse(&budget).is_none(), "past the bounds stays source");
 }
+
+#[test]
+fn a_wide_space_between_words_separates_them() {
+    let d = er("erDiagram\nA 1 to 1\u{a0}B : has");
+    assert_eq!(ends(&d, 0), ("A", Head::OnlyOne, Line::Solid, Head::OnlyOne, "B"));
+}

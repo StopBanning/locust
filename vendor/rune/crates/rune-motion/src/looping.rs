@@ -314,6 +314,9 @@ mod tests {
             assert_eq!(track.sample_at(4.0, wall, false), c.sample(wall));
             assert_eq!(track.sample_at(4.0, wall, true), c.still);
         }
+        assert!((track.sample_at(4.0, 1.7 * 0.3, false) - 0.2).abs() < 1e-6);
+        assert!((track.sample_at(4.0, 1.7 * 0.4, false) - 0.6).abs() < 1e-6);
+        assert!((track.sample_at(4.0, 1.7 * 0.5, false) - 1.0).abs() < 1e-6);
         assert_eq!(track.frame_interval(), Some(f64::from(1.0 / 30.0_f32)));
     }
     #[test]
@@ -332,9 +335,13 @@ mod tests {
         for i in 0..200 {
             let now = 4.0 + i as f64 * 0.037;
             let before = t.phase(now);
-            t.retime(LoopSpec::rotation(0.2 + (i % 9) as f64 * 0.1), now);
+            let new_period = 0.2 + (i % 9) as f64 * 0.1;
+            t.retime(LoopSpec::rotation(new_period), now);
             assert!((before - t.phase(now)).abs() < 1e-12);
+            let expected_next = (before + 0.037 / new_period).rem_euclid(1.0);
+            assert!((t.phase(now + 0.037) - expected_next).abs() < 1e-12);
             assert_eq!(t.sample(now, false), t.sample(now, false));
+            assert!((t.sample(now, false) - before as f32 * core::f32::consts::TAU).abs() < 1e-5);
         }
         assert_eq!(t.sample(100.0, true), 0.0);
     }
@@ -451,5 +458,7 @@ mod job237_step_clock_tests {
         assert_eq!(curve(&[[0.0,0.0],[0.25,0.0],[0.25,0.5],[0.9,0.5]]).stepped_offset_wake_in(0.0), None);
         assert_eq!(curve(&[[0.0,0.0],[0.25,0.0],[0.25,0.5],[f32::NAN,0.5],[1.0,0.5]]).stepped_offset_wake_in(0.0), None);
         assert_eq!(curve(&[[0.0,0.0],[0.25,0.0],[0.25,0.5],[0.2,0.5],[1.0,0.5]]).stepped_offset_wake_in(0.0), None);
+        assert_eq!(curve(&[[0.0,0.0],[0.25,0.25],[0.25,0.5],[1.0,0.5]]).stepped_offset_wake_in(0.0), None);
+        assert_eq!(curve(&[[0.0,0.0],[0.5,0.8],[1.0,1.0]]).stepped_offset_wake_in(0.0), None);
     }
 }

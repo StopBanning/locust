@@ -555,8 +555,10 @@ mod tests {
         let held = std::hint::black_box(vec![0u8; 1 << 20]);
         assert_eq!(alloc::thread_allocations() - before, 1);
         // Other tests allocate in parallel, so allow slack.
-        assert!(alloc::heap().unwrap().live - live >= (1 << 20) - (256 << 10));
+        let while_held = alloc::heap().unwrap().live;
+        assert!(while_held - live >= (1 << 20) - (256 << 10));
         drop(held);
+        assert!(while_held - alloc::heap().unwrap().live >= (1 << 20) - (256 << 10));
         let quiet = alloc::thread_allocations();
         let _ = std::hint::black_box(1 + 1);
         assert_eq!(alloc::thread_allocations(), quiet);
@@ -715,6 +717,8 @@ mod tests {
         assert!(joined.contains("% CPU over 60s: exited threads 100%"), "{joined}");
         assert!(joined.contains("warning: footprint 1.0 GB") || joined.contains("warning: footprint 1.1 GB"), "{joined}");
         assert_eq!(events.iter().filter(|e| e.kind == Kind::Growth).count(), 2, "{joined}");
+        assert_eq!(events.iter().filter(|e| e.kind == Kind::Cpu).count(), 2, "{joined}");
+        assert_eq!(events.iter().filter(|e| e.kind == Kind::Footprint).count(), 1, "{joined}");
         assert!(events.iter().all(Event::is_warning));
         // Flat and idle: nothing.
         let mut w = Watcher::new(Config { report: None, ..Config::release("t") });

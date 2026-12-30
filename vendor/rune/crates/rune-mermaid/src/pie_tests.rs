@@ -39,3 +39,10 @@ fn draws_percentages_and_a_legend() {
     let budget = format!("pie\n{}", (0..=MAX_ITEMS).map(|i| format!("\"s{i}\" : 1")).collect::<Vec<_>>().join("\n"));
     assert!(crate::parse(&budget).is_none());
 }
+
+#[test]
+fn a_slice_named_like_a_keyword_is_a_slice() {
+    let p = pie("pie\nshowDataFlag : 10");
+    assert!(!p.show_data);
+    assert_eq!(p.slices, [("showDataFlag".to_owned(), 10.0)]);
+}

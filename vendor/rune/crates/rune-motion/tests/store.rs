@@ -93,6 +93,23 @@ fn additive_springs_equal_merged_springs() {
         }
         t += rng.range(0.03, 0.2) as f64;
     }
+    // Verify additive actually stacks distinct curves rather than silently collapsing to merge.
+    let mut mixed_merge = AnimationStore::new();
+    let mut mixed_add = AnimationStore::new();
+    for st in [&mut mixed_merge, &mut mixed_add] {
+        st.set(N, X, 0.0);
+        st.animate(N, X, 100.0, motion::DRIFT);
+        st.set_time(0.1);
+    }
+    mixed_merge.animate(N, X, 200.0, motion::SNAP.merge());
+    mixed_add.animate(N, X, 200.0, motion::SNAP.additive());
+    mixed_merge.tick_at(0.2);
+    mixed_add.tick_at(0.2);
+    let m_val = mixed_merge.get(N, X).unwrap();
+    let a_val = mixed_add.get(N, X).unwrap();
+    let expected_add = motion::DRIFT.sample(0.0, 0.0, 100.0, 0.2).0 + motion::SNAP.sample(0.0, 0.0, 100.0, 0.1).0;
+    assert!((a_val - expected_add).abs() < 1e-2, "additive stacks layers: {a_val} vs {expected_add}");
+    assert!((a_val - m_val).abs() > 1.0, "distinct curves must diverge between additive ({a_val}) and merge ({m_val})");
 }
 
 #[test]
@@ -220,13 +237,22 @@ fn fling_into_a_bound_hands_off_velocity_smoothly() {
     // Find the handoff by walking finely; velocity must stay continuous across it.
     let mut prev = state(&s);
     let mut max_dv: f32 = 0.0;
+    let mut at_019 = (0.0f32, 0.0f32);
+    let mut max_x: f32 = 0.0;
     let dt = 1.0 / 2000.0;
     for k in 1..8000 {
         s.tick_at(k as f64 * dt);
         let cur = (s.get(N, X).unwrap(), s.velocity(N, X).unwrap());
+        if k == 380 {
+            at_019 = cur;
+        }
+        max_x = max_x.max(cur.0);
         max_dv = max_dv.max((cur.1 - prev.1).abs());
         prev = cur;
     }
+    // Coasts to the wall around tau ≈ 0.203 s before handing off to the spring.
+    assert!(at_019.0 < 500.0 && at_019.1 > 1900.0 && at_019.1 < 2200.0, "still coasting at 0.19 s: {at_019:?}");
+    assert!(max_x > 500.0, "velocity carries past the bound on handoff: {max_x}");
     // Decay deceleration is k·v ≈ 6000/s² → 3 per step; the spring's is larger but bounded.
     assert!(max_dv < 60.0, "velocity jumped by {max_dv}");
     assert_eq!(s.get(N, X), Some(500.0));
@@ -239,6 +265,10 @@ fn rubber_band_then_spring_back() {
     assert!(over < 0.0 && over > -120.0 * 0.55);
     s.set(N, X, over);
     s.release(N, X, 0.0, Release::DecayClamped { decay: Decay::IOS_NORMAL, min: 0.0, max: 500.0, spring: motion::GLIDE });
+    s.tick_at(0.05);
+    assert!(s.is_animating(N, X), "springs back over time instead of snapping");
+    let mid = s.get(N, X).unwrap();
+    assert!(over < mid && mid < 0.0, "mid-flight between {over} and 0: {mid}");
     s.tick_at(5.0);
     s.tick_at(5.1);
     assert_eq!(s.get(N, X), Some(0.0));
@@ -266,6 +296,7 @@ fn keyframes_hit_values_and_keep_velocity_through_cubics() {
     let before = at(&mut s, 0.5 - 1e-4).1;
     let after = at(&mut s, 0.5 + 1e-4).1;
     assert!((before - after).abs() < 0.5, "{before} vs {after}");
+    assert!((before - 25.0).abs() < 1.0 && (after - 25.0).abs() < 1.0, "Catmull-Rom tangent through join: {before} vs {after}");
     assert!((at(&mut s, 0.7).0 - 40.0).abs() < 1e-3);
     at(&mut s, 3.0);
     assert_eq!(at(&mut s, 3.1).0, 0.0);
@@ -328,6 +359,7 @@ fn retune_respring_keeps_position_and_velocity() {
     assert!((before.0 - after.0).abs() < 1e-3 && (before.1 - after.1).abs() < 1e-2);
     s.tick_at(0.2 + motion::SNAP.settling_duration(1e-4) as f64 + 0.1);
     assert_eq!(s.get(N, X), Some(100.0));
+    assert_eq!(s.active_len(), 0, "retune recomputes settle schedule for SNAP");
 }
 
 #[test]
@@ -390,4 +422,26 @@ fn node_time_scale_holds_slows_and_resumes_in_place() {
     assert!((s.get(M, X).unwrap() - motion::SETTLE.sample(0.0, 0.0, 100.0, 0.25).0).abs() < 1e-3);
     assert_eq!(s.node_time_scale(N), 0.0);
     assert_eq!(s.node_time_scale(M), 1.0);
+}
+
+#[test]
+fn repeated_cubic_keyframes_come_to_rest() {
+    let mut s = AnimationStore::new();
+    s.set(N, X, 0.0);
+    s.play_keyframes(N, X, &Keyframes::new().cubic(10.0, 0.2).cubic(30.0, 0.2).cubic(20.0, 0.2).repeat(2));
+    s.tick_at(0.6 - 1e-4);
+    assert!(s.velocity(N, X).unwrap() < -40.0, "a round flows into the next: {:?}", s.velocity(N, X));
+    s.tick_at(1.2 - 1e-4);
+    assert!(s.velocity(N, X).unwrap().abs() < 1.0, "the last round ends at rest: {:?}", s.velocity(N, X));
+}
+
+#[test]
+fn a_scaled_nodes_logical_end_stays_put_once_passed() {
+    let mut s = AnimationStore::new();
+    s.set(N, X, 0.0);
+    s.set_node_time_scale(N, 0.5);
+    let id = s.animate(N, X, 1.0, motion::SNAP);
+    let end = s.logical_end(id).unwrap();
+    s.tick_at(end + 1.0);
+    assert!((s.logical_end(id).unwrap() - end).abs() < 1e-6, "{:?} vs {end}", s.logical_end(id));
 }
