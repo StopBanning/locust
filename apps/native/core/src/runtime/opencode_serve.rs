@@ -154,8 +154,12 @@ impl Api {
         }
     }
 }
-/// What a part keeps of each end while its text grows past four times this (262,144 UTF-16 units, the bound it had).
+/// The most of a growing part's new text passed on at once: a partial goes out once this much is new, whatever the pace,
+/// so no one step of a reply is bounded (the record bounds each step at 131,072 UTF-16 units).
 const PART_END: usize = 65_536;
+/// A part's text is held whole, as opencode-serve-run.ts holds it (`held.text += delta`): one cut to its two ends while
+/// it grew made the next partial replace the reply with the cut text, and its middle never reached the record.
+const WHOLE: usize = usize::MAX / 4;
 struct Part {
     kind: String,
     message: String,
@@ -740,15 +744,16 @@ impl Serve {
         if !force
             && p.last
                 .is_some_and(|t| t.elapsed() < Duration::from_millis(120))
+            && p.text.as_str().len().saturating_sub(p.sent.len()) < PART_END
         {
             return;
         }
         p.last = Some(Instant::now());
         p.sent = p.text.as_str().to_owned();
-        // Scrub the whole text so far, once per paced emission (at most one per 120 ms), never only the new end: a key split
+        // Scrub the whole text so far, once per paced emission (at most one per 120 ms, or per PART_END new), never only the new end: a key split
         // across two deltas is found only in the whole, and the normalizer writes the difference to the ledger (review of
         // Soak fixes 1 by the dot, finding 1). The cost is per emission, not per delta, so the reply stays linear in deltas.
-        let clean = super::events::text(p.text.as_str(), 262144);
+        let clean = super::events::text(p.text.as_str(), WHOLE);
         let part = json!({"id":id,"type":"text","text":clean,"messageID":p.message});
         self.push(json!({"type":"text_partial","part":part}));
     }
@@ -897,7 +902,7 @@ impl Serve {
                         kind: String::new(),
                         message: p["messageID"].as_str().unwrap_or("").into(),
                         synthetic: false,
-                        text: HeldText::keeping(PART_END),
+                        text: HeldText::keeping(WHOLE),
                         last: None,
                         sent: String::new(),
                     });
@@ -915,7 +920,7 @@ impl Serve {
                         kind: String::new(),
                         message: String::new(),
                         synthetic: false,
-                        text: HeldText::keeping(PART_END),
+                        text: HeldText::keeping(WHOLE),
                         last: None,
                         sent: String::new(),
                     });
@@ -925,7 +930,7 @@ impl Serve {
                     if let Some(s) = part["text"].as_str()
                         && s.len() >= held.text.as_str().len()
                     {
-                        held.text.set(&super::events::text(s, 262144));
+                        held.text.set(&super::events::text(s, WHOLE));
                     }
                 }
                 let assistant = part["messageID"]
@@ -964,6 +969,15 @@ impl Serve {
                     "reasoning" if assistant => "reasoning_start",
                     _ => return Ok(()),
                 };
+                // What grew since the last paced partial of a streamed reply goes out before the finished text replaces it:
+                // the record keeps every piece in order, and the finished text, bounded to its two ends, is not the only
+                // place its last words are. A reply that never streamed arrives whole, as before.
+                if record == "text"
+                    && let Some(id) = part["id"].as_str()
+                    && self.parts.get(id).is_some_and(|p| p.last.is_some())
+                {
+                    self.partial(id, true);
+                }
                 let signature = part["id"]
                     .as_str()
                     .map(str::to_owned)
