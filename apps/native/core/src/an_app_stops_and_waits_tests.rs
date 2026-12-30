@@ -70,6 +70,7 @@ fn says_it_is_still_working_once_the_wait_runs_out_never_longer_than_the_limit()
     let tools = answering(u64::MAX);
     assert!(tools.call("read_reply", &json!({"conversation_id": "mission_1", "wait_seconds": 600})).text.starts_with("Still working"));
     assert_eq!(*tools.locust.pauses.lock().unwrap(), crate::door_tools::WAIT_LIMIT_S * 2);
+    assert_eq!(*tools.locust.pauses.lock().unwrap(), 40, "twenty seconds at two pauses per second");
 }
 
 #[test]
@@ -97,4 +98,8 @@ fn is_not_offered_by_a_server_without_the_windows_stop_and_the_windows_stop_is_w
     assert!(window.contains("s.stopping.request(key, |id| {") && window.contains("stop_press_ui::stop_by_id(true, &id)"), "the window's Stop names the run it drew");
     assert!(press.contains("let api = locust_core::engine_api::api();") && press.contains("return api.stop(id);"), "and it is the engine's too");
     assert!(Tools::new(Fake::default()).call("stop_turn", &json!({})).is_error, "stop_turn is offered, and asks for an id");
+    assert_eq!(
+        Tools::new(Fake::default()).call("stop_turn", &json!({})).text,
+        "Give a conversation id returned by start_conversation."
+    );
 }

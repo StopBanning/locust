@@ -84,6 +84,24 @@ fn a_unicode_escape_at_the_cut_is_dropped_whole() {
     assert_eq!(parsed["is_error"], false);
 }
 
+// Rust's own: an emoji is written as two escapes, and one without the other does not read as JSON.
+#[test]
+fn a_pair_of_escapes_at_the_cut_is_dropped_whole_and_kept_whole_before_it() {
+    for (before, kept) in [(64 * 1024 - 6, false), (64 * 1024 - 12, true)] {
+        let head = "x".repeat(before);
+        let line = format!(r#"{{"type":"result","result":"{head}\ud83d\ude00y","is_error":false}}"#);
+        let parsed: Value = serde_json::from_str(&received(&line)).unwrap();
+        let expected = if kept { format!("{head}😀") } else { head };
+        assert!(parsed["result"].as_str() == Some(expected.as_str()), "{before}");
+        assert_eq!(parsed["is_error"], false);
+    }
+    // Half a pair on its own passes through as it came, with what follows it.
+    for tail in [r"\ud83dz", r"\ud83d\nz", r"\ud83d"] {
+        let line = format!(r#"{{"type":"result","result":"{}{tail}","is_error":false}}"#, "x".repeat(80));
+        assert_eq!(received(&line), line);
+    }
+}
+
 // The same, through the driver's own reader: a Cursor process that sends a 9 MiB answer in its result, no line end.
 #[test]
 fn a_cursor_run_with_a_result_past_the_line_limit_still_completes() {

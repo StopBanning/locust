@@ -312,7 +312,7 @@ impl Parser {
     fn ensure_class(&mut self, raw: &str) -> Option<usize> {
         let (id, generic) = match raw.find('~') {
             _ if backticked(raw).is_some() => (raw, None),
-            Some(at) if raw.ends_with('~') && at > 0 => (&raw[..at], Some(&raw[at + 1..raw.len() - 1])),
+            Some(at) if raw.ends_with('~') && at > 0 && at + 1 < raw.len() => (&raw[..at], Some(&raw[at + 1..raw.len() - 1])),
             _ => (raw, None),
         };
         let id = match backticked(id) {

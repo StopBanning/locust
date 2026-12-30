@@ -78,19 +78,30 @@ fn number_keys_only_off_a_text_field_and_a_letter_goes_to_the_chat_box() {
     // With a modifier held it is a shortcut, not an answer.
     let mut s = asked();
     assert!(!handle_key(&mut s, &KeyEvent { key: Key::Text("1".into()), mods: rune::Mods { cmd: true, ..Default::default() } }, &mut tx));
+    // Off a text field, a number key in range answers the card.
+    let mut s = asked();
+    s.route_can_run = false;
+    assert!(handle_key(&mut s, &key("1"), &mut tx));
+    assert_eq!(s.draft.text, "Keep notes.md (the newer one). Continue with that.");
+    assert!(s.composer_note.is_some());
 }
 
 // case: takes the focus itself, so no option looks chosen before anyone chooses
 #[test]
 fn no_option_looks_chosen_before_anyone_chooses() {
     let els = drawn(asked());
-    assert!(els.iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("decision-option-"))).all(|e| !e.focused));
+    let options: Vec<_> = els.iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("decision-option-"))).collect();
+    assert_eq!(options.len(), 2);
+    assert!(options.iter().all(|e| !e.focused));
+    assert!(els.iter().any(|e| e.key.as_deref() == Some("decision-card") && e.focused));
 }
 
 // case: draws each number as a key, and sits raised but never amber
 #[test]
 fn each_number_is_a_key_and_the_card_is_raised_never_amber() {
-    let els = drawn(asked());
+    let mut rt = rune::Runtime::new(asked(), |s, _| col().w(700.0).child(card(s, &Palette::new(true)).expect("a decision card")), (800.0, 600.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    let els = rt.elements();
     let l = crate::look::controls::Look::new(true);
     let one = els.iter().position(|e| e.text.as_deref() == Some("1")).unwrap();
     let badge = &els[els[one].parent.expect("the key around the number")];
@@ -98,7 +109,9 @@ fn each_number_is_a_key_and_the_card_is_raised_never_amber() {
     let card = els.iter().find(|e| e.key.as_deref() == Some("decision-card")).unwrap();
     assert_eq!(card.fill, l.c("bg-pending"));
     assert_ne!(card.fill, l.c("amber-tint"));
-    assert!(!l.t.shadows("shadow-pending").is_empty(), "the pending shadow is read from tokens.css");
+    let shadows = l.t.shadows("shadow-pending");
+    assert!(!shadows.is_empty(), "the pending shadow is read from tokens.css");
+    assert_eq!(rt.presented_pose("decision-card").expect("decision-card pose").shadows(), shadows.as_slice());
 }
 
 // DecisionCard.tsx:56–63,78–85: the card itself takes idle focus, not a choice.

@@ -2076,7 +2076,7 @@ fn start_shutdown(limit: Duration, stop_chat: bool) {
             let mut local = HashMap::new();
             for (key, flag) in m.iter() {
                 if !cloud.as_ref().is_some_and(|cloud| cloud.contains(&(Arc::as_ptr(flag) as usize))) {
-                    flag.store(true, Ordering::Relaxed);
+                    flag.store(true, Ordering::Release);
                     local.insert(key.clone(), flag.clone());
                 }
             }
@@ -3066,6 +3066,8 @@ pub struct Origin {
     pub allow_cut_off: bool,
     pub cloud_queue: bool,
     pub cloud_after: Option<String>,
+    /// The person chose Cloud for a new conversation with a Codex model: it works in Codex Cloud, never here.
+    pub codex_cloud: bool,
     /// The files the person picked for this message, by the names the composer holds. Only these may be copied from
     /// outside the project for a turn on another computer.
     pub picked_files: Vec<String>,
@@ -3720,6 +3722,10 @@ pub fn send_cloud(job: Send, origin: Origin) -> Result<Started, crate::cloud_tur
 #[cfg(unix)]
 #[path = "native/cloud_native.rs"]
 mod cloud_native;
+#[path = "native/codex_cloud_turn.rs"]
+pub(crate) mod codex_cloud_turn;
+/// Whether a Codex Cloud task can be a conversation here: Locust has to be able to read it back.
+pub use codex_cloud_turn::CAN_FOLLOW as CODEX_CLOUD_CHATS;
 
 fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_handoff::Reservation>, cloud_error: Option<&mut Option<crate::cloud_turn_dispatch::CloudDispatchError>>, checkpoint_resume:Option<&ResumePrepared>, panel_prompt: bool) -> Result<Started, String> {
     let cloud = cloud_error.is_some();
@@ -3957,6 +3963,9 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
                 .map_err(|failure| { *error = Some(failure); "Cloud start was refused.".into() });
         }
         return Err("Cloud is not available in this window.".into());
+    }
+    if codex_cloud_turn::wanted(&job, &origin, runtime_name) {
+        return codex_cloud_turn::send(job, origin, store, mode, clock, effective_account, conversation_route.as_ref().map(|(tip, _)| tip.as_str()));
     }
     // codex-mission.ts: whether the runtime is ready is asked before anything is recorded or started, and a start on
     // one that is not says which kind of not ready.
@@ -6241,7 +6250,9 @@ fn drive_loop(
             return DriveEnd::Unknown;
         }
         pass_on_denials(runtime, channel, mission_id);
-        if !stopped && flag.load(Ordering::Relaxed) {
+        // Closing Locust raises every turn's flag too, after `closing`: that is not the person's Stop, which ends a cloud
+        // task where it runs.
+        if !stopped && flag.load(Ordering::Acquire) && !closing.is_some_and(|closing| closing.load(Ordering::Acquire)) {
             stopped = true;
             let _ = runtime.stop();
         }

@@ -41,15 +41,41 @@ fn a_folded_tool_row_says_its_words_then_the_arrow() {
 
 #[test]
 fn a_folded_tool_row_answers_the_pointer() {
-    let mut rt = thread();
-    let (_, _, line) = fold(&rt);
+    let _families = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    let mut s = State::default();
+    crate::scenes::ledger_transcript_scene(&mut s);
+    let mut rt = rune::Runtime::with_text(
+        s, |s, cx| crate::view(s, cx), (1215.0, 800.0), rune::Env::new(true, 1.0),
+        rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES),
+    );
+    rt.frame(0.0);
+    rt.frame(0.016);
+    let l = crate::look::controls::Look::new(true);
+    let matches_ink = |got: [f32; 4], want: rune::Color| {
+        [want.premul(1.0), want.premul_srgb(1.0)].iter()
+            .any(|c| got.iter().zip(c).all(|(a, b)| (a - b).abs() < 0.02))
+    };
+    let word_glyphs = |rt: &rune::Runtime<State>, r: [f32; 4]| -> Vec<[f32; 4]> {
+        rt.instances.iter().filter_map(|g| {
+            let cx = g.rect[0] + g.rect[2] * 0.5;
+            let cy = g.rect[1] + g.rect[3] * 0.5;
+            (g.params[1] == rune::render::KIND_GLYPH
+                && cx >= r[0] && cx <= r[0] + r[2]
+                && cy >= r[1] && cy <= r[1] + r[3]).then_some(g.fill)
+        }).collect()
+    };
+    let (words, _, line) = fold(&rt);
     assert_eq!(line.hover, 0.0, "nothing lit at rest");
+    let before = word_glyphs(&rt, words.rect);
+    assert!(!before.is_empty(), "folded row paints its words");
+    assert!(before.iter().all(|&g| matches_ink(g, l.c("text-muted"))), "resting words are text-muted: {:?}", before[0]);
     rt.pointer_move(line.rect[0] + line.rect[2] / 2.0, line.rect[1] + line.rect[3] / 2.0);
     for t in 1..20 {
         rt.frame(0.016 + t as f64 * 0.016);
     }
-    let (_, _, line) = fold(&rt);
-    // The line is a hover group, so its words and arrow take the secondary ink under the pointer (`group_color`;
-    // the elements list reports the resting ink, so the lit colour is proven by the pointer picture).
+    let (words, _, line) = fold(&rt);
     assert!(line.hover > 0.5, "the line is hovered under the pointer: {}", line.hover);
+    let after = word_glyphs(&rt, words.rect);
+    assert!(!after.is_empty(), "hovered folded row paints its words");
+    assert!(after.iter().all(|&g| matches_ink(g, l.c("text-secondary"))), "hovered words brighten to text-secondary: {:?}", after[0]);
 }

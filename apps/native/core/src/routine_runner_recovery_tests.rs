@@ -467,7 +467,7 @@ fn a_run_in_electron_during_a_keep_is_not_kept_in_place_of_what_was_shown() {
     })));
     let copies = crate::routine_copy::RoutineCopies::in_store(&f.store);
     let refused = settle_exact(&f.store, &copies, &f.id, &staged, Settle::Keep).unwrap_err();
-    assert!(refused.contains("A later run took this copy"), "{refused}");
+    assert!(refused.contains("This copy changed just now"), "{refused}");
     assert!(!f.root.join("project/first.txt").exists());
     assert_eq!(f.read()["staged"], staged);
 }

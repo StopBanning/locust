@@ -61,12 +61,13 @@ fn lists_what_was_forgotten_with_restore() {
     assert!(said.contains("Recently forgotten"), "{said}");
     assert!(said.contains("The API is on port 3000."), "{said}");
     assert!(said.contains("Restore"), "{said}");
-    let _ = presses;
+    assert!(presses.iter().any(|label| label == "Restore"), "Restore should be a button: {presses:?}");
 }
 
 #[test]
 fn recently_forgotten_is_not_drawn_when_nothing_was_forgotten() {
     let (said, _) = drawn(json!({"memories": [], "forgotten": []}));
+    assert!(said.contains("Memory") && said.contains("About you"), "{said}");
     assert!(!said.contains("Recently forgotten"));
 }
 
@@ -86,5 +87,6 @@ fn shows_what_a_rewritten_memory_said_before() {
 #[test]
 fn shows_nothing_extra_for_a_memory_never_changed() {
     let (said, _) = drawn(json!({"memories": [kept_memory(json!({}))], "forgotten": []}));
+    assert!(said.contains("Orb suite: 31/31 passing."), "{said}");
     assert!(!said.contains("Was: "));
 }

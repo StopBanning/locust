@@ -162,10 +162,44 @@ pub(crate) fn starting(s: &State) -> bool {
     s.cloud.codex.starting
 }
 
+/// Cloud is on with a Codex model, and this Codex can say what its task does while it works: the send goes as any other
+/// does, and the task is a conversation. An older Codex only starts one (`send` below).
+pub(crate) fn as_a_chat(s: &State) -> bool {
+    s.cloud.codex.on && codex_picked(s) && can_be_a_chat(s)
+}
+
+/// A task sent to Codex Cloud from here would be a conversation, on the model picked.
+pub(crate) fn can_be_a_chat(s: &State) -> bool {
+    locust_core::native::CODEX_CLOUD_CHATS && s.engine == Some(crate::Kind::Native)
+        && s.cloud.codex.make.is_none() && s.cloud.codex.legacy_cloud != Some(true)
+}
+
+/// What the mode chip says of a chat in Codex Cloud, and why it says no mode.
+pub(crate) const CHIP: &str = "Codex Cloud";
+pub(crate) const CHIP_TIP: &str = "This chat works in Codex Cloud, on your GitHub repository. Codex Cloud decides what it may do, and your files here don't change.";
+pub(crate) const NO_MODE_HERE: &str = "Codex Cloud decides what this chat may do, so there is no mode to pick here.";
+
+/// What is sent from the box goes to Codex Cloud and stays a chat: no mode of Locust's reaches it there.
+pub(crate) fn in_codex_cloud(s: &State) -> bool {
+    codex_picked(s) && (as_a_chat(s) || on_a_cloud_chat(s))
+}
+
+/// The conversation on screen works in Codex Cloud already, so what is sent there goes on with it. Home and the Board
+/// keep the last conversation behind them, and a send from there is not for it.
+fn on_a_cloud_chat(s: &State) -> bool {
+    crate::page_shown(s) == crate::pages::Page::Conversation && s.ledger.as_ref().and_then(|pane| pane.snapshot.turn_metas.iter().find(|m| m.mission_id == pane.snapshot.tip))
+        .is_some_and(|m| m.codex_cloud)
+}
+
+/// The box's send starts a conversation of its own, whatever is on screen: Codex Cloud cannot take up one from here.
+pub(crate) fn starts_its_own_chat(s: &State) -> bool {
+    as_a_chat(s) && !on_a_cloud_chat(s)
+}
+
 /// A send with Cloud on and a Codex model picked starts a Codex Cloud task instead of a turn (`App.tsx` `startCloudTask`).
 /// True when this branch handled the send (started or refused); a refusal is shown over the box and keeps the draft.
 pub(crate) fn send(s: &mut State, typed: &str) -> bool {
-    if !s.cloud.codex.on || !codex_picked(s) {
+    if !s.cloud.codex.on || !codex_picked(s) || as_a_chat(s) {
         return false;
     }
     if s.cloud.codex.starting {

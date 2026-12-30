@@ -160,3 +160,12 @@ fn a_class_name_in_backticks_may_hold_spaces_and_signs() {
     assert_eq!((c.edges.len(), c.edges[0].end), (1, Head::Arrow));
     assert_eq!(c.classes[1].fields, ["+int wheels"]);
 }
+
+#[test]
+fn a_generic_class_reads_at_every_letter_of_its_name() {
+    let src = "classDiagram\nclass Runtime~S~";
+    for end in "classDiagram\n".len()..=src.len() {
+        let _ = crate::parse(&src[..end]);
+    }
+    assert_eq!(cls(src).classes[0].label, "Runtime<S>");
+}

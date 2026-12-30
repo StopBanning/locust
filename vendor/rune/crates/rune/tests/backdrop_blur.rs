@@ -131,7 +131,7 @@ fn two_bars_each_blur_their_own_backdrop() {
 
 #[test]
 fn bars_past_the_cap_draw_only_their_fill() {
-    let bars = (0..rune::MAX_BACKDROP_BLURS + 1).map(|i| Bar { rect: [i as f32 * 40.0, 30.0, 36.0, 60.0], ..BAR }).collect();
+    let bars = (0..rune::MAX_BACKDROP_BLURS + 1).map(|i| Bar { rect: [i as f32 * 40.0, 30.0, 36.0, 60.0], fill: BLUE.alpha(0.2), ..BAR }).collect();
     let gpu = Gpu::headless();
     let mut rt = Runtime::new(Scene { bars, blur: true }, wide_stripes, (WIDE, 120.0), Env::new(false, 1.0));
     rt.frame(0.0);
@@ -145,6 +145,8 @@ fn bars_past_the_cap_draw_only_their_fill() {
     assert!(spread(&px, width, 60, last + 8, last + 28) <= 12, "the last bar with room blurs: {}", spread(&px, width, 60, last + 8, last + 28));
     let past = width - 40;
     assert!(spread(&px, width, 60, past + 8, past + 28) > 200, "the last bar shows what is under it");
+    let p = at(&px, width, past + 9, 60);
+    assert!(p[2] > p[0] + 80, "the past-cap bar still draws its fill: {p:?}");
 }
 
 #[test]
@@ -262,6 +264,8 @@ fn inside_a_layer_the_blur_reads_the_layer() {
     assert!(rt.instances.iter().any(|i| i.params[1] == KIND_LAYER), "the group is a layer");
     let px = pixels(&gpu, &mut rt, (200, 120));
     assert!(spread(&px, 200, 60, 60, 140) <= 3, "blurred inside: {}", spread(&px, 200, 60, 60, 140));
+    let mid = at(&px, 200, 100, 60)[0] as i32;
+    assert!((mid - 225).abs() <= 8, "blurred layer stripes over white, got {mid}");
     assert!(spread(&px, 200, 10, 60, 140) > 60, "faded stripes outside");
 }
 
@@ -297,6 +301,8 @@ fn over_a_see_through_ground_the_blur_replaces_what_is_behind() {
     let alpha_spread = alphas.iter().max().unwrap() - alphas.iter().min().unwrap();
     assert!(spread(&px, 200, 60, 60, 140) <= 3 && alpha_spread <= 3,
         "the sharp stripes show through the blur: red spread {}, alpha spread {alpha_spread}", spread(&px, 200, 60, 60, 140));
+    let mid = at(&px, 200, 100, 60);
+    assert!((mid[0] as i32 - 188).abs() <= 8 && (mid[3] as i32 - 128).abs() <= 8, "blurred translucent stripes, got {mid:?}");
     // Outside the bar, untouched: a clear stripe stays clear, a white one white.
     assert_eq!(at(&px, 200, 2, 10)[3], 0);
     assert_eq!(at(&px, 200, 6, 10), [255, 255, 255, 255]);

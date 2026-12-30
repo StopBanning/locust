@@ -152,7 +152,9 @@ fn reply(result: &ToolResult) -> Value {
 // case: continues on the carried runtime and model with its account and effort, and reports the actual folder
 #[test]
 fn a_follow_up_continues_on_the_carried_route_with_its_account_and_effort_and_reports_the_actual_folder() {
-    let tools = Tools::new(fixture());
+    let fake = fixture();
+    fake.turns.lock().unwrap().get_mut("tip").unwrap().cwd = Some("/work/previous".into());
+    let tools = Tools::new(fake);
     let result = tools.call("send_message", &json!({"conversation_id": "root", "message": "Continue."}));
     let sent = reply(&result);
     let started = tools.locust.started.lock().unwrap();
@@ -282,13 +284,21 @@ fn keeps_readable_text_beside_machine_status_for_working_approval_done_failed_an
         ("run.cancelled", false, false, "stopped", false),
     ] {
         let ended = if end == "run.failed" { crash() } else { json!({"type": end, "payload": {}}) };
-        tools.locust.turns.lock().unwrap().get_mut("tip").unwrap().events = vec![ended];
+        let events = if end == "run.completed" {
+            vec![json!({"type": "message.delta", "payload": {"itemId": "reply", "text": "The check passed.", "final": true}}), ended]
+        } else {
+            vec![ended]
+        };
+        tools.locust.turns.lock().unwrap().get_mut("tip").unwrap().events = events;
         for (set, on) in [(&tools.locust.live, live), (&tools.locust.waiting, waiting)] {
             let mut set = set.lock().unwrap();
             if on { set.insert("tip".into()) } else { set.remove("tip") };
         }
         let result = tools.call("read_reply", &json!({"conversation_id": "root"}));
         assert!(!result.text.is_empty(), "{status}");
+        if status == "done" {
+            assert_eq!(result.text, "The check passed.");
+        }
         assert_eq!(
             result.structured,
             Some(json!({"status": status, "message": result.text, "runtime": "cursor", "model": "grok", "folder": "/work/conversation", "can_carry_on": carry})),

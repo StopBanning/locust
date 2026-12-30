@@ -262,3 +262,11 @@ fn a_participants_metadata_and_its_alias_both_read() {
         ]
     );
 }
+
+#[test]
+fn a_message_to_oneself_takes_a_number() {
+    let s = seq("sequenceDiagram\n  autonumber\n  A->>B: ask\n  B->>B: think\n  B->>A: answer");
+    let scene = draw(&s, &DiagramStyle::neutral(false)).unwrap();
+    let numbers: Vec<&str> = scene.labels.iter().map(|l| l.text.as_str()).filter(|t| t.parse::<u32>().is_ok()).collect();
+    assert_eq!(numbers, ["1", "2", "3"]);
+}

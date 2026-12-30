@@ -47,6 +47,7 @@ fn does_not_carry_a_files_text_for_a_read_which_claude_code_never_shows() {
 fn scrubs_a_key_in_the_output() {
     let output = completed(&claude_call("Bash", json!("token=sk-abcdefghijklmnopqrstuv"))).payload["output"].as_str().unwrap_or_default().to_owned();
     assert!(!output.contains("sk-abcdefghijklmnopqrstuv"), "{output}");
+    assert!(output.contains("token=") && output.contains("[redacted]"), "{output}");
 }
 
 // Claude: thinking, timed

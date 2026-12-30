@@ -215,7 +215,7 @@ fn run_cloud_exec(
     Ok(Ran::new(status.code().unwrap_or(-1), "", String::from_utf8_lossy(&stderr)))
 }
 
-fn installed_cli(path: &Path, cwd: &Path) -> Option<CloudCli> {
+pub(crate) fn installed_cli(path: &Path, cwd: &Path) -> Option<CloudCli> {
     #[derive(PartialEq, Eq)]
     struct Executable {
         modified: SystemTime,
@@ -294,6 +294,19 @@ impl<'a> CloudTaskService<'a> {
 
     pub fn supports_legacy_cloud(&self, cwd: &Path) -> bool {
         (self.cli)(cwd) == Some(CloudCli::Legacy)
+    }
+
+    /// Only this computer's list of tasks, and where a folder is on GitHub: nothing here runs Codex.
+    pub(crate) fn rows_of(store: &crate::store::Store) -> CloudTaskService<'static> {
+        CloudTaskService::from_runners(store_path_of(store), |_, _| Err("Codex is not run from here.".into()), git_here)
+    }
+
+    pub(crate) fn remember(&self, task: &CloudTask) -> Result<(), String> {
+        self.save(task)
+    }
+
+    pub(crate) fn row(&self, task_id: &str) -> Option<CloudTask> {
+        self.find(task_id)
     }
 
     pub fn with_ready(mut self, ready: impl Fn() -> bool + 'a) -> Self {
@@ -472,6 +485,55 @@ impl<'a> CloudTaskService<'a> {
         self.start_with_receipt(input, |_, _| {})
     }
 
+    /// A task as the list keeps it, before Codex has named it, and what the cloud will not have of this folder.
+    pub(crate) fn new_row(&self, folder: &Path, prompt: &str) -> Result<(CloudTask, Vec<String>), String> {
+        let where_gh = folder_on_github(folder, &*self.git);
+        let Some(repo) = where_gh.repo else {
+            return Err("A cloud task works on a GitHub repository, and this folder has none. Push it to GitHub first, or send it here instead.".into());
+        };
+
+        let mut notes = Vec::new();
+        if let Some(unpushed) = where_gh.unpushed
+            && unpushed > 0
+        {
+            let branch = where_gh.branch.as_deref().unwrap_or("this branch");
+            let (noun, verb, pron) = if unpushed == 1 {
+                ("commit", "is", "it")
+            } else {
+                ("commits", "are", "them")
+            };
+            notes.push(format!(
+                "{unpushed} {noun} on {branch} {verb} not on GitHub, so the cloud works without {pron}."
+            ));
+        }
+        if where_gh.dirty {
+            notes.push(
+                "Uncommitted changes in this folder stay here: the cloud works from what GitHub has."
+                    .into(),
+            );
+        }
+
+        Ok((CloudTask {
+            task_id: String::new(),
+            url: String::new(),
+            runtime: "codex".into(),
+            repo,
+            branch: where_gh.branch,
+            prompt: prompt.to_owned(),
+            folder: folder.to_string_lossy().into_owned(),
+            created_at: (self.now)(),
+            teammate_id: None,
+            status: CloudStatus {
+                state: CloudState::Pending,
+                title: None,
+                added: None,
+                removed: None,
+                files: None,
+            },
+            applied_at: None,
+        }, notes))
+    }
+
     pub fn start_with_receipt(
         &self,
         input: CloudStartInput,
@@ -505,59 +567,16 @@ impl<'a> CloudTaskService<'a> {
             };
         }
         let folder_path = Path::new(&input.folder);
-        let where_gh = folder_on_github(folder_path, &*self.git);
-        let Some(repo) = where_gh.repo else {
-            return CloudStartResult::Err {
-                message: "A cloud task works on a GitHub repository, and this folder has none. Push it to GitHub first, or send it here instead.".into(),
-                no_environment: None,
-            };
+        let (mut task, mut notes) = match self.new_row(folder_path, &prompt) {
+            Ok(made) => made,
+            Err(message) => return CloudStartResult::Err { message, no_environment: None },
         };
-
-        let mut notes = Vec::new();
-        if let Some(unpushed) = where_gh.unpushed
-            && unpushed > 0
-        {
-            let branch = where_gh.branch.as_deref().unwrap_or("this branch");
-            let (noun, verb, pron) = if unpushed == 1 {
-                ("commit", "is", "it")
-            } else {
-                ("commits", "are", "them")
-            };
-            notes.push(format!(
-                "{unpushed} {noun} on {branch} {verb} not on GitHub, so the cloud works without {pron}."
-            ));
-        }
-        if where_gh.dirty {
-            notes.push(
-                "Uncommitted changes in this folder stay here: the cloud works from what GitHub has."
-                    .into(),
-            );
-        }
-
+        task.teammate_id = input.teammate_id;
         let Some(cli) = (self.cli)(folder_path) else {
             return CloudStartResult::Err {
                 message: "Locust could not check the installed Codex CLI version.".into(),
                 no_environment: None,
             };
-        };
-        let mut task = CloudTask {
-            task_id: String::new(),
-            url: String::new(),
-            runtime: "codex".into(),
-            repo,
-            branch: where_gh.branch,
-            prompt,
-            folder: input.folder,
-            created_at: (self.now)(),
-            teammate_id: input.teammate_id,
-            status: CloudStatus {
-                state: CloudState::Pending,
-                title: None,
-                added: None,
-                removed: None,
-                files: None,
-            },
-            applied_at: None,
         };
         match cli {
             CloudCli::Exec => return self.start_exec(task, notes, on_receipt),
@@ -626,7 +645,8 @@ impl<'a> CloudTaskService<'a> {
                 }
                 on_receipt(&task, &notes);
             }
-            Some(CloudExecEvent::Finished(finished)) if !task.task_id.is_empty() => state = finished,
+            Some(CloudExecEvent::Finished) if !task.task_id.is_empty() => state = CloudState::Ready,
+            Some(CloudExecEvent::Failed(_)) if !task.task_id.is_empty() => state = CloudState::Failed,
             _ => {}
         };
         let ran = if let Some(run) = &self.exec {

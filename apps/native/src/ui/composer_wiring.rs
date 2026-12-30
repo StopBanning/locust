@@ -742,6 +742,9 @@ pub(super) fn run_slash_command(s: &mut State, command: &composer::SlashCommand)
             if !locust_core::org_policy::mode_allowed(Some(&locust_core::org_policy::current()), mode) {
                 return;
             }
+            if crate::cloud_tasks::in_codex_cloud(s) {
+                s.composer_note = Some(crate::cloud_tasks::NO_MODE_HERE.into());
+            }
             pick_composer_mode(s, (*mode).to_owned());
             s.draft.clear();
         }
@@ -1324,7 +1327,7 @@ pub(super) fn submit_composer(s: &mut State, tx: &mut Tx, send_now: bool) {
         return;
     }
     let here_is_running = queue_on_screen_running(s);
-    if composer_queue_waiting(s) {
+    if !crate::cloud_tasks::starts_its_own_chat(s) && composer_queue_waiting(s) {
         // Queued, it would go as a plain follow-up and start nothing again.
         if crate::edit_message::for_send(s).is_some() {
             s.composer_note = Some("Not sent: another turn is running here. Send your edit when it ends.".into());

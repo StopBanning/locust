@@ -179,6 +179,18 @@ impl Process {
         }
         Ok(None)
     }
+    /// Ctrl-C, once, to the program itself: it passes it on to its own, and a second one could end it before it has done
+    /// what it does on the first. False where there is no such thing to send, or nobody to send it to.
+    pub fn interrupt_once(&mut self) -> bool {
+        if !matches!(self.exited(), Ok(None)) {
+            return false;
+        }
+        #[cfg(unix)]
+        // SAFETY: a plain signal to a child that has not been waited for, so its number is still its own.
+        return unsafe { libc::kill(self.child.id() as i32, libc::SIGINT) == 0 };
+        #[cfg(not(unix))]
+        false
+    }
     pub fn stop(&mut self) -> bool {
         let _g = crate::invariants::gate(&self.lock);
         self.closed.store(true, Ordering::Relaxed);

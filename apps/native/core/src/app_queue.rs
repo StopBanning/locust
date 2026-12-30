@@ -143,8 +143,10 @@ pub struct AppQueue {
 static WRITING: Mutex<()> = Mutex::new(());
 static ACTIVE: Mutex<std::collections::BTreeSet<String>> = Mutex::new(std::collections::BTreeSet::new());
 
-fn encode(rows: &[Entry]) -> String {
-    json!({"schemaVersion": 1, "rows": rows.iter().map(Entry::to_json).collect::<Vec<_>>()}).to_string()
+/// `unread` are the rows this Locust could not read. They stay in the file as they were: somebody's message is in there.
+fn encode(rows: &[Entry], unread: &[Value]) -> String {
+    let all: Vec<Value> = rows.iter().map(Entry::to_json).chain(unread.iter().cloned()).collect();
+    json!({"schemaVersion": 1, "rows": all}).to_string()
 }
 
 impl AppQueue {
@@ -160,30 +162,40 @@ impl AppQueue {
     }
 
     fn read(&self) -> Result<Vec<Entry>, String> {
+        self.read_all().map(|(rows, _)| rows)
+    }
+
+    /// The rows, and those that could not be read, as they stand in the file.
+    fn read_all(&self) -> Result<(Vec<Entry>, Vec<Value>), String> {
         let meta = match std::fs::metadata(&self.path) {
             Ok(m) => m,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((Vec::new(), Vec::new())),
             Err(e) => return Err(e.to_string()),
         };
         if meta.len() > MOST_BYTES {
             return Err("The app queue is too large.".into());
         }
         let text = std::fs::read_to_string(&self.path).map_err(|e| e.to_string())?;
-        let v: Value = serde_json::from_str(&text)
+        let mut v: Value = serde_json::from_str(&text)
             .map_err(|_| "The app queue file is damaged; it was kept.".to_string())?;
-        if v["schemaVersion"] != 1 || !v["rows"].is_array() {
+        if v["schemaVersion"] != 1 {
             return Err("The app queue file is damaged; it was kept.".into());
         }
-        Ok(v["rows"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Entry::from_json)
-            .collect())
+        let Value::Array(all) = v["rows"].take() else {
+            return Err("The app queue file is damaged; it was kept.".into());
+        };
+        let (mut rows, mut unread) = (Vec::new(), Vec::new());
+        for value in all {
+            match Entry::from_json(&value) {
+                Some(entry) => rows.push(entry),
+                None => unread.push(value),
+            }
+        }
+        Ok((rows, unread))
     }
 
-    fn write(&self, rows: &[Entry]) -> Result<(), String> {
-        let text = encode(rows);
+    fn write(&self, rows: &[Entry], unread: &[Value]) -> Result<(), String> {
+        let text = encode(rows, unread);
         if text.len() as u64 > MOST_BYTES {
             return Err("The app queue is too large.".into());
         }
@@ -217,10 +229,10 @@ impl AppQueue {
         let _one = crate::invariants::gate(&WRITING);
         // The engine takes a row while the window discards one: two programs, one file.
         let _alone = crate::shared_write::hold(self.path.parent().ok_or("no folder")?, FILE)?;
-        let mut rows = self.read()?;
+        let (mut rows, unread) = self.read_all()?;
         let (changed, answer) = edit(&mut rows);
         if changed {
-            self.write(&rows)?;
+            self.write(&rows, &unread)?;
         }
         Ok(answer)
     }
@@ -292,7 +304,7 @@ impl AppQueue {
             };
             rows.push(Entry { row, claim_id: None });
             let reserving = rows.iter().filter(|entry| entry.row.held.is_none() || entry.claim_id.is_some()).count();
-            if encode(rows).len() + reserving * DISPATCH_SPACE > MAX_BYTES as usize {
+            if encode(rows, &[]).len() + reserving * DISPATCH_SPACE > MAX_BYTES as usize {
                 return (false, Err("The app queue is too large.".into()));
             }
             (true, Ok((place(rows, &id), true)))

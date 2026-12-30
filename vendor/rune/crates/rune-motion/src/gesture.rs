@@ -133,12 +133,15 @@ mod tests {
     fn projection_matches_uikit() {
         // 1000 pt/s at the normal rate coasts 499 pt.
         assert!((project(0.0, 1000.0, deceleration::NORMAL) - 499.0).abs() < 0.01);
+        assert!((project(120.0, 1000.0, deceleration::NORMAL) - 619.0).abs() < 0.01);
     }
 
     #[test]
     fn rubber_band_is_sublinear_and_odd() {
         let d = 800.0;
         assert!(rubber_band(100.0, d) < 55.0 + 1e-3);
+        assert!(rubber_band(100.0, d) < 52.0, "sublinear resistance stiffens below 0.55*x: {}", rubber_band(100.0, d));
+        assert!(rubber_band(10_000.0, d) < d, "bounded asymptotically by dimension");
         assert!(rubber_band(100.0, d) > 0.0);
         assert_eq!(rubber_band(-100.0, d), -rubber_band(100.0, d));
         // Small overshoot ≈ 0.55 × overshoot.
@@ -154,6 +157,10 @@ mod tests {
             tr.add(t, 300.0 * t as f32);
         }
         assert!((tr.velocity() - 300.0).abs() < 0.5);
+        // A pause between STOP_GAP (40 ms) and HORIZON (100 ms) means stopped.
+        let mut paused = tr.clone();
+        paused.add(29.0 / 120.0 + 0.06, 75.0);
+        assert_eq!(paused.velocity(), 0.0);
         // A pause longer than 40 ms means stopped.
         tr.add(30.0 / 120.0 + 0.2, 75.0);
         assert_eq!(tr.velocity(), 0.0);

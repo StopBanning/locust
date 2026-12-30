@@ -77,6 +77,10 @@ fn an_oversized_record_cut_inside_a_character_still_stands_in() {
     let line = format!(r#"{{"type":"tool_call","call_id":"c1","x":"{}"}}"#, "é".repeat(40_000));
     let parsed: Value = serde_json::from_str(&stand_in(&line)).unwrap();
     assert_eq!(parsed["callIds"], json!(["c1"]));
+    let odd = format!(r#"{{"type":"tool_call","call_id":"c1","x":"a{}"}}"#, "é".repeat(40_000));
+    assert!(!odd.is_char_boundary(4096) && !odd.is_char_boundary(65_536));
+    let parsed_odd: Value = serde_json::from_str(&stand_in(&odd)).unwrap();
+    assert_eq!(parsed_odd["callIds"], json!(["c1"]));
 }
 
 // Not an Electron case: callIdsIn names a call once, though Cursor's record names it twice (call_id and toolCallId).

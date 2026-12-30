@@ -99,6 +99,7 @@ fn a_failed_roll_still_writes() {
     fs::write(log_path(&d.0), vec![b'z'; MAX_LOG_BYTES as usize]).unwrap();
     note(&d.0, "trouble", "still said");
     assert!(log(&d.0).ends_with("trouble: still said\n"), "appending to an oversized log beats losing the line");
+    assert!(log(&d.0).starts_with(&"z".repeat(MAX_LOG_BYTES as usize)), "a failed roll keeps the prior log");
 }
 
 // ---- a line always says something ----

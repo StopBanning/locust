@@ -229,7 +229,7 @@ impl AnimationStore {
             }
             let rem = at - self.time_of(t);
             let scale = self.clocks[self.t_clock[t] as usize].scale as f64;
-            if rem <= 0.0 { self.now + rem } else if scale == 0.0 { f64::INFINITY } else { self.now + rem / scale }
+            if scale == 0.0 { if rem <= 0.0 { self.now } else { f64::INFINITY } } else { self.now + rem / scale }
         })
     }
 

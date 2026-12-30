@@ -591,6 +591,8 @@ fn cancels_a_prompt_over_acp_and_bounds_an_agent_that_never_acknowledges_cancell
 // case: refuses V2 without its command guard instead of starting an unguarded process
 #[test]
 fn opencode_config_refuses_v2_without_its_command_guard_instead_of_starting_an_unguarded_process() {
+    const REAL_COMMAND: &str = "LOCUST_TEST_OPENCODE_GUARD_REAL_COMMAND";
+    let real_command = std::env::var_os(REAL_COMMAND).is_some();
     let t = Scratch::new("no-guard");
     let store = make_store(&t.0);
     let work = t.0.join("work");
@@ -598,7 +600,7 @@ fn opencode_config_refuses_v2_without_its_command_guard_instead_of_starting_an_u
 
     let _guard = native::hooks::install(
         store.clone(),
-        Some((
+        (!real_command).then(|| (
             "python3".into(),
             vec![
                 fixture("m4-opencode-acp.py").to_string_lossy().into_owned(),
@@ -640,6 +642,22 @@ fn opencode_config_refuses_v2_without_its_command_guard_instead_of_starting_an_u
         .collect();
     assert!(ledgers.is_empty(), "must not create a mission ledger on guard failure");
     assert!(!work.join("acp-methods.log").exists(), "must not spawn an unguarded process");
+
+    #[cfg(unix)]
+    if !real_command {
+        use std::os::unix::fs::PermissionsExt;
+        let fake = t.0.join("opencode");
+        std::fs::write(&fake, "#!/bin/sh\n[ \"$1\" = --version ] || exit 1\nprintf 'opencode 2.0.0\\n'\n").unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "runtime::opencode::opencode_2_acp_tests::opencode_config_refuses_v2_without_its_command_guard_instead_of_starting_an_unguarded_process"])
+            .env("PATH", &t.0)
+            .env(REAL_COMMAND, "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}");
+    }
 }
 
 // case: retains the V1 serve route and its original hook when the serve bridge is available

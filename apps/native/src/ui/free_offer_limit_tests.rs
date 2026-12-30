@@ -208,8 +208,10 @@ fn a_mounted_free_replacement_does_not_rewalk_conversation_history() {
             });
         }
     });
-    rt.frame(0.0);
     LIMIT_HISTORY_VISITS.with(|n| n.set(0));
+    rt.frame(0.0);
+    assert!(LIMIT_HISTORY_VISITS.with(|n| n.replace(0)) >= 1000,
+        "initial draw after history change must walk the summaries once");
     rt.update(|_, _| {});
     rt.frame(0.0);
     assert!(words(&rt).contains("Switch to Ling 3.0 Flash Fin Free"));

@@ -5,7 +5,7 @@ use rune::{Align, TextStyle};
 
 use super::canvas::{Canvas, Measured, Scene, arc, measure, room, rounded_rect};
 use super::chart::{hue, ink, solid};
-use super::{DiagramStyle, MAX_ITEMS, clean_quoted, statements};
+use super::{DiagramStyle, MAX_ITEMS, clean_quoted, statements, word};
 
 #[derive(Debug)]
 pub(crate) struct Pie {
@@ -19,9 +19,9 @@ pub(crate) fn parse<'a>(header: &'a str, body: &[&'a str], rejected: &mut Option
     for line in std::iter::once(header).chain(body.iter().copied()) {
         for stmt in statements(line) {
             let mut s = stmt;
-            if let Some(rest) = s.strip_prefix("showData") {
+            if let Some(rest) = word(s, "showData") {
                 p.show_data = true;
-                s = rest.trim();
+                s = rest;
             }
             if let Some(rest) = s.strip_prefix("title").filter(|r| r.is_empty() || r.starts_with(char::is_whitespace)) {
                 p.title = Some(clean_quoted(rest)).filter(|t| !t.is_empty());

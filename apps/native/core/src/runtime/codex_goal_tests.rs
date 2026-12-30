@@ -34,7 +34,13 @@ fn a_goal_the_server_clears_is_no_longer_held() {
         ("thread/goal/cleared", json!({"threadId": "thread_9"})),
         completed(),
     ]);
-    to_the_end(&mut codex);
+    let events = to_the_end(&mut codex);
+    let codes: Vec<&str> = events
+        .iter()
+        .filter(|e| e.kind == "adapter.diagnostic")
+        .filter_map(|e| e.payload["code"].as_str())
+        .collect();
+    assert_eq!(codes, ["codex.goal_set", "codex.goal_cleared"]);
     assert_eq!(codex.standing_goal(), None);
 }
 
@@ -84,7 +90,23 @@ fn turn_ends() -> Value {
 }
 
 fn held(goal: Value) -> GoalAnswer {
-    GoalAnswer::Held(ThreadGoal::parse(&goal, None))
+    let status = match goal["status"].as_str().unwrap_or("") {
+        "active" => GoalStatus::Active,
+        "paused" => GoalStatus::Paused,
+        "completed" => GoalStatus::Complete,
+        "blocked" => GoalStatus::Blocked,
+        _ => GoalStatus::Unknown,
+    };
+    GoalAnswer::Held(Some(ThreadGoal {
+        thread_id: "thread_9".into(),
+        objective: "Keep the test suite green".into(),
+        status,
+        token_budget: Some(200000),
+        tokens_used: 1200,
+        time_used_seconds: 42,
+        created_at: 1764200000,
+        updated_at: 1764200042,
+    }))
 }
 
 #[test]

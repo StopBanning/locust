@@ -847,7 +847,9 @@ fn a_borrowed_route_borrows_no_effort() {
     let relay = harness(|s| {
         s.peers.insert("tm_booty".into(), new_booty());
     });
-    relay.on_shared(&sharing(), &[ask(&booty())]);
+    let route = TurnRoute { effort: Some("high".into()), ..route("cursor", "composer-2.5", "accept-edits") };
+    let from = SharingMission { peer: tm("tm_wren", "Wren", "Code & Migrations", Some(route)), ..sharing() };
+    relay.on_shared(&from, &[ask(&booty())]);
     assert_eq!(starts(&relay)[0].effort, None);
 }
 
@@ -1188,23 +1190,29 @@ fn says_nothing_about_stopping_when_there_was_nothing_to_stop() {
 
 #[test]
 fn cannot_outrun_the_budget_a_capped_exchange_never_reaches_the_stop() {
-    let relay = harness(|s| s.may_interrupt = true);
+    let relay = harness(|s| {
+        s.start_results = vec![busy()];
+        s.may_interrupt = true;
+    });
     let capped = SharingMission {
         relay: Some(origin(MAX_RELAY_HOPS, &[("tm_wren", "mission_wren1")])),
         ..sharing()
     };
     relay.on_shared(&capped, &[urgent(&booty())]);
     assert!(st(&relay).stopped.is_empty());
+    assert!(starts(&relay).is_empty());
 }
 
 #[test]
 fn cannot_outrun_the_relay_switch_either() {
     let relay = harness(|s| {
         s.enabled = false;
+        s.start_results = vec![busy()];
         s.may_interrupt = true;
     });
     relay.on_shared(&sharing(), &[urgent(&booty())]);
     assert!(st(&relay).stopped.is_empty());
+    assert!(starts(&relay).is_empty());
 }
 
 #[test]
@@ -1500,6 +1508,7 @@ fn refuses_once_the_exchange_has_spent_its_budget_whatever_this_chain_says() {
 #[test]
 fn allows_a_deep_chain_that_has_not_spent_the_budget() {
     assert_eq!(decide(true, 2, Some(6), Some(2)), RelayDecision::Start { hop: 3 });
+    assert_eq!(decide(true, 6, Some(6), Some(2)), RelayDecision::Start { hop: 7 });
 }
 
 #[test]
@@ -1536,6 +1545,17 @@ fn counts_every_relayed_run_against_one_exchange_across_separate_chains() {
     for start in &all {
         assert_eq!(start.relay.root_mission_id.as_deref(), Some("mission_root"));
     }
+    // A third chain of the same exchange, itself only one hop deep, is told how many the exchange has had.
+    let third = SharingMission {
+        run_id: "run_c".into(),
+        mission_id: "mission_c".into(),
+        relay: Some(RelayOrigin { root_mission_id: Some("mission_root".into()), ..origin(1, &[]) }),
+        ..sharing()
+    };
+    relay.on_shared(&third, &[ask(&booty())]);
+    let third = &starts(&relay)[2];
+    assert_eq!(third.relay.root_mission_id.as_deref(), Some("mission_root"));
+    assert!(third.prompt.contains("This is automatic reply 3 of 12."), "{}", third.prompt);
 }
 
 #[test]

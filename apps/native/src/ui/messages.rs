@@ -691,7 +691,8 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
         messages
     };
     // One face per run of speech, Copy once under the turn's last reply (Thread.tsx continuesSpeech, lastSpeech).
-    let said = |i: usize| matches!(&items[i], ledger::Item::Assistant { text, .. } if !locust_core::protocol_tags::shown_text_shared(text).is_empty());
+    let said = |i: usize| matches!(&items[i], ledger::Item::Assistant { text, .. } if !locust_core::protocol_tags::shown_text_shared(text).is_empty()
+        || locust_core::steps_fold::went_on_after_asking(items, i));
     let last_speech = locust_core::speech_runs::last_speech(items, running, said);
     let ends_turn = |item: &ledger::Item| matches!(item, ledger::Item::User(_) | ledger::Item::CheckFix { .. });
     let last_turn_start = items.iter().rposition(ends_turn).unwrap_or(0);
@@ -1119,11 +1120,7 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
             } => {
                 let finished = *r#final || !running;
                 // Only a turn's last finished message becomes the card; an earlier one keeps its question as words.
-                let spoke_again = body.contains("<locust-ask")
-                    && items[index + 1..]
-                        .iter()
-                        .take_while(|item| !matches!(item, ledger::Item::User(_) | ledger::Item::CheckFix { .. }))
-                        .any(|item| matches!(item, ledger::Item::Assistant { r#final: true, text, .. } if !text.trim().is_empty()));
+                let spoke_again = locust_core::steps_fold::went_on_after_asking(items, index);
                 let shown: std::rc::Rc<str> = if spoke_again {
                     locust_core::protocol_tags::shown_text_question_kept(body).into()
                 } else {

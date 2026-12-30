@@ -358,6 +358,18 @@ fn a_memory_is_a_card_of_its_own_and_a_suggestion_is_dashed() {
     let list_gap = length(&l, decl(".lc-memorylist", "gap"));
     assert!(near(two.rect[1] - (one.rect[1] + one.rect[3]), list_gap), "{list_gap} between memories");
     assert!(decl(".lc-memory.is-proposed", "border-style") == "dashed" && memory_edge_dashed(&proposed("mem_3", "x")) && !memory_edge_dashed(&kept("mem_1", "x")));
+    let is_dashed = |rt: &Runtime<State>, rect: [f32; 4]| {
+        rt.instances.iter().any(|i| {
+            i.params[1] == rune::render::KIND_DASHED
+                && i.uv[0] > 0.0
+                && i.uv[1] > 0.0
+                && i.rect.iter().zip(rect).all(|(a, b)| (*a - b).abs() < 0.6)
+        })
+    };
+    let rt_prop = draw(screen_state(vec![proposed("mem_3", "Deploys go out on Thursdays.")]));
+    let prop_card = info(&rt_prop, "memory-mem_3");
+    assert!(is_dashed(&rt_prop, prop_card.rect), "a proposed memory card paints a dashed border");
+    assert!(!is_dashed(&rt, one.rect), "a kept memory card paints a solid border");
 }
 
 #[test]
@@ -367,10 +379,27 @@ fn a_switched_off_memory_is_muted_and_struck_through() {
     let mut off = kept("mem_2", "Deploys go out on Fridays.");
     off["enabled"] = json!(false);
     let rt = draw(screen_state(vec![kept("mem_1", "Tests run with pnpm test."), off.clone()]));
-    assert!(same(info(&rt, "memory-words-mem_1").text_color.unwrap(), colour(&l, ".lc-memory__text", "color")));
-    assert!(same(info(&rt, "memory-words-mem_2").text_color.unwrap(), colour(&l, ".lc-memory.is-off .lc-memory__text", "color")));
+    let kept_words = info(&rt, "memory-words-mem_1");
+    let off_words = info(&rt, "memory-words-mem_2");
+    assert!(same(kept_words.text_color.unwrap(), colour(&l, ".lc-memory__text", "color")));
+    assert!(same(off_words.text_color.unwrap(), colour(&l, ".lc-memory.is-off .lc-memory__text", "color")));
     assert_eq!(decl(".lc-memory.is-off .lc-memory__text", "text-decoration"), "line-through");
     assert!(memory_struck(&off) && !memory_struck(&kept("mem_1", "x")));
+    let has_strike = |r: [f32; 4]| {
+        rt.instances.iter().any(|i| {
+            i.params[1] == rune::render::KIND_RECT
+                && i.fill[3] > 0.0
+                && i.rect[3] > 0.0
+                && i.rect[3] <= 3.0
+                && i.rect[2] > 40.0
+                && i.rect[0] >= r[0] - 1.0
+                && i.rect[0] + i.rect[2] <= r[0] + r[2] + 1.0
+                && i.rect[1] >= r[1]
+                && i.rect[1] + i.rect[3] <= r[1] + r[3]
+        })
+    };
+    assert!(has_strike(off_words.rect), "a switched-off memory paints a strikethrough line");
+    assert!(!has_strike(kept_words.rect), "an enabled memory is not struck through");
 }
 
 #[test]

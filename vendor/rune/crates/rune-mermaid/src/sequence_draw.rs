@@ -19,6 +19,16 @@ struct Frame {
     x: [f32; 2],
 }
 
+/// The number `autonumber` puts where a message starts, one to oneself included; the next one follows it.
+fn badge(front: &mut Canvas, number: &mut Option<(u32, u32)>, [x, y]: [f32; 2], font: TextStyle, paint: &DiagramStyle) {
+    let Some((k, step)) = number else { return };
+    let m = measure(&k.to_string(), font);
+    let half = (m.size[0] / 2.0 + 4.0).max(8.0);
+    front.shape(rounded_rect(x - half, y - 8.0, x + half, y + 8.0, 8.0), paint.line, paint.line, 1.0);
+    front.label(&m, [x, y], font, paint.surface, Align::Center);
+    *k = k.saturating_add(*step);
+}
+
 pub(crate) fn draw(s: &Sequence, paint: &DiagramStyle) -> Option<Scene> {
     let font = paint.font;
     let small = TextStyle { size: font.size - 1.0, line_height: font.line_height - 2.0, ..font };
@@ -122,6 +132,7 @@ pub(crate) fn draw(s: &Sequence, paint: &DiagramStyle) -> Option<Scene> {
                     let pts = vec![[x, line_y], [x + 30.0, line_y], [x + 30.0, line_y + 18.0], [x + 2.0 + tip_len(m.tip), line_y + 18.0]];
                     stroke(&mut front, pts, m.dotted, paint);
                     tip(&mut front, m.tip, [x, line_y + 18.0], [-1.0, 0.0], paint);
+                    badge(&mut front, &mut number, [x, line_y], num_font, paint);
                     touch(&mut frames, cx[m.from] - BAR, (x + 30.0).max(x + 8.0 + t.size[0]));
                     y = line_y + 18.0 + 16.0;
                 } else {
@@ -139,12 +150,7 @@ pub(crate) fn draw(s: &Sequence, paint: &DiagramStyle) -> Option<Scene> {
                     if m.both {
                         tip(&mut front, m.tip, [sx, line_y], [-dir, 0.0], paint);
                     }
-                    if let Some((k, step)) = &mut number {
-                        let m = measure(&k.to_string(), num_font);
-                        front.shape(rounded_rect(sx - (m.size[0] / 2.0 + 4.0).max(8.0), line_y - 8.0, sx + (m.size[0] / 2.0 + 4.0).max(8.0), line_y + 8.0, 8.0), paint.line, paint.line, 1.0);
-                        front.label(&m, [sx, line_y], num_font, paint.surface, Align::Center);
-                        *k = k.saturating_add(*step);
-                    }
+                    badge(&mut front, &mut number, [sx, line_y], num_font, paint);
                     let (lo, hi) = (cx[m.from].min(cx[m.to]) - BAR, cx[m.from].max(cx[m.to]) + BAR);
                     touch(&mut frames, lo.min(mid - t.size[0] / 2.0), hi.max(mid + t.size[0] / 2.0));
                     y = line_y + 16.0;

@@ -1869,6 +1869,7 @@ fn pick_composer_model(s: &mut State, teammate: &str, pick: TurnPick) {
 }
 
 fn pick_composer_mode(s: &mut State, mode: String) {
+    if cloud_tasks::in_codex_cloud(s) { return; }
     let page = page_shown(s);
     if page == pages::Page::Conversation {
         s.composer_mode = Some(mode);
@@ -2005,12 +2006,15 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
         Some(row) => row.issue.as_ref().and_then(locust_core::github_issues::StartedIssue::from_json),
         None => original.as_ref().and_then(|draft| issue_list::staged_for(s, &draft.words)),
     };
-    let draft_key = composer::draft_key(target.conversation_id(), &target.teammate.id);
+    // Only the box's own press is the one Cloud was turned on for.
+    let codex_cloud = original.is_some() && cloud.is_none() && cloud_tasks::as_a_chat(s);
+    let own_chat = codex_cloud && cloud_tasks::starts_its_own_chat(s);
+    let draft_key = composer::draft_key(target.conversation_id().filter(|_| !own_chat), &target.teammate.id);
     let queue_key = queue_key_now(s);
     let mut header = target.teammate.clone();
     let teammate_id = header.id.clone();
-    let conversation_id = target.conversation_id().map(str::to_owned);
-    let after_tip = target.ledger.map(|p| p.snapshot.tip.clone()).filter(|tip| !tip.is_empty());
+    let conversation_id = target.conversation_id().filter(|_| !own_chat).map(str::to_owned);
+    let after_tip = target.ledger.filter(|_| !own_chat).map(|p| p.snapshot.tip.clone()).filter(|tip| !tip.is_empty());
     let page = target.page;
     let from_page = page != pages::Page::Conversation;
     let crosses_runtimes = handoff_divider::crosses_runtimes(s);
@@ -2061,7 +2065,7 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
         if pick.model != locust_core::models::ACCOUNT_DEFAULT { header.model = Some(pick.model.clone()); }
         if let Some(account) = &pick.account { header.account = account.clone(); }
     }
-    if from_page {
+    if from_page || own_chat {
         // The new flight will be observed in the workroom. Retire the old view before giving it the flight.
         detach(s);
         s.ledger = None;
@@ -2074,6 +2078,9 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
             s.selected = usize::MAX;
         }
     }
+    // What is written while the task starts waits for it, not for the conversation left behind.
+    let queue_key = if own_chat && !from_page { queue_key_now(s) } else { queue_key };
+    if codex_cloud { s.cloud.codex.on = false; }
     let comment_card = s.scout.pending_send_card_id.take().or_else(|| {
         s.scout
             .composer_card
@@ -2104,6 +2111,7 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
         pick: picked_here,
         left_out: s.left_out_by_you.clone(),
         references: references.clone().unwrap_or_default(),
+        codex_cloud,
     };
     send_away::begin(s, send_away::Origin { draft_key, queue_key, words: original_words, files, carried });
     send_away::set_named_project(s,named_project.clone());
@@ -2212,7 +2220,7 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
                         rewind,
                         folder: cloud.as_ref().map(|c| c.folder()).or_else(||named_project.as_ref().map(|m|m.to.clone())),
                         named_project_from: named_project.as_ref().map(|m|m.from.clone()),
-                        cloud_queue, cloud_after, picked_files,
+                        cloud_queue, cloud_after, picked_files, codex_cloud: own_chat,
                         ..Default::default()
                     };
                 if let Some(cloud) = cloud {
@@ -3311,7 +3319,7 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         }
     }
     if event.mods.shift && !event.mods.alt && event.is_command('m') {
-        if selected_conversation(s).is_some() {
+        if selected_conversation(s).is_some() && !cloud_tasks::in_codex_cloud(s) {
             thread_view::close_composer_menus(s);
             s.mode_menu = true;
         }

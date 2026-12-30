@@ -1104,14 +1104,7 @@ impl<'a> ClaudeCloud<'a> {
             (String::new(), argv)
         };
         // Run from inside Claude Code (a drive, a teammate), its markers would turn transcript saving off.
-        let env_remove = (self.process_env)()
-            .into_iter()
-            .map(|(key, _)| key)
-            .filter(|key| {
-                let upper = key.to_ascii_uppercase();
-                upper.starts_with("CLAUDE") && upper != "CLAUDE_CONFIG_DIR"
-            })
-            .collect();
+        let env_remove = self.markers_of_claude();
         let drawn = match terminal(&PseudoTerminalRun {
             line,
             argv,
@@ -1248,17 +1241,50 @@ impl<'a> ClaudeCloud<'a> {
         let _ = self.write_sessions(&kept);
     }
 
+    fn markers_of_claude(&self) -> Vec<String> {
+        (self.process_env)()
+            .into_iter()
+            .map(|(key, _)| key)
+            .filter(|key| {
+                let upper = key.to_ascii_uppercase();
+                upper.starts_with("CLAUDE") && upper != "CLAUDE_CONFIG_DIR"
+            })
+            .collect()
+    }
+
+    /// The start in a terminal nobody sees, which says the session's id (macOS measured 29 Dec 2026 on 2.1.358: under
+    /// three seconds, then it ends by itself). None where no terminal could be had, and a window is opened instead.
     fn start_unseen(
         &self,
         folder: &str,
         task: &str,
         choice: Option<&CloudChoice>,
     ) -> Option<CloudStartReading> {
-        if self.platform != CloudPlatform::Win32 {
+        if !matches!(self.platform, CloudPlatform::Win32 | CloudPlatform::Darwin) {
             return None;
         }
         let terminal = self.terminal.as_ref()?;
         let (file, prefix, env_opt) = self.launch_of().ok()?;
+        if self.platform == CloudPlatform::Darwin {
+            // No shell between: the words go as they are.
+            let mut argv = vec![file];
+            argv.extend(prefix);
+            argv.extend(choice_args(choice).ok()?);
+            argv.extend(["--cloud".into(), task.to_owned()]);
+            return match terminal(&PseudoTerminalRun {
+                line: String::new(),
+                argv,
+                cwd: folder.into(),
+                env: env_opt.unwrap_or_default(),
+                env_remove: self.markers_of_claude(),
+                seconds: 60,
+                stop_when: ASKS_THE_PERSON.into(),
+                stop_when_written: None,
+            }) {
+                PseudoTerminalResult::Ok { drawn } => Some(read_cloud_start(&drawn)),
+                PseudoTerminalResult::Err => None,
+            };
+        }
         let prefix_refs: Vec<&str> = prefix.iter().map(String::as_str).collect();
         let cmd_line = windows_command_line(
             &file,
@@ -1834,7 +1860,7 @@ fn session_from_json(value: &Value) -> Option<ClaudeCloudSession> {
 
 #[path = "claude_cloud_pty.rs"]
 mod pty;
-pub use pty::run_in_pseudo_terminal;
+pub use pty::{run_in_pseudo_terminal, run_in_wide_terminal};
 
 #[cfg(all(test, unix))]
 #[path = "claude_cloud_pty_tests.rs"]

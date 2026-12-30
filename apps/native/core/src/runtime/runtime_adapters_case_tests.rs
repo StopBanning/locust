@@ -200,7 +200,7 @@ fn parses_prerelease_versions_from_installed_clis() {
 fn runs_read_only_cursor_in_ask_mode_with_sandbox_and_no_force() {
     let args = cursor::print_args(Path::new("/work/repo"), Mode::Ask, None, None, None).unwrap();
     let mut expected = s(&["--print", "--output-format", "stream-json", "--stream-partial-output", "--trust", "--workspace", "/work/repo", "--mode", "ask"]);
-    if cursor::cursor_sandbox_available() {
+    if cfg!(any(target_os = "macos", target_os = "linux")) {
         expected.extend(s(&["--sandbox", "enabled"]));
     }
     assert_eq!(args, expected);

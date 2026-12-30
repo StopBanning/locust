@@ -91,6 +91,12 @@ fn names_the_free_usage_limit_in_plain_words_and_what_to_do() {
     assert!(said.contains("no usage left"), "{said}");
     assert!(said.contains("another model"), "{said}");
     assert!(!said.contains("without a step"), "{said}");
+    let mut n = Normalizer::new(Some(FREE));
+    n.accept(&measured());
+    let ended = n.finish(false, Some(1), "", false);
+    let last = ended.last().unwrap();
+    assert_eq!(last.kind, "run.failed");
+    assert_eq!(last.payload["message"].as_str().unwrap().to_lowercase(), said);
 }
 
 #[test]
@@ -140,9 +146,15 @@ fn never_tells_anyone_a_run_simply_stopped_for_no_reason() {
         (error(Some("Internal server error."), Some(500), None), PAID),
         (json!({"type": "error", "error": {"data": {}}}), PAID),
     ] {
-        let said = row(record, model);
+        let said = row(record.clone(), model);
         assert!(said.chars().count() > 20, "{said}");
         assert!(!said.to_lowercase().contains("without a step that reported"), "{said}");
+        let mut n = Normalizer::new(Some(model));
+        n.accept(&record);
+        let ended = n.finish(false, Some(1), "", false);
+        let last = ended.last().unwrap();
+        assert_eq!(last.kind, "run.failed");
+        assert_eq!(last.payload["message"].as_str(), Some(said.as_str()));
     }
 }
 

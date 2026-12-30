@@ -18,8 +18,8 @@ fn stagger_delays_ripple_from_the_origin() {
 #[test]
 fn sequence_starts_on_arrival_not_on_physical_rest() {
     let mut store = AnimationStore::new();
-    let (a, b, c) = (NodeId(1), NodeId(2), NodeId(3));
-    for n in [a, b, c] {
+    let (a, b, c, d) = (NodeId(1), NodeId(2), NodeId(3), NodeId(4));
+    for n in [a, b, c, d] {
         store.set(n, prop::OPACITY, 0.0);
     }
     let mut ch = Choreography::new();
@@ -32,6 +32,9 @@ fn sequence_starts_on_arrival_not_on_physical_rest() {
     let s3 = ch.step(Cue::settled(s2).not_before(1.5), |s| {
         s.animate(c, prop::OPACITY, 1.0, motion::SNAP);
     });
+    let s4 = ch.step(Cue::settled(s2), |s| {
+        s.animate(d, prop::OPACITY, 1.0, motion::SNAP);
+    });
     let mut t = 0.0;
     while t < 4.0 {
         store.set_time(t);
@@ -43,8 +46,11 @@ fn sequence_starts_on_arrival_not_on_physical_rest() {
     assert!((ch.start_time(s2).unwrap() - 0.35).abs() < 1e-6, "{:?}", ch.start_time(s2));
     // Step 3 waits for physical rest *and* the guard.
     assert!(ch.start_time(s3).unwrap() >= 1.5);
+    // Step 4 waits for s2's physical rest (> logical arrival 0.65), not an immediate start.
+    let s4_start = ch.start_time(s4).unwrap();
+    assert!(s4_start > 0.65 && s4_start < 1.5, "s4 waited for s2 physical rest: {s4_start}");
     assert!(ch.is_done(&store));
-    for n in [a, b, c] {
+    for n in [a, b, c, d] {
         assert_eq!(store.get(n, prop::OPACITY), Some(1.0));
     }
 }
@@ -98,8 +104,10 @@ fn phase_animator_cycles_and_holds_under_reduced_motion() {
     let switches = phases.windows(2).filter(|w| w[0] != w[1]).count();
     // 0.3 s per phase for 2 s ≈ 6 switches.
     assert!((5..=7).contains(&switches), "{switches}");
-    let held = pulse(&mut AnimationStore::new(), true);
+    let mut reduced_store = AnimationStore::new();
+    let held = pulse(&mut reduced_store, true);
     assert!(held.iter().all(|&p| p == 0));
+    assert_eq!(reduced_store.get(NodeId(1), prop::SCALE), Some(1.0), "reduced motion applies phase 0 resting pose");
 }
 
 #[test]
@@ -185,6 +193,8 @@ fn a_phase_started_frozen_advances_after_resuming() {
     }
     let switches = |p: &[usize]| p.windows(2).filter(|w| w[0] != w[1]).count();
     assert_eq!(switches(&phases[1..120]), 0, "frozen in its first animated phase");
+    assert_eq!(switches(&phases[..120]), 0, "no spurious switch out of phase 1 on tick 0->1");
+    assert_eq!(phases[0], 1);
     // 0.3 s per phase for 3 s ≈ 10 switches.
     assert!(switches(&phases[120..]) >= 8, "{}", switches(&phases[120..]));
 }

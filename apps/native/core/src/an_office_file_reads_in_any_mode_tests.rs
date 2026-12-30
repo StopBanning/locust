@@ -82,6 +82,8 @@ fn leaves_out_a_damaged_file_words_lock_files_and_anything_past_the_limit() {
     assert!(!section.contains("~$report.docx"), "{section}");
     assert!(section.lines().filter(|l| l.starts_with("- ")).count() <= MAX_FILES, "{section}");
     assert!(!here.0.join(OFFICE_WORDS_DIR).join("broken.docx.md").exists());
+    assert!(section.contains("r00.docx"), "{section}");
+    assert!(here.0.join(OFFICE_WORDS_DIR).join("r00.docx.md").is_file());
 }
 
 #[test]

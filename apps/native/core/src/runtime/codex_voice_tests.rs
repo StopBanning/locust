@@ -259,10 +259,19 @@ fn sends_the_offer_to_the_existing_codex_transport() {
     assert_eq!(thread["sandbox"], "read-only");
     assert_eq!(thread["approvalPolicy"], "untrusted");
     assert_eq!(thread["ephemeral"], true);
-    let mut expected = rules::thread_config(&json!({}), None, false).unwrap();
-    expected["mcp_servers.robinhood.enabled"] = json!(false);
-    expected["mcp_servers.remote_notes.enabled"] = json!(false);
-    assert_eq!(thread["config"], expected);
+    assert_eq!(thread["config"], json!({
+        "features.plugins": false,
+        "features.hooks": false,
+        "notify": [],
+        "features.shell_tool": false,
+        "features.browser_use": false,
+        "features.browser_use_external": false,
+        "features.in_app_browser": false,
+        "features.computer_use": false,
+        "features.apps": false,
+        "mcp_servers.robinhood.enabled": false,
+        "mcp_servers.remote_notes.enabled": false,
+    }));
     let start = fake.params("thread/realtime/start");
     assert_eq!(start["threadId"], "thread_1");
     assert_eq!(start["outputModality"], "audio");

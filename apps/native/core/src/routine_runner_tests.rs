@@ -647,6 +647,7 @@ mod routine_runner_ts {
 
     #[test]
     fn a_scheduled_start_that_fails_is_held_off_for_an_hour_rather_than_retried_every_minute() {
+        assert_eq!(SCHEDULE_HOLD_OFF_MS, 60 * 60 * 1000);
         let (mem, host) = failing(vec![routine(json!({"schedule": {"kind": "every", "hours": 1}, "createdAt": "2026-09-05T09:00:00.000Z"}))]);
         let r = runner(&mem, &host);
         let noon = at(NOON);

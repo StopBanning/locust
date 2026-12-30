@@ -97,6 +97,38 @@ fn a_damaged_file_is_kept() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// One row nobody here can read is still somebody's message: the others go on, and it stays in the file as it was
+/// through every kind of change.
+#[test]
+fn a_row_that_cannot_be_read_stays_in_the_file() {
+    let (q, root) = queue("one-bad-row");
+    std::fs::create_dir_all(&root).unwrap();
+    let bad = json!({"id": "b", "conversationId": "c1", "text": "Do not lose me.", "messageId": 7, "queuedAt": "t"});
+    let file = json!({"schemaVersion": 1, "rows": [
+        {"id": "a", "conversationId": "c1", "text": "One", "messageId": "m1", "queuedAt": "t"}, bad.clone(), "not a row",
+    ]});
+    std::fs::write(q.file_for_test(), file.to_string()).unwrap();
+    let kept = |when: &str| {
+        let now: Value = serde_json::from_str(&std::fs::read_to_string(q.file_for_test()).unwrap()).unwrap();
+        let rows = now["rows"].as_array().unwrap();
+        assert_eq!(rows.iter().filter(|row| **row == bad).count(), 1, "{when}: {now}");
+        assert_eq!(rows.iter().filter(|row| **row == json!("not a row")).count(), 1, "{when}: {now}");
+        rows.len()
+    };
+    assert_eq!(q.list().unwrap().len(), 1, "only the row that reads is shown");
+    assert_eq!(q.add("c1", "Two", "m2", "t").unwrap(), (2, true));
+    assert_eq!(kept("added"), 4);
+    let claim = q.take("c1").unwrap().expect("the first message goes on");
+    assert_eq!(claim.text, "One");
+    assert_eq!(kept("taken"), 4);
+    q.put_back(claim, Some("held".into())).unwrap();
+    q.hold_all("c1", "y").unwrap();
+    assert_eq!(kept("held"), 4);
+    assert!(q.remove("a").unwrap());
+    assert_eq!(kept("discarded"), 3);
+    let _ = std::fs::remove_dir_all(root);
+}
+
 // case: Electron's file reads here, and this one's there: the same shape
 #[test]
 fn electrons_file_reads_here() {
@@ -109,6 +141,12 @@ fn electrons_file_reads_here() {
     .unwrap();
     let rows = q.list().unwrap();
     assert_eq!(rows[0].held.as_deref(), Some("held — x"));
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, "a");
+    assert_eq!(rows[0].conversation_id, "c1");
+    assert_eq!(rows[0].text, "Hi");
+    assert_eq!(rows[0].message_id, "m1");
+    assert_eq!(rows[0].queued_at, "2026-12-01T00:00:00.000Z");
     q.hold_all("c1", "y").unwrap();
     let _ = std::fs::remove_dir_all(root);
 }

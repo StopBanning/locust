@@ -173,6 +173,39 @@ fn job230_opened_cpp_and_dockerfile_words_use_the_real_viewers_ink() {
             assert_eq!(a.text.as_deref(), Some(source));
             assert_eq!(a.text, b.text);
             assert_eq!(a.rect[2..], b.rect[2..], "colour neither changes line width nor height");
+            let _families = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+            let mount_with_fonts = |file: &str| {
+                let mut s = State::default();
+                s.teammates.push(Teammate { id: "tm".into(), name: "Wren".into(), role: String::new(), runtime: None, model: None, account: None, busy: false, runs_in: "ask".into(), folder: Some("/work".into()) });
+                s.conversations.insert("tm".into(), Default::default());
+                s.file_view = Some((FileTarget { path: file.into(), start: 0, end: 0 }, Ok(source.into())));
+                let view: fn(&State, &mut rune::Cx<State>) -> El = if dark {
+                    |s, _| crate::reply_actions::viewer_on(s, &Palette::new(true), "darwin", &[]).unwrap_or_else(col)
+                } else {
+                    |s, _| crate::reply_actions::viewer_on(s, &Palette::new(false), "darwin", &[]).unwrap_or_else(col)
+                };
+                let mut rt = rune::Runtime::with_text(
+                    s, view, (900.0, 1200.0), rune::Env::new(dark, 1.0),
+                    rune::text::TextSystem::new(crate::look::BASE_FONTS, crate::look::FAMILIES),
+                );
+                rt.frame(0.0);
+                rt
+            };
+            let violet = l.c("violet-text");
+            let forms = [violet.premul(1.0), violet.premul_srgb(1.0)];
+            let has_violet = |rt: &rune::Runtime<State>| {
+                let r = el(rt, "file-reader/text-1").rect;
+                rt.instances.iter().any(|g| {
+                    let cx = g.rect[0] + g.rect[2] * 0.5;
+                    let cy = g.rect[1] + g.rect[3] * 0.5;
+                    g.params[1] == rune::render::KIND_GLYPH
+                        && cx >= r[0] && cx <= r[0] + r[2]
+                        && cy >= r[1] && cy <= r[1] + r[3]
+                        && forms.iter().any(|want| g.fill.iter().zip(want).all(|(x, y)| (x - y).abs() < 2e-3))
+                })
+            };
+            assert!(has_violet(&mount_with_fonts(path)), "{path}: mounted viewer paints {keyword} in violet-text");
+            assert!(!has_violet(&mount_with_fonts("notes.txt")), "notes.txt: mounted viewer keeps plain text uncoloured");
         }
     }
 }

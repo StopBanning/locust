@@ -766,4 +766,13 @@ fn runs_commands_only_in_auto() {
     assert!(said("full-access").contains("command"), "{}", said("full-access"));
     assert!(!said("workspace-write").contains("any command"), "{}", said("workspace-write"));
     assert!(!said("read-only").contains("any command"), "{}", said("read-only"));
+    for (sandbox, allows_commands) in [("full-access", true), ("workspace-write", false), ("read-only", false)] {
+        let may = crate::inspector::what_it_may_do("antigravity", sandbox, None);
+        assert_eq!(
+            may.rows.iter().any(|row| row.verdict == "allow" && row.text.contains("command")),
+            allows_commands,
+            "{sandbox}: {}",
+            said(sandbox),
+        );
+    }
 }

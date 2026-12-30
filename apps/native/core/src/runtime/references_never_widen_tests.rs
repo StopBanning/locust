@@ -37,6 +37,8 @@ fn claude_adds_references_without_changing_its_tools_with_scoped_edit_protection
     let editing = args(Mode::AcceptEdits, &[FOLDER]);
     assert!(editing.contains(&"--add-dir".to_owned()));
     assert!(editing.contains(&"Edit(//c/references/design kit/**)".to_owned()), "{editing:?}");
+    assert_eq!(after(&editing, "--add-dir"), Some(FOLDER));
+    assert_eq!(after(&editing, "--disallowedTools"), Some("Edit(//c/references/design kit/**)"));
     assert_eq!(after(&editing, "--tools"), after(&args(Mode::AcceptEdits, &[]), "--tools"));
     assert_eq!(args(Mode::Auto, &[FOLDER]), args(Mode::Auto, &[]), "Auto already reaches everything: nothing is added");
 }

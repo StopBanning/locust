@@ -94,12 +94,14 @@ fn the_computers_signin_stays_unnamed_beside_added_accounts() {
 // case: names no account on the chip unless the person turned it on, even on an added account
 #[test]
 fn added_accounts_are_unnamed_on_the_chip_by_default() {
-    let label = read_chip(false, vec![max()], Some(MAX), false);
+    let default_shown = State::default().settings_panel.settings.account_on_chip;
+    assert!(!default_shown, "account_on_chip should be off by default");
+    let label = read_chip(default_shown, vec![max()], Some(MAX), false);
     assert!(label.contains("Opus 5.5") && !label.contains(" · max"), "{label}");
-    assert!(!read_chip(false, vec![max()], None, true).contains(" · max"));
+    assert!(!read_chip(default_shown, vec![max()], None, true).contains(" · max"));
     // The account's default model, picked on the added account and set for new conversations (:70-72).
     for (account, for_new) in [(Some(MAX), false), (None, true)] {
-        let label = read_chip_on("account-default", None, false, vec![max()], account, for_new);
+        let label = read_chip_on("account-default", None, default_shown, vec![max()], account, for_new);
         assert!(label.contains("Claude") && !label.contains(" · max"), "{label}");
     }
 }

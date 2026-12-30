@@ -430,6 +430,10 @@ thread_local! {
     pub(crate) static BEFORE_THE_PLACE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     /// Called once by this test's thread as it writes its place in the chat.
     pub(crate) static WRITING_THE_PLACE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+    /// Called once by this test's thread when an ended turn has been handled but still counts as being answered.
+    pub(crate) static AN_END_HANDLED: std::cell::RefCell<Option<Box<dyn FnOnce() + Send>>> = const { std::cell::RefCell::new(None) };
+    /// Called once when the answers that waited for a reconnect this test's thread made have all been looked at.
+    pub(crate) static WAITING_LOOKED_AT: std::cell::RefCell<Option<Box<dyn FnOnce() + Send>>> = const { std::cell::RefCell::new(None) };
     /// How often a link started by this test's thread looks at the refusal and its commands.
     static TICKER: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::from_secs(60)) };
 }
@@ -831,14 +835,23 @@ fn iso_at(ms: u64) -> String {
         .to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
-fn local_time_at(ms: u64) -> String {
+fn local_at(ms: u64) -> DateTime<Local> {
     let secs = (ms / 1000) as i64;
     let nanos = ((ms % 1000) * 1_000_000) as u32;
     DateTime::<Utc>::from_timestamp(secs, nanos)
         .unwrap_or_else(|| DateTime::<Utc>::from_timestamp(0, 0).unwrap())
         .with_timezone(&Local)
-        .format("%-I:%M %p")
-        .to_string()
+}
+
+/// When a message was sent, as it is read now: a time alone is today's, and one from last night can wait until morning.
+fn sent_when(sent: DateTime<Local>, now: DateTime<Local>) -> String {
+    let words = match (now.date_naive() - sent.date_naive()).num_days() {
+        ..=0 => "%-I:%M %p",
+        1 => "yesterday at %-I:%M %p",
+        2..=6 => "%a %-I:%M %p",
+        _ => "%b %-d, %-I:%M %p",
+    };
+    sent.format(words).to_string()
 }
 
 fn json_id(v: &Value) -> Option<String> {
@@ -2516,6 +2529,8 @@ impl ChatLink {
         {
             let link = self.clone();
             let signal = signal.clone();
+            #[cfg(test)]
+            let looked_at = WAITING_LOOKED_AT.with(|hook| hook.borrow_mut().take());
             std::thread::spawn(move || {
                 let current = |state: &State| state.connected
                     && state.ticker_stop.as_ref().is_some_and(|current| Arc::ptr_eq(&signal, current));
@@ -2542,6 +2557,10 @@ impl ChatLink {
                         link.run_ended(&id);
                     }
                 }
+                #[cfg(test)]
+                if let Some(done) = looked_at {
+                    done();
+                }
             });
         }
     }
@@ -2560,6 +2579,10 @@ impl ChatLink {
             }
         }
         self.run_ended_now(mission_id);
+        #[cfg(test)]
+        if let Some(handled) = AN_END_HANDLED.with(|hook| hook.borrow_mut().take()) {
+            handled();
+        }
         let retry = {
             let mut state = crate::invariants::lock(&self.state);
             state.ending.remove(mission_id);
@@ -2673,6 +2696,12 @@ impl ChatLink {
             return;
         }
         self.answer_turn(pairing, mission_id, teammate_id.as_deref(), origin, successor_of, conversation_id);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn waiting_reply_counts_for_test(&self) -> (usize, usize) {
+        let state = crate::invariants::lock(&self.state);
+        (state.pending_ends.len(), state.unsent.len())
     }
 
     /// Holds the gate the messages take turns at, as one being handled does.
@@ -2820,7 +2849,7 @@ impl ChatLink {
             } else {
                 "This arrived late"
             };
-            let sent = local_time_at(incoming.sent_at);
+            let sent = sent_when(local_at(incoming.sent_at), local_at(self.now()));
             let _ = reply.say(&format!("{came} (sent {sent}), so nothing was started. Send it again to start it now."), true, None);
             return;
         }
@@ -3394,5 +3423,22 @@ mod typing_loop_tests {
             "stop() must end a 4.5 s chat_link typing wait immediately"
         );
         h2.join().unwrap();
+    }
+}
+
+#[cfg(test)]
+mod sent_when_tests {
+    use super::*;
+    use chrono::TimeZone;
+
+    #[test]
+    fn a_message_from_another_day_says_which_day() {
+        let at = |month, day, hour| Local.with_ymd_and_hms(2026, month, day, hour, 12, 0).unwrap();
+        let now = at(12, 30, 9);
+        assert_eq!(sent_when(at(12, 30, 8), now), "8:12 AM");
+        assert_eq!(sent_when(at(12, 29, 21), now), "yesterday at 9:12 PM", "twelve hours ago, and not today");
+        assert_eq!(sent_when(at(12, 24, 21), now), "Thu 9:12 PM");
+        assert_eq!(sent_when(at(12, 23, 21), now), "Dec 23, 9:12 PM", "a week ago is not this Wednesday");
+        assert_eq!(sent_when(at(12, 31, 8), now), "8:12 AM", "a clock that is ahead");
     }
 }

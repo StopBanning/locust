@@ -308,6 +308,15 @@ impl ResultProjector {
         }
     }
 
+    /// The held escape is over: kept whole, or dropped whole.
+    fn escaped(&mut self, out: &mut Vec<u8>) {
+        if self.kept + self.escape.len() <= RESULT_STRING_CAP {
+            out.extend_from_slice(&self.escape);
+        }
+        self.kept += self.escape.len();
+        self.escape.clear();
+    }
+
     fn accept(&mut self, byte: u8, out: &mut Vec<u8>) {
         if self.result != Some(true) {
             out.push(byte);
@@ -317,19 +326,24 @@ impl ResultProjector {
                 self.quoted = true;
                 self.kept = 0;
             }
+        } else if self.escape.len() == 6 && byte != b'\\' {
+            // Half of a pair with no other half: it goes as it came.
+            self.escaped(out);
+            self.accept(byte, out);
         } else if !self.escape.is_empty() {
             self.escape.push(byte);
-            if self.escape.len() == 2 && byte == b'u' {
+            if self.escape.len() == 7 {
+                return;
+            }
+            if matches!(self.escape.len(), 2 | 8) && byte == b'u' {
                 self.unicode_left = 4;
             } else if self.unicode_left > 0 {
                 self.unicode_left -= 1;
             }
-            if self.unicode_left == 0 {
-                if self.kept + self.escape.len() <= RESULT_STRING_CAP {
-                    out.extend_from_slice(&self.escape);
-                }
-                self.kept += self.escape.len();
-                self.escape.clear();
+            // The first half of a pair waits for the second: one without the other is not JSON.
+            let half = self.escape.len() == 6 && matches!(self.escape[2], b'd' | b'D') && matches!(self.escape[3], b'8' | b'9' | b'a' | b'b' | b'A' | b'B');
+            if self.unicode_left == 0 && !half {
+                self.escaped(out);
             }
         } else if byte == b'"' {
             out.push(byte);

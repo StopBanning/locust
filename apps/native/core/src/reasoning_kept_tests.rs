@@ -44,6 +44,10 @@ fn a_thought_with_no_text_keeps_its_length() {
 fn nothing_for_a_blink_or_bare_whitespace() {
     let items = thought(json!({"stepKind": "reasoning"}), json!({"stepKind": "reasoning", "message": "   "}), "2026-09-16T10:00:00.400Z");
     assert!(items.is_empty(), "{items:?}");
+    // No beginning was told, so there is no length either.
+    let mut t = Transcript::default();
+    t.apply(vec![record(1, "run.started", json!({}), AT), record(2, "step.completed", json!({"stepKind": "reasoning", "message": "   "}), "2026-09-16T10:00:20.000Z")]);
+    assert!(!t.items.iter().any(|i| matches!(i, Item::Thought { .. })), "{:?}", t.items);
 }
 
 // case: draws Codex's reasoning item the same way

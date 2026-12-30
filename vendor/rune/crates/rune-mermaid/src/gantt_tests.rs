@@ -97,3 +97,11 @@ fn days_of_the_month_label_the_axis_by_day_when_no_axis_format_is_given() {
     assert_eq!(gantt("gantt\ndateFormat D\naxisFormat %m/%d\nA : 1, 3d").axis, "%m/%d", "a given axisFormat wins");
     assert_eq!(gantt("gantt\nA : 2024-01-01, 3d").axis, "%Y-%m-%d");
 }
+
+#[test]
+fn a_task_named_like_a_keyword_is_a_task() {
+    let g = gantt("gantt\ndateFormat YYYY-MM-DD\nsection Real\nsections :2024-01-01, 1d\nexcludes_check :2024-01-02, 1d");
+    assert_eq!(g.sections, ["Real"]);
+    assert_eq!(span_of(&g, "sections").0, day(2024, 1, 1));
+    assert_eq!(span_of(&g, "excludes_check").0, day(2024, 1, 2));
+}

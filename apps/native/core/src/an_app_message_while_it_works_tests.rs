@@ -32,6 +32,7 @@ struct Fake {
     looked: Mutex<Option<usize>>,
     /// The drive loop keeps a receipt for the message: its runtime was asked and did not answer in time (E1).
     unconfirmed_while_steering: bool,
+    recorded_while_steering: bool,
 }
 
 fn turn(id: &str, events: Vec<Value>) -> Turn {
@@ -85,6 +86,7 @@ impl Fake {
             start_busy_once: Mutex::new(false),
             looked: Mutex::new(None),
             unconfirmed_while_steering: false,
+            recorded_while_steering: false,
         }
     }
 }
@@ -194,6 +196,12 @@ impl Locust for Fake {
                 .lock()
                 .unwrap()
                 .insert(mission.into(), completed(mission));
+        }
+        if self.recorded_while_steering
+            && let Some(t) = self.turns.lock().unwrap().get_mut(mission)
+        {
+            let receipt = crate::mid_turn::steered_payload(text, "app", message_id);
+            t.events.insert(0, json!({"type": "adapter.diagnostic", "payload": receipt}));
         }
         if self.unconfirmed_while_steering
             && let Some(t) = self.turns.lock().unwrap().get_mut(mission)
@@ -478,6 +486,17 @@ fn a_lost_answer_is_reconciled_from_the_record() {
         &json!({"conversation_id": "mission_a", "message": "Go.", "message_id": "m9"}),
     );
     assert_eq!(status(&reply)["status"], "steered");
+    // The receipt appears during the call but the engine's answer is lost.
+    let mut fake = Fake::new("unknown-recorded", vec![Given::Unknown]);
+    fake.recorded_while_steering = true;
+    let tools = Tools::new(fake);
+    let reply = tools.call(
+        "send_message",
+        &json!({"conversation_id": "mission_a", "message": "Go.", "message_id": "m10"}),
+    );
+    assert_eq!(status(&reply)["status"], "steered");
+    assert_eq!(tools.locust.steered.lock().unwrap().len(), 1);
+    assert!(tools.locust.queue.list().unwrap().is_empty());
     // Still running, and not in the record after the wait: unconfirmed, and never queued as well.
     let tools = Tools::new(Fake::new("unknown-live", vec![Given::Unknown]));
     let reply = tools.call(

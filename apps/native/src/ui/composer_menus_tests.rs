@@ -130,6 +130,15 @@ fn a_menu_item_sets_its_words_in_by_its_padding_and_ticks_the_chosen_mode() {
     let menu = find(&all, "mode-menu").rect;
     near(item[2], menu[2] - 2.0, "an item spans the menu inside its edge");
     near(item[0], menu[0] + 1.0, "an item starts inside the menu's edge, no inset of its own");
+    let ask_prefix = format!("{}/", find(&all, "mode-ask").path);
+    let ask_ticks: Vec<_> = all.iter().filter(|e| e.path.starts_with(&ask_prefix) && e.role == "icon").collect();
+    assert_eq!(ask_ticks.len(), 1, "the chosen mode carries its check");
+    near(ask_ticks[0].rect[2], 13.0, "the check size");
+    let other_prefix = format!("{}/", find(&all, "mode-accept-edits").path);
+    assert!(
+        !all.iter().any(|e| e.path.starts_with(&other_prefix) && e.role == "icon"),
+        "an unchosen mode carries no check"
+    );
 }
 
 #[test]
@@ -198,6 +207,19 @@ fn a_group_on_the_persons_own_sign_in_says_your_account_but_the_free_ones() {
 #[test]
 fn the_picker_lists_routes_and_nothing_before_them() {
     let all = drawn(crate::scenes::menu_model_scene);
+    let list_prefix = format!("{}/", find(&all, "model-menu").path);
+    assert!(find(&all, "model-codex-account-default").path.starts_with(&list_prefix), "the picker lists routes");
+    let first_text = all
+        .iter()
+        .filter(|e| e.path.starts_with(&list_prefix) && e.text.is_some())
+        .min_by(|a, b| a.rect[1].total_cmp(&b.rect[1]))
+        .expect("the picker draws route groups");
+    assert!(
+        first_text.key.as_deref().is_some_and(|k| k.starts_with("picker-group-") && !k.starts_with("picker-group-mark")),
+        "RoutePicker.tsx has no row before the routes, found {:?} ({:?})",
+        first_text.key,
+        first_text.text
+    );
     assert!(!all.iter().any(|e| e.text.as_deref() == Some("Teammate’s own")), "RoutePicker.tsx has no row before the routes");
 }
 

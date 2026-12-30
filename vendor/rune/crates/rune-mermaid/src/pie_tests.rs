@@ -57,3 +57,10 @@ fn a_slice_under_one_percent_is_in_the_legend_but_not_the_pie() {
     let fills = |s: &crate::canvas::Scene| s.ops.iter().filter(|o| matches!(o, crate::canvas::Op::Fill(..))).count();
     assert_eq!(fills(&with), fills(&without) + 1, "one more fill: the legend's swatch, no slice");
 }
+
+#[test]
+fn a_slice_named_like_a_keyword_is_a_slice() {
+    let p = pie("pie\nshowDataFlag : 10");
+    assert!(!p.show_data);
+    assert_eq!(p.slices, [("showDataFlag".to_owned(), 10.0)]);
+}

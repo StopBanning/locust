@@ -48,8 +48,12 @@ fn removal_affects_the_conversation_not_the_folder_or_another_conversation() {
     bind(&store, "mission_second", Some("mission_first"), std::slice::from_ref(&item.id), None).unwrap();
     set(&store, "mission_second", &[]).unwrap();
     assert_eq!(select(&store, Some("mission_first"), None).unwrap(), vec![]);
-    assert_eq!(select(&store, Some("mission_other"), None).unwrap(), vec![item]);
+    assert_eq!(select(&store, Some("mission_other"), None).unwrap(), vec![item.clone()]);
     assert!(picked.is_dir());
+    // The last conversation that had it lets go too: the entry goes, the person's own folder never.
+    std::fs::write(picked.join("theirs.txt"), "theirs").unwrap();
+    set(&store, "mission_other", &[]).unwrap();
+    assert!(picked.join("theirs.txt").is_file());
 }
 
 // case: refuses paths or invented identities from the window, duplicate IDs, and a sixth reference

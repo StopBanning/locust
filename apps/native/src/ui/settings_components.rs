@@ -72,6 +72,18 @@ pub(crate) fn segmented_choice(l: &Look, key: &str, words: &str, checked: bool) 
     choice(l, key, words, checked, None, if checked { Raise::Whole } else { Raise::No })
 }
 
+/// A choice that cannot be made now: `.lc-button:disabled`'s half strength (shell.css:710-713), and none of the hover,
+/// which Electron gives only `:not(:disabled)` (3636).
+pub(crate) fn segmented_choice_unavailable(l: &Look, key: &str, words: &str, checked: bool) -> El {
+    let label = TextStyle { weight: 500.0, line_height: l.ty.body.size * 1.55, ..l.ty.body };
+    let mut choice = row().center().child(text(words.to_owned()).font(label).color(l.c(if checked { "text-primary" } else { "text-muted" })))
+        .key(key.to_owned()).role("radio").label(words.to_owned()).checked(checked)
+        .focusable(false).disabled(true).opacity(0.5).min_w(34.0).h(24.0).px(l.t.px("space-5"))
+        .radius(crate::look::shape::SEGMENTED_CONTROL_CHOICE);
+    if checked { choice = raised(l, choice); }
+    choice
+}
+
 /// Where the sliding thumb of `track` stands under its chosen segment `chosen`, from the last layout, as
 /// `[left, top, width, height]` in the track: `None` until both have been laid out once.
 fn thumb_place(track: &str, chosen: &str) -> Option<[f32; 4]> {

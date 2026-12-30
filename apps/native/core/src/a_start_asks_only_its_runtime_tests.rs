@@ -38,6 +38,10 @@ struct Harness {
 }
 
 fn harness(clock: u64) -> Harness {
+    harness_with_sweep(clock, None)
+}
+
+fn harness_with_sweep(clock: u64, sweep_answer: Option<Vec<Found>>) -> Harness {
     let held = Arc::new(Mutex::new(Some(HeldAnswer {
         at: 0,
         value: vec![runtime("claude", Probe::Ready), runtime("codex", Probe::Ready), runtime("opencode", Probe::Ready)],
@@ -65,7 +69,9 @@ fn harness(clock: u64) -> Harness {
             let (held, sweeps) = (held.clone(), sweeps.clone());
             move || {
                 sweeps.fetch_add(1, Ordering::SeqCst);
-                held.lock().unwrap().as_ref().map(|h| h.value.clone()).unwrap_or_default()
+                sweep_answer.clone()
+                    .or_else(|| held.lock().unwrap().as_ref().map(|h| h.value.clone()))
+                    .unwrap_or_default()
             }
         }),
         ask_one: Box::new({
@@ -158,9 +164,10 @@ fn still_sweeps_for_a_runtime_that_was_not_ready_and_for_antigravity() {
 // case: falls back to the full sweep when asking alone fails
 #[test]
 fn falls_back_to_the_full_sweep_when_asking_alone_fails() {
-    let h = harness(TTL + 1);
+    let h = harness_with_sweep(TTL + 1, Some(vec![runtime("opencode", Probe::AuthRequired)]));
     h.fail_next.store(1, Ordering::SeqCst);
-    h.readiness.for_start(Some("opencode"));
+    let answer = h.readiness.for_start(Some("opencode"));
+    assert_eq!(answer.iter().find(|r| r.id == "opencode").unwrap().status, Probe::AuthRequired);
     assert_eq!(h.asked(), vec!["opencode".to_owned()]);
     assert_eq!(h.sweeps(), 1);
 }

@@ -122,7 +122,7 @@ fn flicks_for_about_one_beat_in_three_a_faces_own_beats_never_every_one() {
     for seed in [0.11, 0.37, 0.62, 0.9] {
         let flicks = (0..300).filter(|n| crt_rule(seed, Some("working"), Some("working:read"), *n) == Some(CrtKind::Flick)).count();
         let share = flicks as f64 / 300.0;
-        assert!(share > CRT_FLICK_SHARE - 0.1 && share < CRT_FLICK_SHARE + 0.1, "{seed}: {share}");
+        assert!((share - 1.0 / 3.0).abs() < 0.1, "{seed}: {share}");
     }
     let at = |seed| (0..24).map(|n| crt_rule(seed, Some("working"), Some("working:focus"), n) == Some(CrtKind::Flick)).collect::<Vec<_>>();
     assert_ne!(at(0.11), at(0.62));

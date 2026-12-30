@@ -135,4 +135,15 @@ fn use_template_opens_a_chain_in_the_editor_and_a_plain_one_in_the_preview() {
     assert_eq!(rt.state.routines.entry["teammateId"], "tm_atlas", "{}", rt.state.routines.entry);
     assert!(rt.state.routines.entry["handOffs"].as_array().unwrap().iter().any(|h| h["check"] == true));
     assert_eq!(rt.state.routines.entry["mode"], "accept-edits");
+
+    let mut plain_state = State::default();
+    plain_state.teammates = three();
+    crate::pages::show(&mut plain_state, crate::pages::Page::Routines);
+    plain_state.routines.templates_open = true;
+    let mut plain_rt = rune::Runtime::new(plain_state, draw_routine_window, (1100.0, 4000.0), rune::Env::new(true, 1.0));
+    for _ in 0..6 { plain_rt.frame(0.05); }
+    let plain = locust_core::routine_templates::list_shipped_templates().into_iter().find(|t| !t.chain).expect("a plain template");
+    press(&mut plain_rt, &format!("routine-use-template-{}", plain.id));
+    assert!(plain_rt.state.routines.import_preview.is_some(), "a plain template opens in the preview ({})", plain.id);
+    assert!(plain_rt.state.routines.entry["steps"].is_null(), "a plain template does not open in the chain editor");
 }

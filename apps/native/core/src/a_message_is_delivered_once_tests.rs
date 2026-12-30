@@ -50,12 +50,17 @@ fn the_same_reply_read_again_delivers_nothing_new() {
     assert_eq!(posted.len(), 1);
     assert_eq!(relayed.len(), 1);
     assert!(said.is_empty());
+    let first_id = posted[0].message_id.clone();
+    assert_eq!(relayed[0].message_id, first_id);
 
     let (posted, relayed, said) = share_reply_for_relay(&workroom, &me, &others, "mission_1", &reply, None);
     assert_eq!(posted.len(), 1);
     assert_eq!(relayed.len(), 1);
     assert!(said.is_empty());
     assert_eq!(workroom.read().messages.len(), 1);
+    assert_eq!(posted[0].message_id, first_id);
+    assert_eq!(relayed[0].message_id, first_id);
+    assert_eq!(workroom.read().messages[0].message_id, first_id);
 
     let _ = std::fs::remove_dir_all(&root);
 }

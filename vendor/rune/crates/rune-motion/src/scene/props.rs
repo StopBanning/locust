@@ -150,6 +150,23 @@ mod tests {
         assert!(!s.is_resting_at(id, r1), "active property track blocks resting fast path");
         s.frame_at(10.0);
         assert!(s.is_resting_at(id, r1));
+        // An unrelated animating node does not knock a resting node off the fast path.
+        let other = NodeId(2);
+        s.insert(other, NodeSpec::new(r0), Mount::Initial);
+        s.set_frame(other, r1, Spring::SMOOTH);
+        assert!(s.is_resting_at(id, r1), "unrelated animation must not disturb resting node");
+
+        // A child holding a screen-travel path while its parent still glides is not resting.
+        let child = NodeId(3);
+        let c0 = Rect::new(0.0, 0.0, 10.0, 10.0);
+        let c1 = Rect::new(20.0, 0.0, 10.0, 10.0);
+        s.insert(child, NodeSpec::new(c0).parent(other), Mount::Initial);
+        s.frame_at(15.0);
+        s.set_frame(other, Rect::new(100.0, 0.0, 40.0, 20.0), crate::tokens::DRIFT);
+        s.set_frame(child, c1, crate::scene::LayoutAnim::new(crate::tokens::SNAP).screen());
+        s.frame_at(16.0);
+        assert!(!s.is_resting_at(child, c1), "screen-travel path while parent moves is not resting");
+
 
         s.remove(id);
         assert!(!s.is_resting_at(id, r1), "exiting node is not resting");

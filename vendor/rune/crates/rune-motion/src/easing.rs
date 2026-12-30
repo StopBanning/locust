@@ -205,17 +205,33 @@ mod tests {
     fn bezier_is_monotone_in_x_and_solves_exactly() {
         let b = CubicBezier::new(0.2, 0.8, 0.2, 1.0);
         let (ax, bx, cx) = CubicBezier::coefficients(b.x1, b.x2);
+        let mut prev_t = 0.0_f32;
         for i in 1..1000 {
             let x = i as f32 / 1000.0;
             let t = b.solve_t(x);
             let back = ((ax * t + bx) * t + cx) * t;
             assert!((back - x).abs() < 1e-5);
+            let u = 1.0 - t;
+            let bernstein_x = 3.0 * u * u * t * b.x1 + 3.0 * u * t * t * b.x2 + t * t * t;
+            assert!((bernstein_x - x).abs() < 1e-5, "Bernstein x mismatch at {x}: {bernstein_x}");
+            assert!(t > prev_t, "solve_t must be strictly monotone: {prev_t} -> {t}");
+            prev_t = t;
         }
+        let clamped = CubicBezier::new(-0.5, 0.0, 1.5, 1.0);
+        assert_eq!((clamped.x1, clamped.x2), (0.0, 1.0));
+        // Steep curve exercises the bisection fallback near x = 1.
+        let steep = CubicBezier::new(1.0, 0.0, 1.0, 1.0);
+        let t = steep.solve_t(0.99);
+        let u = 1.0 - t;
+        let bx_steep = 3.0 * u * u * t * steep.x1 + 3.0 * u * t * t * steep.x2 + t * t * t;
+        assert!((bx_steep - 0.99).abs() < 1e-5, "steep solve_t: t={t} x={bx_steep}");
     }
 
     #[test]
     fn steps_follow_css() {
         assert_eq!(steps(0.0, 4, StepPosition::End), 0.0);
+        assert_eq!(steps(0.0, 4, StepPosition::Start), 0.25);
+        assert_eq!(steps(0.0, 3, StepPosition::Both), 0.25);
         assert_eq!(steps(0.3, 4, StepPosition::End), 0.25);
         assert_eq!(steps(0.3, 4, StepPosition::Start), 0.5);
         assert_eq!(steps(0.5, 2, StepPosition::None), 1.0);

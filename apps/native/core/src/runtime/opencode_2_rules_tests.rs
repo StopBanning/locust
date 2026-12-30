@@ -70,6 +70,9 @@ fn denies_edits_and_subagents_in_ask_and_lets_no_shell_command_through() {
     for wanted in [rule("edit", "*", "deny"), rule("subagent", "*", "deny"), rule("external_directory", "*", "deny")] {
         assert!(rules.contains(&wanted), "{wanted}");
     }
+    for action in ["edit", "subagent", "external_directory"] {
+        assert_eq!(rules.iter().rfind(|r| r["action"] == action), Some(&rule(action, "*", "deny")), "{rules:?}");
+    }
     let shell: Vec<&Value> = rules.iter().filter(|r| r["action"] == "shell").collect();
     assert_eq!(shell, vec![&rule("shell", "*", "ask")], "one rule, no allows after it");
     assert!(!rules.iter().any(|r| r["action"] == "bash"));

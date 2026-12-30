@@ -162,4 +162,15 @@ fn b09_profile_backup_excludes_other_apps_token_and_opt_in() {
     for file in ["locust-mcp-connection.json", "locust-mcp.json"] {
         assert!(!crate::profile_backup::BACKED_UP_FILES.contains(&file));
     }
+
+    let fixture = mission_fixture();
+    for name in ["teammates.json", "locust-mcp-connection.json", "locust-mcp.json"] {
+        std::fs::write(fixture.0.join(name), "{}").unwrap();
+    }
+    let backup = crate::profile_backup::write_backup(&fixture.0, &fixture.0, "test", chrono::Local::now()).unwrap();
+    let copied = backup.folder.join("profile");
+    assert!(copied.join("teammates.json").is_file());
+    for name in ["locust-mcp-connection.json", "locust-mcp.json"] {
+        assert!(!copied.join(name).exists(), "{name} is private to this profile");
+    }
 }

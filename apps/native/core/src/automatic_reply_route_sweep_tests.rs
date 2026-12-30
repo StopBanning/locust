@@ -65,6 +65,10 @@ fn sweep_returned_answer_uses_the_askers_selected_model() {
     ask(&relay, false);
     return_answer(&relay);
     resumed(&relay, 1, CHOSEN);
+    let state = relay.host().st.lock().unwrap();
+    assert_eq!(state.posted_returns.len(), 1);
+    assert_eq!(state.posted_returns[0].3, "tm_wren");
+    assert!(state.posted_returns[0].5.ends_with("Port 8080."));
 }
 
 // case: so does a reply written back

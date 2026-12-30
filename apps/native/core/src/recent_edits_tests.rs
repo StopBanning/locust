@@ -166,6 +166,13 @@ fn recent_edits_prunes_expired_folders_and_paths_while_keeping_recent_ones() {
         "newest folder's overlap must stay"
     );
     assert!(!edits.folders.contains_key("C:/work/tree-0"), "expired folder must be gone");
+
+    // A folder still worked in keeps only its fresh paths.
+    let mut edits = RecentEdits::default();
+    edits.record("C:/work/busy", "tm_ash", "Ash", &paths(&["src/old.ts"]), T0);
+    edits.record("C:/work/busy", "tm_ash", "Ash", &paths(&["src/new.ts"]), T0 + 7 * 60 * 60_000);
+    let kept: Vec<_> = edits.folders.values().flatten().flat_map(|(_, edits)| edits.paths.iter()).collect();
+    assert_eq!(kept.len(), 1, "{kept:?}");
 }
 
 #[test]

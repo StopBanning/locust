@@ -152,3 +152,9 @@ fn a_subgraph_takes_what_its_own_statements_name_and_a_relationship_stops_on_its
     assert_eq!(d.edges[2].on_cluster, [Some(0), None], "B is outside inner");
     assert!(crate::scene("erDiagram\nsubgraph S\n A ||--|| B : r\nend\nS ||--|| C : s", &DiagramStyle::neutral(false), None).is_some());
 }
+
+#[test]
+fn a_wide_space_between_words_separates_them() {
+    let d = er("erDiagram\nA 1 to 1\u{a0}B : has");
+    assert_eq!(ends(&d, 0), ("A", Head::OnlyOne, Line::Solid, Head::OnlyOne, "B"));
+}

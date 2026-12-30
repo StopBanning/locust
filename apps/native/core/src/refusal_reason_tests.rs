@@ -45,6 +45,8 @@ fn survives_an_actual_restart() {
     let e = mem.execution("rt_1");
     assert!(e["reason"].as_str().unwrap_or("").contains("cannot be held read-only"), "{e}");
     assert_eq!(e["settledAtDispatch"], true);
+    // And from the disk, where a receipt is checked as it is read.
+    assert_eq!(crate::routines::progress::parsed_execution(&e, &e["steps"], &e["route"]), e);
 }
 
 // case: still reports a genuinely interrupted dispatch as uncertain

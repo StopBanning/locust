@@ -38,4 +38,6 @@ fn a_model_of_your_own_keeps_the_empty_ring() {
     let rt = board(("opencode", "own-0a1b2c3d/llama-local"));
     assert!(rt.find("board-card-m_app").is_some());
     assert!(rt.find("board-card-runtime-m_app").is_none(), "an own route wears no runtime mark (isOwnRoute)");
+    let card = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("board-card-m_app")).expect("the card").rect;
+    assert!(within(&rt, "board-nobody-m_app", card).is_some(), "an own route keeps the empty ring placeholder");
 }
