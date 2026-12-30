@@ -192,13 +192,15 @@ fn the_band_steps_on_its_own_wake_at_each_50_ms_step() {
     at_rest(&mut rt, &mut clock);
     let (start, mut last, mut changes, mut animating) = (clock, title_colouring(&rt), Vec::new(), false);
     while clock - start < 2.0 {
-        let at = next_frame(&rt, clock, animating);
+        let (at, commits) = (next_frame(&rt, clock, animating), rt.stats.commits);
         animating = step(&mut rt, &mut clock, at).2;
         let drawn = title_colouring(&rt);
-        if drawn != last {
+        // A worker's late answer rebuilds the window whenever it comes, and draws the title anew: no step of the band,
+        // which is painted where it stands.
+        if drawn != last && rt.stats.commits == commits {
             changes.push(clock);
-            last = drawn;
         }
+        last = drawn;
     }
     assert!(changes.len() >= 30, "the band stepped {} times in two seconds", changes.len());
     let beat = crate::working_shimmer::FRAME_MS as f64 / 1000.0;
