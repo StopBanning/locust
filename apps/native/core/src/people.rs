@@ -4664,6 +4664,21 @@ mod tests {
         let prompted = brief(&store, &id, &dir.0, "What is the secret word for this project?").unwrap();
         assert!(prompted.contains("PELICAN"), "{prompted}");
     }
+    /// An edit saves what the person changed in it, and only that: a field another window changed since the editor
+    /// opened keeps that window's value.
+    #[test]
+    fn an_edit_keeps_what_another_window_changed_since_it_was_opened() {
+        let (_temp, store) = fixture();
+        let id = save_teammate_id(&store, person("Wren")).unwrap();
+        let opened = team(&store).unwrap()["teammates"][0].clone();
+        change_teammate(&store, &id, "gone", |row| row["instructions"] = json!("Read the tests first.")).unwrap();
+        let mut entry = opened.clone();
+        entry["name"] = json!("Wren Two");
+        save_teammate_edit(&store, &opened, &entry).unwrap();
+        let saved = team(&store).unwrap()["teammates"][0].clone();
+        assert_eq!(saved["name"], "Wren Two");
+        assert_eq!(saved["instructions"], "Read the tests first.", "the other window's change stays");
+    }
 }
 
 #[cfg(test)]
