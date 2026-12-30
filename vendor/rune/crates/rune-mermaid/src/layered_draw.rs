@@ -119,6 +119,7 @@ pub(crate) enum DrawNode {
         rows: Vec<Vec<Measured>>,
         cols: Vec<f32>,
         size: [f32; 2],
+        cluster: Option<usize>,
         style: NodeStyle,
     },
     /// Lines of text, each in its own font, down a filled shape in `[fill, border, text]` (C4
@@ -158,8 +159,8 @@ impl DrawNode {
             | DrawNode::End { cluster }
             | DrawNode::Bar { cluster }
             | DrawNode::ClassBox { cluster, .. }
+            | DrawNode::Entity { cluster, .. }
             | DrawNode::Card { cluster, .. } => *cluster,
-            DrawNode::Entity { .. } => None,
         }
     }
 }
@@ -380,7 +381,7 @@ fn draw_node(c: &mut Canvas, node: &DrawNode, ctr: [f32; 2], paint: &DiagramStyl
                 y += m.size[1] + 3.0;
             }
         }
-        DrawNode::Entity { name, rows, cols, size, style } => {
+        DrawNode::Entity { name, rows, cols, size, style, .. } => {
             let (fill, border, text_color) = style.resolve(paint);
             let (x0, y0, x1, y1) = (ctr[0] - size[0] / 2.0, ctr[1] - size[1] / 2.0, ctr[0] + size[0] / 2.0, ctr[1] + size[1] / 2.0);
             let head_font = TextStyle { weight: 600.0, ..paint.font };
