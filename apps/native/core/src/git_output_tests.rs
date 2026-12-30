@@ -56,6 +56,8 @@ fn has(folder: &changes::Folder, path: &str, status: &str) -> bool {
     folder.files.iter().any(|f| f.path == path && f.status == status)
 }
 
+/// A Mac's own drives make no file whose name is not text ("Illegal byte sequence"), so there is none to read there.
+const NAMES_NEED_NOT_BE_TEXT: bool = !cfg!(target_os = "macos");
 const ODD_NAMES: [&str; 6] = ["say \"hi\".txt", "line\nbreak.txt", "tab\there.txt", "a -> b.txt", "x b/y.txt", "back\\slash.txt"];
 
 // Committed files with odd names, changed: each is listed once, under its own name, as a change.
@@ -65,15 +67,21 @@ fn committed_files_with_odd_names_are_listed_under_their_own_names() {
     for name in ODD_NAMES {
         write(&t.0, name.as_bytes(), b"one\n");
     }
-    write(&t.0, b"bad\xff.txt", b"one\n");
+    if NAMES_NEED_NOT_BE_TEXT {
+        write(&t.0, b"bad\xff.txt", b"one\n");
+    }
     commit(&t.0, "first");
     for name in ODD_NAMES {
         write(&t.0, name.as_bytes(), b"one\ntwo\n");
     }
-    write(&t.0, b"bad\xff.txt", b"one\ntwo\n");
+    if NAMES_NEED_NOT_BE_TEXT {
+        write(&t.0, b"bad\xff.txt", b"one\ntwo\n");
+    }
     let folder = changes::read(&t.0, None).unwrap();
     let mut want: Vec<(String, String)> = ODD_NAMES.iter().map(|n| (n.to_string(), "MODIFIED".to_string())).collect();
-    want.push(("bad\u{FFFD}.txt".into(), "MODIFIED".into()));
+    if NAMES_NEED_NOT_BE_TEXT {
+        want.push(("bad\u{FFFD}.txt".into(), "MODIFIED".into()));
+    }
     want.sort();
     assert_eq!(listed(&folder), want);
     for f in &folder.files {
@@ -182,6 +190,7 @@ fn a_merge_in_progress_is_read_and_its_conflicted_file_listed() {
 
 // A file whose name is not text, in a folder kept before each turn: it is kept, or named as not kept. Without either,
 // Undo would leave the turn's change to it in place with no word.
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn a_file_whose_name_is_not_text_is_kept_or_named_as_not_kept() {
     for with_git in [true, false] {
@@ -253,6 +262,7 @@ fn a_teammates_turn_and_its_uncommitted_files_are_named_as_they_are() {
 }
 
 // A conflict marker left in a file whose name is not text: landing is stopped, as for any other file.
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn a_conflict_marker_in_a_file_whose_name_is_not_text_stops_the_landing() {
     let t = repo("tree-markers");
@@ -346,6 +356,7 @@ fn committing_a_folder_of_odd_names_takes_every_change_under_its_own_name() {
 }
 
 // A name that is not text is never guessed: the commit is refused with words and nothing is committed or staged.
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn a_folder_holding_a_name_that_is_not_text_is_refused_and_left_as_it_was() {
     let t = repo("commit-bytes");
