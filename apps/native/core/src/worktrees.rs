@@ -774,15 +774,21 @@ impl Manager {
         if files.is_empty() {
             return Some(Vec::new());
         }
-        let mut args: Vec<&str> = vec!["grep", "-l", "-E", "-e", "^(<<<<<<<|>>>>>>>)( |$)", reference, "--"];
-        args.extend(files.iter().map(String::as_str));
+        // -z: names as they are, never quoted. A name that is not text reads back changed (U+FFFD), so git could not
+        // find it by that spelling: then the whole tree is searched, and its names read back the same way.
+        let mut args: Vec<&str> = vec!["grep", "-z", "-l", "-E", "-e", "^(<<<<<<<|>>>>>>>)( |$)", reference];
+        let whole = files.iter().any(|f| f.contains('\u{FFFD}'));
+        if !whole {
+            args.push("--");
+            args.extend(files.iter().map(String::as_str));
+        }
         let prefix = format!("{reference}:");
         match run_git(&args, cwd, GIT_TIMEOUT) {
             Ok(said) => Some(
-                said.lines()
-                    .map(str::trim)
+                said.split('\0')
                     .filter(|l| !l.is_empty())
                     .map(|l| l.strip_prefix(&prefix).unwrap_or(l).to_string())
+                    .filter(|l| !whole || files.contains(l))
                     .collect(),
             ),
             // grep's "found nothing" is exit 1 with nothing printed.
