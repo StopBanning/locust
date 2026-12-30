@@ -320,9 +320,9 @@ mod model_choice_tests {
             tested_at: Some(now.to_rfc3339()),
         };
         let whole = Offers { acp: acp_offers(&[agent(2)], now, at), ..Offers::default() };
-        assert_eq!(missing(&whole, at, "acp", "acp_pebble::later").as_deref(), Some("Pebble no longer offers later."));
+        assert_eq!(missing(&whole, at, "acp", "acp_pebble::later", "later").as_deref(), Some("Pebble no longer offers later."));
         let cut = Offers { acp: acp_offers(&[agent(MAX_AGENT_MODELS)], now, at), ..Offers::default() };
-        assert_eq!(missing(&cut, at, "acp", "acp_pebble::later"), None);
-        assert_eq!(missing(&cut, at, "acp", "acp_pebble::m0"), None);
+        assert_eq!(missing(&cut, at, "acp", "acp_pebble::later", "later"), None);
+        assert_eq!(missing(&cut, at, "acp", "acp_pebble::m0", "m0"), None);
     }
 }
