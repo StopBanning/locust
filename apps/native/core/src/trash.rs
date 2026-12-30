@@ -737,5 +737,17 @@ mod tests {
         let _ = fs::remove_dir_all(root);
     }
 
-
+    #[test]
+    fn a_conversation_that_is_still_running_is_not_put_in_the_trash() {
+        let (root, store) = temp_store();
+        let ledger = store.ledger_dir().unwrap();
+        let id = "mission_running";
+        write_mission(&ledger, id, "2026-09-17T10:00:00.000Z", "still working");
+        let before = fs::read(ledger.join(format!("{id}.jsonl"))).unwrap();
+        assert_eq!(delete_mission(&ledger, id, &["mission_other".into(), id.into()]), Err(STILL_RUNNING.into()));
+        assert_eq!(fs::read(ledger.join(format!("{id}.jsonl"))).unwrap(), before, "the running conversation stays where it is");
+        assert!(list_trashed_missions(&ledger).unwrap().is_empty());
+        assert!(delete_mission(&ledger, id, &["mission_other".into()]).unwrap(), "once it has stopped it can go");
+        let _ = fs::remove_dir_all(root);
+    }
 }
