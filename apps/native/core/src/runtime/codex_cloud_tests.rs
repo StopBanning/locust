@@ -152,7 +152,9 @@ fn stopping_stops_the_task_in_the_cloud_when_codex_does() {
         assert!(line.lines.recv_timeout(crate::load_waits::UNDER_LOAD).unwrap().contains("ready"));
         runtime.line = Some(line);
         runtime.stop().unwrap();
+        let until = runtime.stopping.expect("it waits for Codex");
         runtime.stop().unwrap();
+        assert_eq!(runtime.stopping, Some(until), "pressed again: Codex is not interrupted twice, and the wait is no longer");
         let got = events(&mut runtime);
         assert_eq!(got.last().unwrap().kind, "run.cancelled", "{script}");
         got.iter().filter_map(|e| e.payload["text"].as_str().or(e.payload["message"].as_str()).map(str::to_owned)).collect::<Vec<_>>()
