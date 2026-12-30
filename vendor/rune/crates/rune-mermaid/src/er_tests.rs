@@ -96,3 +96,31 @@ fn a_crows_foot_reads_on_either_side_of_the_line() {
     assert_eq!(ends(&d, 1), ("A", Head::OneOrMore, Line::Dotted, Head::OneOrMore, "B"));
     assert_eq!(ends(&d, 2), ("C", Head::ZeroOrOne, Line::Solid, Head::ZeroOrOne, "D"));
 }
+
+// Mermaid 11.17.2 groups entities in `subgraph … end` (its documentation's examples, with a quoted name, an id with a
+// `[title]`, nesting, and relationships to a subgraph by its id). Read as entities, `end` and the subgraph names were
+// drawn as boxes of their own and the titles were lost.
+#[test]
+fn subgraphs_frame_their_entities_and_take_relationships_by_their_id() {
+    let d = er("erDiagram\n\
+         subgraph title1\n\
+           A1 ||--|| A2 : links\n\
+         end\n\
+         subgraph \"Customer Domain\"\n\
+           subgraph id3 [title 3]\n\
+             C1\n\
+           end\n\
+           B1 ||--|| B2 : links\n\
+         end\n\
+         title1 ||--|| \"Customer Domain\" : joins\n\
+         id3 ||--|| A1 : also");
+    let ids: Vec<&str> = d.entities.iter().map(|e| e.id.as_str()).collect();
+    assert_eq!(ids, ["A1", "A2", "C1", "B1", "B2"], "no entity for a subgraph or its end");
+    assert_eq!(d.edges.len(), 4);
+    let s = crate::scene("erDiagram\nsubgraph \"Customer Domain\"\n CUSTOMER\nend\nsubgraph id1 [title 1]\n ORDER\nend\nCUSTOMER ||--o{ ORDER : places", &DiagramStyle::neutral(false), None).unwrap();
+    let texts: Vec<&str> = s.labels.iter().map(|l| l.text.as_str()).collect();
+    for t in ["Customer Domain", "title 1", "CUSTOMER", "ORDER", "places"] {
+        assert!(texts.contains(&t), "{t} in {texts:?}");
+    }
+    assert!(!texts.contains(&"end") && !texts.contains(&"id1"), "{texts:?}");
+}
