@@ -59,6 +59,17 @@ fn a_short_window_scrolls_the_sheet_body_without_losing_the_header() {
     rt.wheel_xy(x, y, 0.0, 120.0);
     rt.frame(0.1);
     assert_eq!(part(&rt, "keyboard-head").rect, header.rect, "the head does not scroll");
+    // Negative dy moves content upward (scrolling down from the top); verify the body actually scrolls.
+    rt.wheel_xy(x, y, 0.0, -120.0);
+    rt.frame(0.1);
+    let scrolled_body = part(&rt, "keyboard-body");
+    assert!(
+        scrolled_body.rect[1] < body.rect[1] - 1.0,
+        "the body must scroll inside the short frame: {:?} vs {:?}",
+        scrolled_body.rect,
+        body.rect
+    );
+    assert_eq!(part(&rt, "keyboard-head").rect, header.rect, "the head stays pinned while the body scrolls");
 }
 
 #[test]

@@ -327,7 +327,8 @@ fn inline_math_paragraph_draws_strikethrough() {
         "strikethrough range must be extracted for inline-math paragraph"
     );
 
-    let els = draw_reply("Use ~~old~~ value $c_1 = y$.", 700.0);
+    let rt = draw_reply_rt("Use ~~old~~ value $c_1 = y$.", 700.0);
+    let els = rt.elements();
     let text_el = els
         .iter()
         .find(|e| e.text.as_deref() == Some("Use old value"))
@@ -339,6 +340,23 @@ fn inline_math_paragraph_draws_strikethrough() {
     assert!(
         (mid_y(text_el.rect) - mid_y(formula.rect)).abs() < 6.0,
         "struck prose and inline formula must stay on one line"
+    );
+    let strike = rt.instances.iter().find(|i| {
+        i.params[1] == rune::render::KIND_RECT
+            && i.fill[3] > 0.0
+            && i.rect[0] >= text_el.rect[0] - 1.0
+            && i.rect[0] + i.rect[2] <= text_el.rect[0] + text_el.rect[2] + 1.0
+            && i.rect[1] >= text_el.rect[1]
+            && i.rect[1] + i.rect[3] <= text_el.rect[1] + text_el.rect[3]
+            && i.rect[2] > 4.0
+            && i.rect[2] < text_el.rect[2] - 2.0
+            && i.rect[3] >= 1.0
+            && i.rect[3] <= 3.0
+    });
+    assert!(
+        strike.is_some(),
+        "struck prose must paint a horizontal strikethrough bar inside {:?}",
+        text_el.rect
     );
 }
 

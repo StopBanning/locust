@@ -187,6 +187,26 @@ fn takes_the_deepest_hop_of_any_half_so_the_budget_is_the_arguments() {
     turns.push(Turn { hop: Some(1), ..turn("m_booty3", BOOTY, &["wm_c"]) });
     let s = window(&turns, &["m_wren1", "m_booty1"]);
     assert_eq!(compute(&s).expect("an exchange").0.hops, 1);
+
+    let first_deeper = vec![
+        turn("m_wren1", WREN, &["wm_a"]),
+        Turn { hop: Some(1), ..turn("m_booty2", BOOTY, &["wm_a", "wm_c"]) },
+        Turn { hop: Some(2), ..turn("m_wren3", WREN, &["wm_c"]) },
+        turn("m_booty1", BOOTY, &["wm_b"]),
+        Turn { hop: Some(1), ..turn("m_wren2", WREN, &["wm_b"]) },
+    ];
+    let s = window(&first_deeper, &["m_wren1", "m_booty1"]);
+    assert_eq!(compute(&s).expect("an exchange").0.hops, 2);
+
+    let second_deeper = vec![
+        turn("m_wren1", WREN, &["wm_a"]),
+        Turn { hop: Some(1), ..turn("m_booty2", BOOTY, &["wm_a"]) },
+        turn("m_booty1", BOOTY, &["wm_b"]),
+        Turn { hop: Some(1), ..turn("m_wren2", WREN, &["wm_b", "wm_d"]) },
+        Turn { hop: Some(2), ..turn("m_booty3", BOOTY, &["wm_d"]) },
+    ];
+    let s = window(&second_deeper, &["m_wren1", "m_booty1"]);
+    assert_eq!(compute(&s).expect("an exchange").0.hops, 2);
 }
 
 // case: is nothing when none of the openings exists

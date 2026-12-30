@@ -67,6 +67,12 @@ fn relay_turn_does_not_draw_sent_file_pills() {
     let prompt = "Read this file in the workspace before you answer:\n- .locust/attachments/notes.txt\n\nSummarize it.";
     let elements = rendered(prompt, Some("relay"));
     assert!(!elements.iter().any(|e| !e.exiting && e.key.as_deref().is_some_and(|k| k.ends_with("-sent-files"))));
+    // A relay turn draws no user bubble at all (`person_prompt`), so also verify a drawn non-attachment turn
+    // (such as one typed in the runtime's own terminal) keeps its prompt intact without drawing sent-file pills.
+    let terminal = rendered(prompt, Some("terminal"));
+    let words: Vec<&str> = terminal.iter().filter(|e| !e.exiting).filter_map(|e| e.text.as_deref()).collect();
+    assert!(words.iter().any(|w| w.contains("Read this file in the workspace")), "terminal prompt stays intact: {words:?}");
+    assert!(!terminal.iter().any(|e| !e.exiting && e.key.as_deref().is_some_and(|k| k.ends_with("-sent-files") || k.ends_with("-sent-file-0"))));
 }
 
 // case: pressing a sent file asks to show it in the file manager (Thread.tsx:1544-1551 onClick revealFile)

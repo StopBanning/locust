@@ -32,7 +32,7 @@ fn focused(rt: &Runtime<State>) -> Option<String> {
 /// Whether the focused element sits inside the element keyed `within` (walking up its parents).
 fn focus_inside(rt: &Runtime<State>, within: &str) -> bool {
     let all = rt.elements();
-    let Some(mut at) = all.iter().position(|e| e.focused) else { return true };
+    let Some(mut at) = all.iter().position(|e| e.focused) else { return false };
     loop {
         if all[at].key.as_deref() == Some(within) {
             return true;

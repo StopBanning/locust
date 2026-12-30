@@ -27,29 +27,46 @@ fn turn(count: usize, finished: bool) -> Vec<ledger::Item> {
     t.items
 }
 
-fn render(items: Vec<ledger::Item>, running: bool, open_all: Option<String>) -> Vec<rune::ElementInfo> {
+fn mount(items: Vec<ledger::Item>, running: bool) -> rune::Runtime<State> {
     let mut s = State::default();
-    s.teammates.push(crate::Teammate { id: "tm".into(), name: "Codec".into(), role: "Custom".into(), model: None, runtime: Some("claude".into()), folder: Some("C:/work".into()), runs_in: "ask".into(), account: None, busy: running });
-    s.conversations.insert("tm".into(), Default::default());
+    let mate = crate::Teammate { id: "tm".into(), name: "Codec".into(), role: "Custom".into(), model: None, runtime: Some("claude".into()), folder: Some("C:/work".into()), runs_in: "ask".into(), account: None, busy: running };
+    s.teammates.push(mate.clone());
+    s.conversations.insert("tm".into(), Conversation { conversation_id: Some("conv".into()), turns: vec![] });
     if running {
         s.opening_teammate = Some("tm".into());
     }
-    if let Some(key) = open_all {
-        s.activity_open.insert(key, true);
-    }
-    let mut rt = rune::Runtime::new((s, items), |(s, items), _| message_column(items, "Codec", &Palette::new(true), s), (800.0, 3000.0), rune::Env::new(true, 1.0));
+    s.ledger = Some(LedgerPane {
+        cold_tip: None,
+        header: mate,
+        conversation: Conversation { conversation_id: Some("conv".into()), turns: vec![] },
+        items,
+        dir: std::path::PathBuf::new(),
+        worker: None,
+        snapshot: ledger::Snapshot { running, ..Default::default() },
+        due: 0.0,
+        loading: false,
+        after_tip: None,
+        after_tip_deadline: None,
+        backoff: 0.0,
+    });
+    let mut rt = rune::Runtime::new(s, |s, _| message_column(&s.ledger.as_ref().unwrap().items, "Codec", &Palette::new(true), s), (800.0, 3000.0), rune::Env::new(true, 1.0));
     rt.frame(0.0);
-    rt.elements()
+    rt
 }
 
-/// The thread's words; with `press_more`, after "Show N more" was pressed (its press sets `<scope>/files/all`).
+/// The thread's words; with `press_more`, after actually clicking "Show N more".
 fn drawn(items: Vec<ledger::Item>, running: bool, press_more: bool) -> Vec<String> {
-    let mut els = render(items.clone(), running, None);
+    let mut rt = mount(items, running);
     if press_more {
-        let more = els.iter().find_map(|e| e.key.clone().filter(|k| k.ends_with("/files/more"))).expect("Show N more");
-        els = render(items, running, Some(more.replace("/files/more", "/files/all")));
+        let more = rt.elements().into_iter()
+            .find(|e| e.key.as_deref().is_some_and(|k| k.ends_with("/files/more")))
+            .expect("Show N more");
+        let [x, y, w, h] = more.rect;
+        rt.pointer_down(x + w / 2.0, y + h / 2.0);
+        rt.pointer_up(x + w / 2.0, y + h / 2.0);
+        rt.frame(0.05);
     }
-    els.into_iter().filter_map(|e| e.text).collect()
+    rt.elements().into_iter().filter_map(|e| e.text).collect()
 }
 
 fn names(words: &[String], file: &str) -> bool {
@@ -71,7 +88,11 @@ fn a_finished_turns_files_show_the_first_five_and_say_how_many_more() {
 // case: shows every row while the run is going
 #[test]
 fn a_turn_still_going_has_no_files_to_fold() {
-    let words = drawn(turn(25, false), true, false);
+    let rt = mount(turn(25, false), true);
+    let els = rt.elements();
+    let words: Vec<String> = els.iter().filter_map(|e| e.text.clone()).collect();
+    assert!(els.iter().any(|e| e.key.as_deref().is_some_and(|k| k.starts_with("fold/") && k.contains("/group/"))), "the running turn draws its steps group: {words:?}");
+    assert!(!els.iter().any(|e| e.key.as_deref().is_some_and(|k| k.ends_with("/turn-foot"))), "no finished files card while running: {words:?}");
     assert!(!words.iter().any(|w| w.starts_with("Show ") && w.ends_with(" more")), "{words:?}");
 }
 

@@ -163,11 +163,57 @@ fn remove_asks_the_host_again_and_a_refusal_removes_nothing() {
     // ChatAppsSettings.tsx:56-66 -- the main process stays the authority on a change; a Settings snapshot never is.
     // When the host says no now (policy turned managed, or the host went away after the snapshot), every change is
     // refused: nothing is removed, renewed, connected or switched.
+    const CHILD: &str = "LOCUST_CHAT_REFUSAL_HOST_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let name = format!("{}::remove_asks_the_host_again_and_a_refusal_removes_nothing", module_path!());
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name.split_once("::").unwrap().1, "--nocapture", "--test-threads=1"])
+            .env(CHILD, "1").output().unwrap();
+        assert!(output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        return;
+    }
+    struct ChatRefusalHost {
+        mutations: std::sync::atomic::AtomicUsize,
+    }
+    impl locust_core::engine_api::EngineApi for ChatRefusalHost {
+        fn chat(&self, _app: ChatAppId, change: ChatChange) -> Result<ChatAppSettings, String> {
+            match change {
+                ChatChange::Read => Ok(paired(PAIRED)),
+                _ => {
+                    self.mutations.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Ok(ChatAppSettings::default())
+                }
+            }
+        }
+        fn run_panel(&self, _: &str, _: &std::path::Path, _: &str, _: &str) -> Result<String, String> { unreachable!() }
+        fn send(&self, _: locust_core::native::Send, _: locust_core::native::Origin) -> Result<locust_core::engine::Started, String> { unreachable!() }
+        fn stop(&self, _: &str) -> Result<String, String> { unreachable!() }
+        fn owns(&self, _: &str) -> bool { false }
+        fn running(&self) -> Vec<String> { vec![] }
+        fn waiting(&self) -> Vec<locust_core::approval::Request> { vec![] }
+        fn decide(&self, _: &str, _: locust_core::approval::Decision, _: Option<String>) -> Result<(), String> { unreachable!() }
+        fn answer(&self, _: &str, _: Vec<(String, Vec<String>)>) -> Result<(), String> { unreachable!() }
+        fn save_rule_and_decide(&self, _: &locust_core::approval::Request, _: locust_core::approval_rules::RuleEffect) -> Result<(), String> { unreachable!() }
+        fn carry(&self, _: &str, _: &str, _: Option<&str>) -> Result<(String, Option<String>, String), String> { unreachable!() }
+        fn shut_down(&self) {}
+        fn wait_for_shutdown(&self) {}
+        fn room_notices(&self) -> Vec<locust_core::room_tasks::RoomNotice> { vec![] }
+    }
+    let host = std::sync::Arc::new(ChatRefusalHost { mutations: std::sync::atomic::AtomicUsize::new(0) });
+    locust_core::engine_api::install(host.clone()).unwrap();
     for app in APPS {
         for change in [Change::Remove, Change::Pair, Change::Alerts(false)] {
             assert_eq!(run_change_with(app, change, paired(PAIRED), None, false), None, "{change:?} went ahead");
         }
     }
+    assert_eq!(host.mutations.load(std::sync::atomic::Ordering::SeqCst), 0, "a refusal must not reach the host");
+    assert_eq!(
+        run_change_with(ChatAppId::Discord, Change::Remove, paired(PAIRED), None, true),
+        Some(ChatAppSettings::default()),
+        "with permission, the installed host would have carried out the change"
+    );
+    assert_eq!(host.mutations.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
 
 #[test]
