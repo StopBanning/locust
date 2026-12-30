@@ -20,7 +20,14 @@ fn mode(id: &str, name: &str) -> AgentMode {
 
 #[test]
 fn a_planning_or_asking_mode_reads_only_and_one_that_acts_does_not() {
-    for (id, name) in [("plan", "Plan"), ("architect", "Plan first"), ("ask", "Ask"), ("read-only", "Read only")] {
+    for (id, name) in [
+        ("plan", "Plan"),
+        ("architect", "Plan first"),
+        ("ask", "Ask"),
+        ("read-only", "Read only"),
+        ("plan", "Architect"),
+        ("read-only", "Inspect"),
+    ] {
         assert!(reads_only(&mode(id, name)), "{id}");
     }
     for (id, name) in [("code", "Code"), ("default", "Always ask permission"), ("bypassPermissions", "Bypass permissions"), ("orchestrator", "Orchestrator")] {
@@ -169,6 +176,12 @@ fn a_bad_mode_index_is_not_replaced_or_used_as_the_agents_default() {
     assert!(!kept.choose("acp", None));
     kept.remember("acp", &[mode("code", "Code")]);
     assert_eq!(std::fs::read_to_string(path).unwrap(), "broken");
+    OWN.with_borrow_mut(|own| *own = Some(AcpModesStore::new(&t.0)));
+    let launch = chosen_for_launch("acp");
+    let checked = checked_choice_for_launch("acp");
+    OWN.with_borrow_mut(|own| *own = None);
+    assert!(launch.is_err(), "{launch:?}");
+    assert!(checked.is_err(), "{checked:?}");
 }
 
 #[test]

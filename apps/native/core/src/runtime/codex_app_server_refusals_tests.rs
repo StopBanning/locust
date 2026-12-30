@@ -86,6 +86,19 @@ fn a_codex_run_with_no_handler_refuses_each_request_in_its_own_shape() {
         let mut whole = json!({"jsonrpc": "2.0", "id": "server-request"});
         whole.as_object_mut().unwrap().extend(expected.as_object().unwrap().clone());
         assert!(matches_object(&reply, &whole), "{method}: answered {reply}, Electron answers {whole}");
+        if let Some(expected_result) = expected.get("result") {
+            if expected_result.get("permissions") == Some(&json!({})) {
+                assert_eq!(reply["result"]["permissions"], json!({}), "{method}: {reply}");
+            }
+            if expected_result.get("answers") == Some(&json!({})) {
+                assert!(
+                    reply["result"]["answers"]
+                        .as_object()
+                        .is_some_and(|a| a.values().all(|v| v["answers"] == json!([]))),
+                    "{method}: {reply}"
+                );
+            }
+        }
         // A result, or an error, never both (`Object.hasOwn(response, 'result')`).
         assert_eq!(reply.get("result").is_some(), expected.get("result").is_some(), "{method}: {reply}");
         assert_eq!(reply.get("error").is_some(), expected.get("error").is_some(), "{method}: {reply}");

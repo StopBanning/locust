@@ -76,7 +76,11 @@ fn copilot_plain_reply_fixture() {
     let serialized =
         serde_json::to_string(&events.iter().map(|e| &e.payload).collect::<Vec<_>>()).unwrap();
     assert!(!serialized.contains("You are GitHub Copilot"));
+    assert!(!serialized.contains("You are the GitHub Copilot CLI"));
+    assert!(!serialized.contains("messages_snapshot"));
     assert!(!serialized.contains("reasoningOpaque"));
+    assert!(!serialized.contains("[opaque "));
+    assert!(serialized.contains("\"apiCallId\":\"[redacted]\""));
 }
 
 #[test]
@@ -371,6 +375,12 @@ fn copilot_approve_each_enforces_agent_and_allow_all_off_before_prompt() {
                 "run.completed"
             }
         );
+        if scenario == "refuses" {
+            assert_eq!(
+                terminal.payload["message"],
+                "The agent would not set allow_all to off, so it was not started."
+            );
+        }
         assert_eq!(worker.join().unwrap(), scenario != "refuses");
     }
 }
