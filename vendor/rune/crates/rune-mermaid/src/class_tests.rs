@@ -117,3 +117,12 @@ fn members_read_as_mermaids_class_member_shows_them() {
         ["setPoints(List<int> points)", "getPoints() : List<int>", "+getDistanceMatrix() : List<List<int>>", "someAbstractMethod()", "someStaticMethod() : String"]
     );
 }
+
+#[test]
+fn an_abstract_member_is_italic_and_a_static_one_underlined() {
+    let s = crate::scene("classDiagram\nclass Shape{\n  someAbstractMethod()*\n  int count$\n  plain()\n}", &DiagramStyle::neutral(false), None).unwrap();
+    let span = |t: &str| s.labels.iter().find(|l| l.text == t).unwrap_or_else(|| panic!("{t}")).spans.clone();
+    assert!(span("someAbstractMethod()").iter().any(|sp| sp.italic && sp.end as usize == "someAbstractMethod()".len()));
+    assert!(span("int count").iter().any(|sp| sp.underline.is_some()));
+    assert!(span("plain()").is_empty());
+}

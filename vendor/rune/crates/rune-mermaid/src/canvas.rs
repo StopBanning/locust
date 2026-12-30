@@ -44,7 +44,7 @@ pub(crate) fn measure_spans(s: &str, spans: &[Span], font: TextStyle) -> Measure
     measure_spans_wrap(s, spans, font, WRAP)
 }
 
-fn measure_spans_wrap(s: &str, spans: &[Span], font: TextStyle, max_w: f32) -> Measured {
+pub(crate) fn measure_spans_wrap(s: &str, spans: &[Span], font: TextStyle, max_w: f32) -> Measured {
     if s.is_empty() {
         return Measured::default();
     }
