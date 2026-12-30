@@ -1291,8 +1291,8 @@ fn a_chat_in_codex_cloud_says_so_and_offers_no_mode() {
         let before = rt.state.composer_mode.clone();
         rt.update(|s, _| crate::composer_wiring::cycle_mode(s));
         assert_eq!(rt.state.composer_mode, before, "Shift+Tab changes no mode there");
-        let plan = crate::composer::slash_commands().into_iter()
-            .find(|c| matches!(c.action, crate::composer::SlashAction::Mode("plan"))).unwrap();
+        let plan = crate::composer::SlashCommand { name: "plan".into(), detail: String::new(),
+            action: crate::composer::SlashAction::Mode("plan"), group: None, hint: None, weighted: false };
         rt.update(|s, _| crate::composer_wiring::run_slash_command(s, &plan));
         assert_eq!(rt.state.composer_mode, before);
         assert_eq!(rt.state.composer_note.as_deref(), Some(crate::cloud_tasks::NO_MODE_HERE));
