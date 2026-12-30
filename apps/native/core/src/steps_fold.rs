@@ -77,6 +77,17 @@ pub fn says_nothing_on_screen(item: &Item, running: bool) -> bool {
         && !(settled && !crate::protocol_tags::refused_file_lines(text).is_empty())
 }
 
+/// Whether the message at `index` asks something and its turn said more afterwards. Only a turn's last finished message
+/// becomes the question card, so this one keeps its question as words
+/// ([`crate::protocol_tags::shown_text_question_kept`]), even when the question is all it says.
+pub fn went_on_after_asking(items: &[Item], index: usize) -> bool {
+    matches!(&items[index], Item::Assistant { text, .. } if text.contains("<locust-ask"))
+        && items[index + 1..]
+            .iter()
+            .take_while(|item| !matches!(item, Item::User(_) | Item::CheckFix { .. }))
+            .any(|item| matches!(item, Item::Assistant { r#final: true, text, .. } if !text.trim().is_empty()))
+}
+
 /// A row the host added after the run ended: in no steps line, only in the foot's files.
 fn after_end(item: &Item) -> bool {
     matches!(item, Item::Tool { detail, .. } if detail.after_end)
@@ -112,7 +123,7 @@ fn thread_pieces_inner(items: &[Item], running: bool, mark_live: bool) -> Vec<Pi
         run.clear();
     };
     for (index, item) in items.iter().enumerate() {
-        if after_end(item) || says_nothing_on_screen(item, running) {
+        if after_end(item) || (says_nothing_on_screen(item, running) && !went_on_after_asking(items, index)) {
             continue;
         }
         if is_step(item) {
@@ -320,6 +331,22 @@ mod limit_above_steps_tests;
 mod prepared_history_tests {
     use super::*;
     use crate::ledger::{Metadata, PlanStep, ToolDetail};
+
+    /// A message that is only a question has nothing on screen beside its card. Once its turn says more there is no card,
+    /// and the question has a place of its own in the thread.
+    #[test]
+    fn a_message_that_only_asks_has_its_place_once_the_turn_went_on() {
+        let ask = "<locust-ask>\nWhich file is right?\n- Keep notes.md\n- Keep NOTES.txt\n</locust-ask>";
+        let asked = vec![Item::User("Which one?".into()), said("a", ask, true)];
+        assert_eq!(thread_pieces(&asked, false), [Piece::Item(0)], "the card asks it");
+        let mut went_on = asked.clone();
+        went_on.push(said("b", "I will wait.", true));
+        assert_eq!(thread_pieces(&went_on, false), [Piece::Item(0), Piece::Item(1), Piece::Item(2)]);
+        // The person's next message ends the turn: what is said after it is another turn's.
+        let mut answered = asked;
+        answered.extend([Item::User("notes.md".into()), said("b", "Kept it.", true)]);
+        assert_eq!(thread_pieces(&answered, false), [Piece::Item(0), Piece::Item(2), Piece::Item(3)]);
+    }
 
     fn tool(id: &str, status: Status) -> Item {
         Item::Tool { name: "read_file".into(), status, summary: id.into(), detail: Box::new(ToolDetail { id: id.into(), ..Default::default() }) }
