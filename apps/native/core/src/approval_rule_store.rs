@@ -527,4 +527,31 @@ mod tests {
         assert_eq!(list(&store).unwrap_err(), UNREADABLE);
         assert_eq!(fs::read_to_string(&path).unwrap(), "{broken");
     }
+
+    /// Removing a rule takes that one rule away, and every other saved rule stays as it was.
+    #[test]
+    fn removing_one_rule_keeps_every_other() {
+        let (_dir, store) = fixture();
+        let allow = add(&store, draft(RuleEffect::Allow, RuleKind::Command, "git status", None)).unwrap();
+        let never = add(&store, draft(RuleEffect::Deny, RuleKind::Command, "rm:*", None)).unwrap();
+        let read = add(&store, draft(RuleEffect::Allow, RuleKind::Read, "README.md", Some("tm_wren"))).unwrap();
+        remove(&store, &allow.rule_id).unwrap();
+        assert_eq!(list(&store).unwrap(), vec![never, read]);
+    }
+
+    /// One saved rule that does not read makes the whole file unreadable: nothing is half-applied, and an add leaves the
+    /// file as it was rather than writing back only the rules that did read.
+    #[test]
+    fn a_file_with_one_rule_that_does_not_read_is_refused_whole_and_kept() {
+        let (dir, store) = fixture();
+        let native = dir.0.join("native");
+        let mut file = to_json(&seed_rules(&native, 2));
+        file["rules"].as_array_mut().unwrap().push(json!({"ruleId": "rule_strange", "effect": "maybe"}));
+        let path = native.join(FILE_NAME);
+        fs::write(&path, file.to_string()).unwrap();
+        let before = fs::read(&path).unwrap();
+        assert_eq!(list(&store).unwrap_err(), UNREADABLE);
+        assert!(add(&store, draft(RuleEffect::Allow, RuleKind::Command, "git status", None)).is_err());
+        assert_eq!(fs::read(&path).unwrap(), before, "the rule that did not read is still there");
+    }
 }
