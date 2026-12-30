@@ -4414,7 +4414,8 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
     let id = new_id();
     // Best effort: a record that is not written costs the next turn a full brief, and nothing else.
     if let Some(record) = &brief_record
-        && let Err(error) = crate::brief_sessions::BriefSessions::for_store(&store).record(&id, record)
+        && let Err(error) = crate::brief_sessions::BriefSessions::for_store(&store)
+            .record_in_place_of(&id, continues.as_ref().filter(|_| !is_side).map(|c| c.mission_id.as_str()), record)
     {
         eprintln!("What this session was told was not recorded: {error}");
     }
