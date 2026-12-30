@@ -1689,10 +1689,12 @@ pub fn recover_mission_from_path(path: &std::path::Path) -> Option<Value> {
         if trimmed.is_empty() {
             continue;
         }
-        // A record past `MAX_RECORD_BYTES`, or of another version than its header, is a bad record (readLedgerFile).
+        // A record past `MAX_RECORD_BYTES`, or of another version than its header, is a bad record (readLedgerFile). The
+        // header itself holds the first message, however long, and `ledger::recover` opens it.
         let Ok(rec) = serde_json::from_str::<Value>(trimmed).map_err(|_| ()).and_then(|rec| {
-            let other_version = metadata.is_some() && rec.get("schemaVersion").and_then(Value::as_u64) != Some(schema_version);
-            if line.len() > crate::ledger::MAX_RECORD_BYTES || other_version { Err(()) } else { Ok(rec) }
+            let bad = metadata.is_some()
+                && (line.len() > crate::ledger::MAX_RECORD_BYTES || rec["schemaVersion"].as_u64() != Some(schema_version));
+            if bad { Err(()) } else { Ok(rec) }
         }) else {
             push_issue(&mut issues, "invalid-record");
             break;

@@ -866,7 +866,11 @@ impl TextSystem {
         let mut layout = build(&mut self.layout_cx, &mut self.font_cx, &[], &widen);
         // The spacing each run got, against the spacing its own font needs: the latest span over
         // its first byte that sets one, looked up rather than scanned for every run.
-        let clamped = |(i, s): (usize, &Span)| (s.start.min(text.len() as u32), s.end.min(text.len() as u32), i);
+        // The same bytes `span_range` styles: an end inside a character is at that character's start.
+        let clamped = |(i, s): (usize, &Span)| {
+            let range = span_range(s);
+            (range.start as u32, range.end as u32, i)
+        };
         let spacing_cover = (!plain()).then(|| Latest::new(spans.iter().enumerate().filter(|&(i, _)| span_spacing[i].is_some()).map(clamped)));
         let tracking_cover = (!plain()).then(|| Latest::new(spans.iter().enumerate().filter(|(_, s)| s.tracking.is_some()).map(clamped)));
         let given = |at: usize| {
