@@ -1253,7 +1253,7 @@ fn a_codex_cloud_task_opens_as_a_conversation() {
                 Err("Not now".to_owned())
             }));
             s.cloud.codex.on = true;
-            s.draft.replace_text("Look at it".into());
+            s.draft.replace_text("Look at it");
             crate::submit_composer(s, tx, false);
         });
         let end = Instant::now() + Duration::from_secs(20);
