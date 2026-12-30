@@ -124,3 +124,31 @@ fn subgraphs_frame_their_entities_and_take_relationships_by_their_id() {
     }
     assert!(!texts.contains(&"end") && !texts.contains(&"id1"), "{texts:?}");
 }
+
+#[test]
+fn a_subgraph_takes_what_its_own_statements_name_and_a_relationship_stops_on_its_border() {
+    let d = er("erDiagram\n\
+         subgraph outer [Outer]\n\
+           direction LR\n\
+           subgraph inner\n\
+             A\n\
+           end\n\
+           A ||--|| B : in\n\
+         end\n\
+         subgraph empty\n\
+         end\n\
+         outer ||--o{ C : out\n\
+         inner ||--|| B : across\n\
+         end");
+    assert_eq!(d.dir, Dir::Down, "a subgraph's direction is its own");
+    let titles: Vec<&str> = d.subgraphs.iter().map(|s| s.title.as_str()).collect();
+    assert_eq!(titles, ["inner", "Outer"], "closed innermost first; the empty one frames nothing");
+    assert_eq!(d.subgraphs[0].parent, Some(1));
+    let cluster = |id: &str| d.entities.iter().find(|e| e.id == id).unwrap().cluster;
+    // erDb.ts makeUniq: A stays in the subgraph that closed first.
+    assert_eq!((cluster("A"), cluster("B"), cluster("C")), (Some(0), Some(1), None));
+    assert_eq!(d.edges[1].on_cluster, [Some(1), None], "outer -> C leaves outer's border");
+    assert_eq!(d.entities[d.edges[1].from].id, "B", "from the subgraph's last entity");
+    assert_eq!(d.edges[2].on_cluster, [Some(0), None], "B is outside inner");
+    assert!(crate::scene("erDiagram\nsubgraph S\n A ||--|| B : r\nend\nS ||--|| C : s", &DiagramStyle::neutral(false), None).is_some());
+}

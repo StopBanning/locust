@@ -7,7 +7,7 @@ use rune::{Color, TextStyle};
 
 use super::canvas::{Measured, Scene, measure_wrap};
 use super::layered::Spacing;
-use super::layered_draw::{Dir, DrawNode, ENTITY_PAD, Edge, Head, Line, draw_layered, entity_row_h};
+use super::layered_draw::{ClusterSpec, Dir, DrawNode, ENTITY_PAD, Edge, Head, Line, draw_layered, entity_row_h};
 use super::{DiagramStyle, EdgeStyle, Hover, MAX_ITEMS, NodeStyle, StyleSheet, clean, clean_quoted, statements};
 
 #[derive(Debug)]
@@ -17,6 +17,15 @@ pub(crate) struct Entity {
     pub label: String,
     pub attrs: Vec<Attr>,
     pub style: NodeStyle,
+    /// The innermost subgraph it was given to.
+    pub cluster: Option<usize>,
+}
+
+/// `subgraph id [title] … end`: erDb.ts addSubGraph.
+#[derive(Debug)]
+pub(crate) struct Subgraph {
+    pub title: String,
+    pub parent: Option<usize>,
 }
 
 /// `type name PK, FK "comment"`.
@@ -34,12 +43,23 @@ pub(crate) struct ErDiagram {
     pub dir: Dir,
     pub entities: Vec<Entity>,
     pub edges: Vec<Edge>,
+    pub subgraphs: Vec<Subgraph>,
+}
+
+/// A subgraph still open: what its own statements named, and the subgraphs closed inside it.
+struct Frame {
+    id: String,
+    title: String,
+    named: Vec<usize>,
+    inner: Vec<usize>,
 }
 
 pub(crate) fn parse<'a>(header: &'a str, body: &[&'a str], rejected: &mut Option<crate::Rejected<'a>>) -> Option<ErDiagram> {
     let mut p = Parser {
-        d: ErDiagram { title: None, dir: Dir::Down, entities: Vec::new(), edges: Vec::new() },
+        d: ErDiagram { title: None, dir: Dir::Down, entities: Vec::new(), edges: Vec::new(), subgraphs: Vec::new() },
         ids: HashMap::new(),
+        frames: Vec::new(),
+        sub_ids: HashMap::new(),
         open: None,
         skipping: false,
         styles: StyleSheet::default(),
@@ -61,14 +81,57 @@ pub(crate) fn parse<'a>(header: &'a str, body: &[&'a str], rejected: &mut Option
                 p.d.entities.truncate(entities);
                 p.d.edges.truncate(edges);
                 p.ids.retain(|_, &mut i| i < entities);
+                for f in &mut p.frames {
+                    f.named.retain(|&i| i < entities);
+                }
                 p.skipping = stmt.ends_with('{');
             }
         }
     }
+    // Subgraphs left open close at the end.
+    while p.close().is_some() {}
     for (id, &idx) in &p.ids {
         p.d.entities[idx].style = p.styles.get(id);
     }
+    p.d.drop_empty_subgraphs();
     (!p.d.entities.is_empty()).then_some(p.d)
+}
+
+impl ErDiagram {
+    /// Whether subgraph `sg` is `inner` or holds it.
+    fn holds(&self, sg: usize, inner: Option<usize>) -> bool {
+        std::iter::successors(inner, |&s| self.subgraphs[s].parent).take(self.subgraphs.len() + 1).any(|s| s == sg)
+    }
+
+    /// Subgraphs that hold no entity, however deep, frame nothing and are left out.
+    fn drop_empty_subgraphs(&mut self) {
+        let keep: Vec<bool> = (0..self.subgraphs.len()).map(|sg| self.entities.iter().any(|e| self.holds(sg, e.cluster))).collect();
+        let mut new = vec![None; keep.len()];
+        let mut n = 0;
+        for (i, &k) in keep.iter().enumerate() {
+            if k {
+                new[i] = Some(n);
+                n += 1;
+            }
+        }
+        // A kept subgraph's parent holds an entity too, so it is kept.
+        let mut i = 0;
+        self.subgraphs.retain(|_| {
+            i += 1;
+            keep[i - 1]
+        });
+        for s in &mut self.subgraphs {
+            s.parent = s.parent.and_then(|p| new[p]);
+        }
+        for e in &mut self.entities {
+            e.cluster = e.cluster.and_then(|c| new[c]);
+        }
+        for e in &mut self.edges {
+            for end in &mut e.on_cluster {
+                *end = end.and_then(|c| new[c]);
+            }
+        }
+    }
 }
 
 struct Parser {
@@ -81,12 +144,60 @@ struct Parser {
     styles: StyleSheet,
     attrs: usize,
     over: bool,
+    /// Subgraphs open, innermost last.
+    frames: Vec<Frame>,
+    /// Closed subgraphs by id: erDb.ts addRelationship takes a name that is one as that subgraph.
+    sub_ids: HashMap<String, usize>,
 }
 
 impl Parser {
     fn budget(&mut self) -> Option<()> {
-        self.over |= self.d.entities.len() + self.d.edges.len() >= MAX_ITEMS || self.attrs > MAX_ITEMS * 4;
+        self.over |= self.d.entities.len() + self.d.edges.len() + self.d.subgraphs.len() + self.frames.len() >= MAX_ITEMS || self.attrs > MAX_ITEMS * 4;
         (!self.over).then_some(())
+    }
+
+    /// `subgraph id [title]`, `subgraph "Name"` or `subgraph words` (erDiagram.jison subgraphHeader).
+    fn open_subgraph(&mut self, rest: &str) -> Option<()> {
+        let rest = rest.trim();
+        let (id, title) = match rest.find('[') {
+            Some(at) if at > 0 && rest.ends_with(']') => (clean_quoted(&rest[..at]), clean_quoted(&rest[at + 1..rest.len() - 1])),
+            _ => (clean_quoted(rest), clean_quoted(rest)),
+        };
+        if id.is_empty() {
+            return None;
+        }
+        self.budget()?;
+        self.frames.push(Frame { id, title, named: Vec::new(), inner: Vec::new() });
+        Some(())
+    }
+
+    /// `end`: the subgraph takes each entity its statements named that no subgraph closed before it took
+    /// (erDb.ts makeUniq), and the subgraphs closed inside it.
+    fn close(&mut self) -> Option<()> {
+        let f = self.frames.pop()?;
+        let sg = self.d.subgraphs.len();
+        for &i in &f.named {
+            if self.d.entities[i].cluster.is_none() {
+                self.d.entities[i].cluster = Some(sg);
+            }
+        }
+        for &i in &f.inner {
+            self.d.subgraphs[i].parent = Some(sg);
+        }
+        if let Some(outer) = self.frames.last_mut() {
+            outer.inner.push(sg);
+        }
+        self.sub_ids.entry(f.id.clone()).or_insert(sg);
+        self.d.subgraphs.push(Subgraph { title: f.title, parent: None });
+        Some(())
+    }
+
+    /// A relationship's end that names a closed subgraph: the subgraph, and its first and last entity.
+    fn subgraph_end(&self, raw: &str) -> Option<(usize, usize, usize)> {
+        let sg = *self.sub_ids.get(&clean_quoted(raw.trim()))?;
+        let mut members = (0..self.d.entities.len()).filter(|&i| self.d.holds(sg, self.d.entities[i].cluster));
+        let first = members.next()?;
+        Some((sg, first, members.last().unwrap_or(first)))
     }
 
     fn statement(&mut self, s: &str) -> Option<()> {
@@ -103,6 +214,8 @@ impl Parser {
         }
         let word = s.split(|c: char| c.is_whitespace() || c == ':').next().unwrap_or("");
         match word {
+            "subgraph" => return self.open_subgraph(&s["subgraph".len()..]),
+            "end" if s == "end" => return self.close(),
             "title" => {
                 let t = clean_quoted(s["title".len()..].trim());
                 if !t.is_empty() {
@@ -111,7 +224,11 @@ impl Parser {
                 return Some(());
             }
             "direction" => {
-                self.d.dir = Dir::parse(s["direction".len()..].trim())?;
+                let dir = Dir::parse(s["direction".len()..].trim())?;
+                // erDiagram.jison: a direction inside a subgraph is that subgraph's; one layout direction here.
+                if self.frames.is_empty() {
+                    self.d.dir = dir;
+                }
                 return Some(());
             }
             "accTitle" | "accDescr" => return Some(()),
@@ -164,11 +281,25 @@ impl Parser {
             None => (s.trim(), None),
         };
         let (a, start, line, end, b) = symbolic(lhs).or_else(|| worded(lhs))?;
-        let from = self.entity(a)?;
-        let to = self.entity(b)?;
+        // A subgraph end leaves from its last entity and arrives at its first, and stops on its border unless the
+        // other end is inside it.
+        let (sa, sb) = (self.subgraph_end(a), self.subgraph_end(b));
+        let from = match sa {
+            Some((_, _, last)) => last,
+            None => self.entity(a)?,
+        };
+        let to = match sb {
+            Some((_, first, _)) => first,
+            None => self.entity(b)?,
+        };
         self.budget()?;
+        let inside = |sg: usize, other: Option<(usize, usize, usize)>, v: usize| match other {
+            Some((o, _, _)) => self.d.holds(sg, Some(o)),
+            None => self.d.holds(sg, self.d.entities[v].cluster),
+        };
+        let on_cluster = [sa.filter(|&(sg, ..)| !inside(sg, sb, to)).map(|s| s.0), sb.filter(|&(sg, ..)| !inside(sg, sa, from)).map(|s| s.0)];
         let label = label.filter(|l| !l.is_empty());
-        self.d.edges.push(Edge { from, to, label, label_spans: Vec::new(), line, start, end, minlen: 1, style: EdgeStyle::default(), on_cluster: [None; 2] });
+        self.d.edges.push(Edge { from, to, label, label_spans: Vec::new(), line, start, end, minlen: 1, style: EdgeStyle::default(), on_cluster });
         Some(())
     }
 
@@ -193,11 +324,14 @@ impl Parser {
             Some(&i) => i,
             None => {
                 self.budget()?;
-                self.d.entities.push(Entity { id: id.to_owned(), label: clean(id), attrs: Vec::new(), style: NodeStyle::default() });
+                self.d.entities.push(Entity { id: id.to_owned(), label: clean(id), attrs: Vec::new(), style: NodeStyle::default(), cluster: None });
                 self.ids.insert(id.to_owned(), self.d.entities.len() - 1);
                 self.d.entities.len() - 1
             }
         };
+        if let Some(f) = self.frames.last_mut() {
+            f.named.push(idx);
+        }
         if let Some(a) = alias.filter(|a| !a.is_empty()) {
             self.d.entities[idx].label = a;
         }
@@ -363,10 +497,11 @@ pub(crate) fn draw(d: &ErDiagram, paint: &DiagramStyle, hover: Option<(Hover, Co
                 *last += w - table;
             }
             let h = name.size[1] + ENTITY_PAD[1] * 2.0 + rows.iter().map(|r| entity_row_h(r)).sum::<f32>();
-            DrawNode::Entity { name, rows, cols, size: [w, h.max(36.0)], style: e.style }
+            DrawNode::Entity { name, rows, cols, size: [w, h.max(36.0)], cluster: e.cluster, style: e.style }
         })
         .collect();
-    draw_layered(d.dir, &nodes, &d.edges, &[], &SPACING, paint, hover)
+    let clusters: Vec<ClusterSpec> = d.subgraphs.iter().map(|s| ClusterSpec { title: s.title.clone(), title_spans: Vec::new(), parent: s.parent }).collect();
+    draw_layered(d.dir, &nodes, &d.edges, &clusters, &SPACING, paint, hover)
 }
 
 #[cfg(test)]
