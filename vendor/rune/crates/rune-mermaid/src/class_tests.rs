@@ -91,3 +91,29 @@ fn a_note_finds_its_class_wherever_the_class_is_declared() {
     let notes: Vec<(&str, Option<&str>)> = c.notes.iter().map(|n| (n.text.as_str(), n.class.map(|i| c.classes[i].id.as_str()))).collect();
     assert_eq!(notes, [("before", Some("Later")), ("alone", None), ("general", None)], "an unquoted note does not read");
 }
+
+// classTypes.ts ClassMember: generics nest (common.ts parseGenericTypes pairs the outermost tildes first), a method's
+// return type follows ` : `, and a closing `$` or `*` is the member's classifier (underlined or italic), not a word of it.
+// `List~List~int~~` drew as `List<List>int<>` and the classifiers were shown as written.
+#[test]
+fn members_read_as_mermaids_class_member_shows_them() {
+    let c = cls("classDiagram\n\
+        class Square~Shape~{\n\
+            int id\n\
+            List~int~ position\n\
+            setPoints(List~int~ points)\n\
+            getPoints() List~int~\n\
+        }\n\
+        Square : +getDistanceMatrix() List~List~int~~\n\
+        Square : someAbstractMethod()*\n\
+        Square : someStaticMethod() String$\n\
+        Square : String someField$\n\
+        Square : -Map~K, V~ table");
+    let sq = &c.classes[0];
+    assert_eq!(sq.label, "Square<Shape>");
+    assert_eq!(sq.fields, ["int id", "List<int> position", "String someField", "-Map<K, V> table"]);
+    assert_eq!(
+        sq.methods,
+        ["setPoints(List<int> points)", "getPoints() : List<int>", "+getDistanceMatrix() : List<List<int>>", "someAbstractMethod()", "someStaticMethod() : String"]
+    );
+}
