@@ -200,3 +200,18 @@ fn a_follow_up_takes_its_thread_once() {
     assert_eq!(runtime.thread.as_deref(), Some(THREAD));
     assert_eq!(runtime.queued.iter().filter(|event| event.kind == "run.started").count(), 1);
 }
+
+/// Codex says nothing of its thinking in the cloud today (0.180.0). The day it does, the thinking is shown and kept.
+#[test]
+fn what_codex_thought_in_the_cloud_is_kept_as_thinking() {
+    let mut runtime = back(None, Vec::new());
+    for item in [json!({"type": "reasoning", "text": "First thought"}), json!({"type": "reasoning", "summary": ["Second", " "], "content": ["thought"]}),
+        json!({"type": "reasoning", "summary": []})] {
+        runtime.heard(&json!({"type": "item.completed", "item": item}).to_string());
+    }
+    let got: Vec<_> = runtime.queued.iter().filter(|e| e.kind == "step.completed").map(|e| {
+        assert_eq!(e.payload["itemType"], "reasoning");
+        (e.payload["itemId"].as_str().unwrap().to_owned(), e.payload["message"].as_str().unwrap().to_owned())
+    }).collect();
+    assert_eq!(got, [("cloud_thought_0".into(), "First thought".into()), ("cloud_thought_1".into(), "Second\n\nthought".into())]);
+}

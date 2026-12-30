@@ -165,13 +165,29 @@ pub(crate) fn starting(s: &State) -> bool {
 /// Cloud is on with a Codex model, and this Codex can say what its task does while it works: the send goes as any other
 /// does, and the task is a conversation. An older Codex only starts one (`send` below).
 pub(crate) fn as_a_chat(s: &State) -> bool {
-    s.cloud.codex.on && codex_picked(s) && s.engine == Some(crate::Kind::Native)
+    s.cloud.codex.on && codex_picked(s) && can_be_a_chat(s)
+}
+
+/// A task sent to Codex Cloud from here would be a conversation, on the model picked.
+pub(crate) fn can_be_a_chat(s: &State) -> bool {
+    locust_core::native::CODEX_CLOUD_CHATS && s.engine == Some(crate::Kind::Native)
         && s.cloud.codex.make.is_none() && s.cloud.codex.legacy_cloud != Some(true)
 }
 
-/// The conversation on screen works in Codex Cloud already, so what is sent there goes on with it.
+/// What the mode chip says of a chat in Codex Cloud, and why it says no mode.
+pub(crate) const CHIP: &str = "Codex Cloud";
+pub(crate) const CHIP_TIP: &str = "This chat works in Codex Cloud, on your GitHub repository. Codex Cloud decides what it may do, and your files here don't change.";
+pub(crate) const NO_MODE_HERE: &str = "Codex Cloud decides what this chat may do, so there is no mode to pick here.";
+
+/// What is sent from the box goes to Codex Cloud and stays a chat: no mode of Locust's reaches it there.
+pub(crate) fn in_codex_cloud(s: &State) -> bool {
+    codex_picked(s) && (as_a_chat(s) || on_a_cloud_chat(s))
+}
+
+/// The conversation on screen works in Codex Cloud already, so what is sent there goes on with it. Home and the Board
+/// keep the last conversation behind them, and a send from there is not for it.
 fn on_a_cloud_chat(s: &State) -> bool {
-    s.ledger.as_ref().and_then(|pane| pane.snapshot.turn_metas.iter().find(|m| m.mission_id == pane.snapshot.tip))
+    crate::page_shown(s) == crate::pages::Page::Conversation && s.ledger.as_ref().and_then(|pane| pane.snapshot.turn_metas.iter().find(|m| m.mission_id == pane.snapshot.tip))
         .is_some_and(|m| m.codex_cloud)
 }
 

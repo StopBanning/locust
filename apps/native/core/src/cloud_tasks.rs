@@ -86,6 +86,8 @@ pub(crate) enum CloudExecEvent {
     TurnStarted,
     /// One whole message of Codex's.
     Said(String),
+    /// What Codex thought, where it says so.
+    Thought(String),
     Finished,
     /// With Codex's reason, such as a usage limit and when it ends.
     Failed(Option<String>),
@@ -101,6 +103,13 @@ pub(crate) fn cloud_exec_event(line: &str) -> Option<CloudExecEvent> {
         "turn.started" => Some(CloudExecEvent::TurnStarted),
         "item.completed" if event["item"]["type"] == "agent_message" => {
             Some(CloudExecEvent::Said(event["item"]["text"].as_str()?.to_owned()))
+        }
+        "item.completed" if event["item"]["type"] == "reasoning" => {
+            let item = &event["item"];
+            let parts = |key: &str| item[key].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>();
+            let thought = [item["text"].as_str().into_iter().collect(), parts("summary"), parts("content")].concat().into_iter()
+                .filter(|words| !words.trim().is_empty()).collect::<Vec<_>>().join("\n\n");
+            (!thought.is_empty()).then_some(CloudExecEvent::Thought(thought))
         }
         "turn.completed" => Some(CloudExecEvent::Finished),
         "turn.failed" => Some(CloudExecEvent::Failed(event["error"]["message"].as_str().map(str::to_owned))),

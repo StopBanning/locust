@@ -1267,3 +1267,44 @@ fn a_codex_cloud_task_opens_as_a_conversation() {
         assert!(rt.state.cloud.codex.on, "the next press is still for the cloud");
     }
 }
+
+/// In Codex Cloud no mode of Locust's reaches the task: the chip says where the chat works, and no road picks a mode.
+#[test]
+fn a_chat_in_codex_cloud_says_so_and_offers_no_mode() {
+    let chip = |rt: &Runtime<State>| row(rt, "mode-chip").label.unwrap();
+    let (_world, mut rt) = window("codex", false, false, Some("tip"));
+    rt.update(|s, _| s.engine = Some(crate::Kind::Native));
+    settle(&mut rt);
+    let here = chip(&rt);
+    assert_ne!(here, "Mode: Codex Cloud");
+    // Cloud picked for a new task, and then a conversation that works there already.
+    for in_the_cloud in [false, true] {
+        rt.update(|s, _| {
+            s.cloud.codex.on = !in_the_cloud;
+            s.ledger.as_mut().unwrap().snapshot.turn_metas[0].codex_cloud = in_the_cloud;
+        });
+        settle(&mut rt);
+        assert_eq!(chip(&rt), "Mode: Codex Cloud");
+        assert!(!row(&rt, "mode-chip").focusable);
+        press(&mut rt, "mode-chip");
+        assert!(!rt.state.mode_menu, "nothing to pick");
+        let before = rt.state.composer_mode.clone();
+        rt.update(|s, _| crate::composer_wiring::cycle_mode(s));
+        assert_eq!(rt.state.composer_mode, before, "Shift+Tab changes no mode there");
+        let plan = crate::composer::slash_commands().into_iter()
+            .find(|c| matches!(c.action, crate::composer::SlashAction::Mode("plan"))).unwrap();
+        rt.update(|s, _| crate::composer_wiring::run_slash_command(s, &plan));
+        assert_eq!(rt.state.composer_mode, before);
+        assert_eq!(rt.state.composer_note.as_deref(), Some(crate::cloud_tasks::NO_MODE_HERE));
+    }
+    // The conversation is left behind on Home: what is sent from there is a task of its own.
+    rt.update(|s, _| s.cloud.codex.on = true);
+    assert!(!crate::cloud_tasks::starts_its_own_chat(&rt.state));
+    rt.update(|s, _| crate::pages::show(s, crate::pages::Page::Home));
+    assert!(crate::cloud_tasks::starts_its_own_chat(&rt.state), "never sent on in the conversation behind Home");
+    rt.update(|s, _| { crate::pages::show(s, crate::pages::Page::Conversation); s.cloud.codex.on = false; });
+    // A conversation that works here has its mode back.
+    rt.update(|s, _| s.ledger.as_mut().unwrap().snapshot.turn_metas[0].codex_cloud = false);
+    settle(&mut rt);
+    assert_eq!(chip(&rt), here);
+}

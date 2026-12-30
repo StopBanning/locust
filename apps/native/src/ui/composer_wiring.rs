@@ -742,6 +742,9 @@ pub(super) fn run_slash_command(s: &mut State, command: &composer::SlashCommand)
             if !locust_core::org_policy::mode_allowed(Some(&locust_core::org_policy::current()), mode) {
                 return;
             }
+            if crate::cloud_tasks::in_codex_cloud(s) {
+                s.composer_note = Some(crate::cloud_tasks::NO_MODE_HERE.into());
+            }
             pick_composer_mode(s, (*mode).to_owned());
             s.draft.clear();
         }

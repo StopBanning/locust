@@ -113,6 +113,7 @@ pub struct CodexCloud {
     taken: bool,
     said: Vec<String>,
     items: usize,
+    thoughts: usize,
     queued: VecDeque<Event>,
     looking: Option<Receiver<Option<Seen>>>,
     next_look: Option<Instant>,
@@ -129,7 +130,7 @@ impl CodexCloud {
     pub(crate) fn new(program: PathBuf, env: Vec<(&'static str, String)>, look: Look) -> Self {
         Self {
             program, env, on_thread: None, look, line: None, prompt: String::new(), thread: None, follows: false, taken: false,
-            said: Vec::new(), items: 0, queued: VecDeque::new(), looking: None, next_look: None,
+            said: Vec::new(), items: 0, thoughts: 0, queued: VecDeque::new(), looking: None, next_look: None,
             looks_without_news: 0, unread: 0, quiet: 0, told: Vec::new(), stopping: None, ended: false,
         }
     }
@@ -232,6 +233,15 @@ impl CodexCloud {
                 if !words.trim().is_empty() {
                     self.message(words, "item.completed");
                 }
+            }
+            Some(CloudExecEvent::Thought(words)) => {
+                self.taken = true;
+                let id = format!("cloud_thought_{}", self.thoughts);
+                self.thoughts += 1;
+                self.queued.push_back(self.event("step.completed", json!({
+                    "stepKind": "item", "itemId": id, "itemType": "reasoning", "message": text(&words, 16_384),
+                    "evidence": evidence_of("item.completed", None),
+                })));
             }
             Some(CloudExecEvent::Finished) => self.end("run.completed", json!({})),
             Some(CloudExecEvent::Failed(message)) => {
