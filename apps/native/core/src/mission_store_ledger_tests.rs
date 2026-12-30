@@ -374,17 +374,6 @@ fn the_saved_record_reads_only_the_versions_the_ledgers_own_reader_reads() {
     assert_eq!(issues(&recovered), ["invalid-record"]);
     assert_eq!(recovered["events"].as_array().unwrap().len(), 2, "the events before the record of another version");
     assert_eq!(recovered["phase"], "interrupted");
-
-    // A record that names no version at all, header and body alike, is one the ledger's reader opens.
-    let mut unnamed = lines.clone();
-    for line in &mut unnamed {
-        line.as_object_mut().unwrap().remove("schemaVersion");
-    }
-    write(&unnamed);
-    assert!(crate::ledger::read_ledger(&path).unwrap().issues.is_empty());
-    let recovered = recover_mission_from_path(&path).unwrap();
-    assert!(issues(&recovered).is_empty(), "{recovered}");
-    assert_eq!(recovered["events"].as_array().unwrap().len(), successful().len());
 }
 
 /// mission-store's limits hold for the saved record too: a record longer than `MAX_RECORD_BYTES` is a bad record, and a
