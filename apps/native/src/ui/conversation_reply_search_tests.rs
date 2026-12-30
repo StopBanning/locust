@@ -456,6 +456,10 @@ fn a_finished_answer_that_was_replaced_is_searched_as_it_reads_now() {
     fragment(&mut file, 3, "cut", "A swift, perhaps", "append", false);
     event(&mut file, 4, "run.cancelled", json!({}));
     assert!(!found("swift"));
+    // The next try names its messages from the start again: this is another one, not the one above.
+    event(&mut file, 5, "run.started", json!({}));
+    fragment(&mut file, 6, "answer", "A plover, too.", "append", true);
+    assert!(found("plover") && found("wren"));
     let _ = fs::remove_dir_all(dir);
 }
 
