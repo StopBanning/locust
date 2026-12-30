@@ -1210,9 +1210,10 @@ fn a_link_nobody_could_write_to_is_still_closed_first() {
         std::fs::create_dir(&lock).unwrap();
         assert!(f.hooks.drop_waiting(&f.routine_id).is_err());
         std::fs::remove_dir(&lock).unwrap();
+        let mut made = None;
         match first {
             "sync" => f.hooks.sync().unwrap(),
-            "editor" => assert!(f.hooks.state(&f.routine_id, true).unwrap().url.is_some()),
+            "editor" => made = Some(f.hooks.state(&f.routine_id, true).unwrap().url.expect("a new link")),
             _ => {}
         }
         assert!(f.hooks.ready(&f.routine_id).unwrap().is_none(), "{first}");
@@ -1220,6 +1221,9 @@ fn a_link_nobody_could_write_to_is_still_closed_first() {
         assert!(f.hooks.ready(&f.routine_id).unwrap().is_none(), "{first}");
         assert!(f.tick().is_empty(), "{first}");
         // The link made then is the one that stays, and takes what comes from now on.
+        if made.is_some() {
+            assert_eq!(f.hooks.state(&f.routine_id, false).unwrap().url, made);
+        }
         f.call("a new call");
         f.hooks.sync().unwrap();
         assert_eq!(f.hooks.ready(&f.routine_id).unwrap().unwrap().count, 1, "{first}");

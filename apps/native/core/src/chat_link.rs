@@ -426,6 +426,8 @@ impl State {
 thread_local! {
     /// Called once by this test's thread as it comes to wait for its turn.
     pub(crate) static AT_THE_GATE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+    /// Called once by this test's thread when it has its turn, before it looks at its place in the chat.
+    pub(crate) static BEFORE_THE_PLACE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     /// Called once by this test's thread as it writes its place in the chat.
     pub(crate) static WRITING_THE_PLACE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     /// How often a link started by this test's thread looks at the refusal and its commands.
@@ -1223,6 +1225,10 @@ impl ChatLink {
     /// Moves the place in the chat: on disk first, and only then for the next look. A place nobody could save is never
     /// asked past, whatever becomes of the link while it is written. False when the link is not `current` any more.
     fn persist_place(&self, offset: i64, current: impl Fn(&State) -> bool) -> std::io::Result<bool> {
+        #[cfg(test)]
+        if let Some(before) = BEFORE_THE_PLACE.with(|hook| hook.borrow_mut().take()) {
+            before();
+        }
         let _guard = crate::invariants::gate(&self.persist_lock);
         let mut moved = {
             let s = crate::invariants::lock(&self.state);

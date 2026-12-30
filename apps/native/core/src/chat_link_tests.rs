@@ -1614,6 +1614,23 @@ fn a_message_taken_while_the_link_stops_is_answered() {
     assert_eq!(events.offset(), None, "and then it stopped");
 }
 
+/// Locust lets the link go just before a message's place is looked at: neither the place nor the message is taken, so
+/// the next look is given it again.
+#[test]
+fn a_message_whose_link_is_let_go_first_is_left_for_the_next_look() {
+    let h = make_harness("place-let-go", two_mates());
+    pair_chat(&h);
+    let events = h.app.events.lock().unwrap().clone().unwrap();
+    let now = h.clock.load(Ordering::SeqCst);
+    events.set_offset(41);
+    let link = h.link.clone();
+    crate::chat_link::BEFORE_THE_PLACE.with(|hook| *hook.borrow_mut() = Some(Box::new(move || link.dispose())));
+    assert!(events.message_at(incoming("user_1", "chat_1", "q", Some("/ada go"), now), 42));
+    assert!(h.started.lock().unwrap().is_empty());
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(h.dir.join("fake-chat.json")).unwrap()).unwrap();
+    assert_eq!(saved["offset"], 41);
+}
+
 /// The organization turns chat off while a place is being refused by the disk. On again, the message is still asked for.
 #[test]
 fn a_place_refused_while_the_link_stops_is_asked_for_again() {
