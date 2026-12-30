@@ -3254,6 +3254,11 @@ impl PhoneAnywhereInner {
         // A reply the line did not take waits for the next line. The phone asked by number, so one that did arrive after
         // all is only answered twice.
         if socket.is_some_and(|(_, socket)| socket.send(frame.to_string()).is_ok()) {
+            // This line takes replies again: what an earlier refusal left behind goes too.
+            let waiting = !self.state.lock().unwrap().deferred_replies.is_empty();
+            if let Some(line) = tried.filter(|_| waiting) {
+                self.flush_device_replies(line);
+            }
             return;
         }
         let mut st = self.state.lock().unwrap();
@@ -3274,7 +3279,7 @@ impl PhoneAnywhereInner {
         }
     }
 
-    fn flush_device_replies(&self, connection: u64) {
+    fn flush_device_replies(&self, mut connection: u64) {
         loop {
             let (socket, mut reply) = {
                 let mut st = self.state.lock().unwrap();
@@ -3293,8 +3298,13 @@ impl PhoneAnywhereInner {
                 let mut st = self.state.lock().unwrap();
                 if reply.refused < REPLY_LINES && device_still_linked(&st, &reply.device, &reply.room, &reply.link) {
                     st.deferred_replies.push_front(reply);
+                    // A line that came while this one was failing found nothing waiting: it is this worker's to use.
+                    match st.socket.as_ref().filter(|(id, _)| st.connected && *id != connection) {
+                        Some((id, _)) => connection = *id,
+                        None => return,
+                    }
                 }
-                return;
+                // One that was given up lets the next have its turn.
             }
         }
     }

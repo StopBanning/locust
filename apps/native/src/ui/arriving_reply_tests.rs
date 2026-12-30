@@ -73,6 +73,20 @@ impl Pair {
         (after.0-before.0,after.1-before.1)
     }
 
+    /// As `read`, for words that build no finished row. The whole run is one program: a conversation another test starts
+    /// reaches every window's poll, and rightly builds its rows once. After that, two more reads have to build none.
+    fn quiet_read(&mut self,what:&str,words:&'static str)->usize {
+        let (hits,builds)=self.read(what,more(words));
+        if builds==0 { return hits; }
+        let mut least=usize::MAX;
+        for again in 1..3 {
+            let (hits,builds)=self.read(&format!("{what}, again {again}"),more(words));
+            assert_eq!(builds,0,"{what}: no finished row is built again");
+            least=least.min(hits);
+        }
+        least
+    }
+
     /// What a big change leaves for the next frames (places told to the state, rows coming in) is over.
     fn settle(&mut self) { self.both(|rt|for _ in 0..40 { rt.frame(TICK); }); }
 
@@ -135,8 +149,7 @@ fn finished_rows_stay_as_they_are_while_only_the_arriving_words_change() {
     pair.settle();
     pair.read("the first words",more(" begins"));
     for n in 0..4 {
-        let (hits,builds)=pair.read(&format!("words {n}"),more(" and goes on"));
-        assert_eq!(builds,0,"words {n}: no finished row is built again");
+        let hits=pair.quiet_read(&format!("words {n}")," and goes on");
         assert!(hits>=7,"words {n}: the running turn's finished rows are kept, not only skipped: {hits}");
     }
     assert!(says(&pair.kept,"and goes on and goes on and goes on and goes on"),"the new words are on screen");
@@ -144,8 +157,7 @@ fn finished_rows_stay_as_they_are_while_only_the_arriving_words_change() {
     let tall=|pair:&Pair|pair.kept.state.prompt_rail.column_rect[3];
     let before=tall(&pair);
     for n in 0..4 {
-        let (hits,builds)=pair.read(&format!("line {n}"),more("\n\nAnother paragraph of it."));
-        assert_eq!(builds,0,"line {n}: no finished row is built again");
+        let hits=pair.quiet_read(&format!("line {n}"),"\n\nAnother paragraph of it.");
         assert!(hits>=7,"line {n}: {hits}");
     }
     assert!(tall(&pair)>before+60.0,"the conversation grew: {before} to {}",tall(&pair));
@@ -155,9 +167,8 @@ fn finished_rows_stay_as_they_are_while_only_the_arriving_words_change() {
     pair.settle();
     pair.read("the first words after leaving the box",more(" Now"));
     for n in 0..3 {
-        let (hits,builds)=pair.read(&format!("away from the box {n}"),more("\n\nAnd on."));
+        let hits=pair.quiet_read(&format!("away from the box {n}"),"\n\nAnd on.");
         assert!(!pair.kept.state.draft.focused,"the box has no cursor");
-        assert_eq!(builds,0,"away from the box {n}: no finished row is built again");
         assert!(hits>=7,"away from the box {n}: {hits}");
     }
     pair.both(|rt|press(rt,"composer"));

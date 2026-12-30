@@ -168,13 +168,15 @@ pub trait ChatEvents: Send + Sync {
     fn press(&self, press: ChatPress);
     /// The same for a service read from a saved place: the place moves past this one as it is handed over, so one that
     /// was not handed over is read again, and one that may have started something never is.
-    fn message_at(&self, incoming: ChatIncoming, next: i64) {
+    fn message_at(&self, incoming: ChatIncoming, next: i64) -> bool {
         self.set_offset(next);
         self.message(incoming);
+        true
     }
-    fn press_at(&self, press: ChatPress, next: i64) {
+    fn press_at(&self, press: ChatPress, next: i64) -> bool {
         self.set_offset(next);
         self.press(press);
+        true
     }
     fn connected(&self);
     fn reconnecting(&self, _gap: SleepGap) {}
@@ -359,7 +361,6 @@ struct Unsent {
     successor_of: Option<String>,
     parts: std::collections::VecDeque<String>,
     index: usize,
-    sent: Vec<SavedAnswer>,
 }
 
 struct PostingCard {
@@ -490,6 +491,8 @@ pub struct ChatLink {
     file: PathBuf,
     state: Mutex<State>,
     turn_lock: Mutex<()>,
+    /// Held by whoever sends what waited out a reconnect.
+    flushing: Mutex<()>,
     persist_lock: Mutex<()>,
     /// When Locust opened: a message from before that came while it was closed.
     opened_at: u64,
@@ -511,21 +514,40 @@ impl EventsAdapter {
         }
     }
 
-    /// Hands something over once it is its turn, unless the link was let go while it waited for that.
-    fn hand_over(&self, next: Option<i64>, take: impl FnOnce(&Arc<ChatLink>)) {
-        let Some(link) = self.link.upgrade() else { return };
+    /// Hands something over once it is its turn, unless the link was let go while it waited for that. False when the
+    /// place after it could not be saved: started now, it would be started again by the next Locust that opens.
+    fn hand_over(&self, next: Option<i64>, take: impl FnOnce(&Arc<ChatLink>)) -> bool {
+        let Some(link) = self.link.upgrade() else { return true };
         #[cfg(test)]
         if let Some(at_the_gate) = AT_THE_GATE.with(|hook| hook.borrow_mut().take()) {
             at_the_gate();
         }
         let _turn = crate::invariants::gate(&link.turn_lock);
         if self.stopped.is_stopped() {
-            return;
+            return true;
         }
-        if let Some(next) = next {
-            self.set_offset(next);
+        if next.is_some_and(|next| !self.save_offset(next)) {
+            return false;
         }
         take(&link);
+        true
+    }
+
+    /// Moves the place in the chat, on disk too. A place the disk refused is put back.
+    fn save_offset(&self, offset: i64) -> bool {
+        let Some(link) = self.link.upgrade() else { return true };
+        let before = {
+            let mut s = crate::invariants::lock(&link.state);
+            if !self.current(&s) { return true; }
+            let Some(sv) = s.saved.as_mut() else { return true };
+            sv.offset.replace(offset)
+        };
+        if link.persist_snapshot(None).is_ok() { return true; }
+        let mut s = crate::invariants::lock(&link.state);
+        if self.current(&s) && let Some(sv) = s.saved.as_mut() && sv.offset == Some(offset) {
+            sv.offset = before;
+        }
+        false
     }
 }
 
@@ -557,13 +579,13 @@ impl ChatEvents for EventsAdapter {
         self.hand_over(None, |link| link.take_press(press));
     }
 
-    fn message_at(&self, incoming: ChatIncoming, next: i64) {
+    fn message_at(&self, incoming: ChatIncoming, next: i64) -> bool {
         self.woken();
-        self.hand_over(Some(next), |link| link.take_message(incoming));
+        self.hand_over(Some(next), |link| link.take_message(incoming))
     }
 
-    fn press_at(&self, press: ChatPress, next: i64) {
-        self.hand_over(Some(next), |link| link.take_press(press));
+    fn press_at(&self, press: ChatPress, next: i64) -> bool {
+        self.hand_over(Some(next), |link| link.take_press(press))
     }
 
     fn connected(&self) {
@@ -657,17 +679,7 @@ impl ChatEvents for EventsAdapter {
     }
 
     fn set_offset(&self, offset: i64) {
-        if let Some(link) = self.link.upgrade() {
-            let snapshot = {
-                let mut s = crate::invariants::lock(&link.state);
-                if !self.current(&s) { return; }
-                if let Some(sv) = s.saved.as_mut() {
-                    sv.offset = Some(offset);
-                }
-                s.saved.clone()
-            };
-            let _ = link.persist_snapshot(snapshot);
-        }
+        self.save_offset(offset);
     }
 }
 
@@ -707,6 +719,7 @@ pub fn create_chat_link(app: Arc<dyn ChatApp>, options: ChatLinkOptions) -> Arc<
             disposed: false,
         }),
         turn_lock: Mutex::new(()),
+        flushing: Mutex::new(()),
         persist_lock: Mutex::new(()),
     })
 }
@@ -2264,6 +2277,26 @@ impl ChatLink {
         }
     }
 
+    /// Answers a card whose message is `message_id`, while the chat this link is paired with becomes `place`.
+    #[cfg(test)]
+    pub(crate) fn settle_as_the_chat_changes(self: &Arc<Self>, message_id: &str, place: &str) {
+        crate::invariants::lock(&self.state).saved.as_mut().unwrap().cards.push(SavedCard {
+            key: "ap_1".into(), approval_id: "ap_1".into(), mission_id: "m_1".into(), message_id: message_id.into(),
+            text: "May I?".into(), question: None,
+        });
+        let saving = crate::invariants::gate(&self.persist_lock);
+        let link = self.clone();
+        let settling = std::thread::spawn(move || link.settle("ap_1", "Allowed."));
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !crate::invariants::lock(&self.state).saved.as_ref().unwrap().cards.is_empty() {
+            assert!(std::time::Instant::now() < until, "the card was never taken");
+            std::thread::yield_now();
+        }
+        crate::invariants::lock(&self.state).saved.as_mut().unwrap().chat.as_mut().unwrap().place = place.into();
+        drop(saving);
+        settling.join().unwrap();
+    }
+
     fn settle(&self, approval_id: &str, said: &str) {
         let (card, snapshot) = {
             let mut s = crate::invariants::lock(&self.state);
@@ -2278,10 +2311,14 @@ impl ChatLink {
                 return;
             };
             let card = sv.cards.remove(pos);
-            (card, Some(sv.clone()))
+            // The chat this card is in, taken with the card: by the time it is edited another chat may be paired.
+            let place = sv.chat.as_ref().map(|c| c.place.clone());
+            let snapshot = sv.clone();
+            ((card, place.zip(s.transport.clone())), Some(snapshot))
         };
         let _ = self.persist_snapshot(snapshot);
-        self.edit_raw(&card.message_id, &format!("{}\n\n{}", card.text, self.app.bold(said)));
+        let (card, Some((place, transport))) = card else { return };
+        transport.edit(&place, &card.message_id, &format!("{}\n\n{}", card.text, self.app.bold(said)));
     }
 
     fn from_here(&self, mission_id: &str) -> Option<(Option<SavedTurn>, Option<String>)> {
@@ -2339,7 +2376,6 @@ impl ChatLink {
             teammate_id: teammate_id.map(str::to_owned),
             parts: self.app.answer_parts(name, &scrubbed).into(),
             index: 0,
-            sent: Vec::new(),
         });
     }
 
@@ -2367,17 +2403,31 @@ impl ChatLink {
                 buttons: Vec::new(),
             };
             if let Some(message_id) = transport.send(&place, part, &extra) {
-                answer.sent.push(SavedAnswer {
-                    message_id,
-                    mission_id: answer.mission_id.clone(),
-                    conversation_id: answer.conversation_id.clone(),
-                    teammate_id: answer.teammate_id.clone(),
-                });
+                // Known at once: the person can reply to this part while the rest still waits.
+                let snapshot = {
+                    let mut s = crate::invariants::lock(&self.state);
+                    if s.pairing != answer.pairing {
+                        return;
+                    }
+                    let Some(sv) = s.saved.as_mut() else { return };
+                    sv.answers.push(SavedAnswer {
+                        message_id,
+                        mission_id: answer.mission_id.clone(),
+                        conversation_id: answer.conversation_id.clone(),
+                        teammate_id: answer.teammate_id.clone(),
+                    });
+                    if sv.answers.len() > MAX_ANSWERS_KEPT {
+                        let drop_n = sv.answers.len() - MAX_ANSWERS_KEPT;
+                        sv.answers.drain(..drop_n);
+                    }
+                    s.saved.clone()
+                };
+                let _ = self.persist_snapshot(snapshot);
             }
             answer.parts.pop_front();
             answer.index += 1;
         }
-        let Unsent { pairing, mission_id, teammate_id, origin, successor_of, sent, .. } = answer;
+        let Unsent { pairing, mission_id, teammate_id, origin, successor_of, .. } = answer;
         let (place, transport, snapshot) = {
             let mut s = crate::invariants::lock(&self.state);
             if s.pairing != pairing {
@@ -2386,11 +2436,6 @@ impl ChatLink {
             let place = s.saved.as_ref().and_then(|sv| sv.chat.as_ref()).map(|c| c.place.clone());
             let transport = s.transport.clone();
             if let Some(sv) = s.saved.as_mut() {
-                sv.answers.extend(sent);
-                if sv.answers.len() > MAX_ANSWERS_KEPT {
-                    let drop_n = sv.answers.len() - MAX_ANSWERS_KEPT;
-                    sv.answers.drain(..drop_n);
-                }
                 // The next message goes on from here, unless the chat has gone on from a newer turn already.
                 if let Some(tid) = teammate_id
                     && sv.conversations.get(&tid).is_none_or(|kept| *kept == mission_id || successor_of.as_ref() == Some(kept)
@@ -2415,7 +2460,7 @@ impl ChatLink {
     }
 
     fn flush_pending_ends(self: &Arc<Self>, signal: &Arc<StopSignal>) {
-        let pending: Vec<_> = {
+        {
             let state = crate::invariants::lock(&self.state);
             if !state.connected || state.transport.is_none()
                 || state.ticker_stop.as_ref().is_none_or(|current| !Arc::ptr_eq(signal, current))
@@ -2425,14 +2470,19 @@ impl ChatLink {
             if state.unsent.is_empty() && state.pending_ends.is_empty() {
                 return;
             }
-            state.pending_ends.iter().filter(|id| !state.ending.contains(*id)).cloned().collect()
-        };
+        }
         {
             let link = self.clone();
             let signal = signal.clone();
             std::thread::spawn(move || {
                 let current = |state: &State| state.connected
                     && state.ticker_stop.as_ref().is_some_and(|current| Arc::ptr_eq(&signal, current));
+                // Every good look at the chat asks for this: one at a time, or a later answer passes an earlier one.
+                let _one = crate::invariants::gate(&link.flushing);
+                let pending: Vec<_> = {
+                    let state = crate::invariants::lock(&link.state);
+                    state.pending_ends.iter().filter(|id| !state.ending.contains(*id)).cloned().collect()
+                };
                 loop {
                     let answer = {
                         let mut state = crate::invariants::lock(&link.state);

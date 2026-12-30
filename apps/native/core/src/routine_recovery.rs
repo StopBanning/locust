@@ -96,6 +96,11 @@ fn settle_current(store: &Store, copies: &RoutineCopies, routine_id: &str, expec
         },
     };
     if let Err(why) = progress::settle_staged_exact(store, routine_id, staged) {
+        // The routine went while its files were written: there is no card left to press Keep on.
+        if matches!(decision, Settle::Keep) && matches!(read(), Ok(None)) {
+            discard_settled_copy(copies, routine_id, staged);
+            return Ok(said);
+        }
         return Err(match decision {
             Settle::Keep => format!("{said} That could not be saved: {why} Press Keep once more."),
             Settle::Discard => why,

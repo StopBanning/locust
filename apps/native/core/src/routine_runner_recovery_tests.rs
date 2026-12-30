@@ -439,6 +439,56 @@ fn changes_left_waiting_in_electron_can_be_kept_from_its_copy() {
     }
 }
 
+/// One copy Electron left waiting, and its note in Locust's own list.
+fn left_waiting_in_electron(f: &F) -> (crate::routine_copy::RoutineCopies, std::path::PathBuf, Value) {
+    let electrons = crate::routine_copy::RoutineCopies::new(f.store.electron().join("routine-copies"));
+    let folder = f.root.join("project");
+    let copy = electrons.make(&f.id, &folder).unwrap();
+    std::fs::write(copy.join("first.txt"), "From Electron").unwrap();
+    let finished = (chrono::Utc::now() + chrono::Duration::seconds(1)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let staged = json!({"attemptId": "attempt_e", "finishedAt": finished, "folder": folder, "changed": ["first.txt"], "deleted": []});
+    let mut file = crate::routines::list(&f.store).unwrap();
+    file["routines"][0]["staged"] = staged.clone();
+    f.store.save_json("routines.json", &file).unwrap();
+    (electrons, copy, staged)
+}
+
+/// Electron takes no lock of ours: a run that replaces its copy while Keep is looking at it is seen before anything is
+/// written.
+#[test]
+fn a_run_in_electron_during_a_keep_is_not_kept_in_place_of_what_was_shown() {
+    use crate::routine_recovery::{Settle, settle_exact};
+
+    let f = copy_fixture();
+    let (_, copy, staged) = left_waiting_in_electron(&f);
+    let later = copy.clone();
+    crate::routine_copy::BEFORE_WRITING.with(|hook| *hook.borrow_mut() = Some(Box::new(move || {
+        std::fs::write(later.join("second.txt"), "A later run there").unwrap();
+    })));
+    let copies = crate::routine_copy::RoutineCopies::in_store(&f.store);
+    let refused = settle_exact(&f.store, &copies, &f.id, &staged, Settle::Keep).unwrap_err();
+    assert!(refused.contains("A later run took this copy"), "{refused}");
+    assert!(!f.root.join("project/first.txt").exists());
+    assert_eq!(f.read()["staged"], staged);
+}
+
+/// The routine can go while its files are being written: they are kept, and nobody is sent back to a card that is gone.
+#[test]
+fn a_keep_whose_routine_goes_meanwhile_says_what_was_kept() {
+    use crate::routine_recovery::{Settle, settle_exact};
+
+    let f = copy_fixture();
+    let (_, _, staged) = left_waiting_in_electron(&f);
+    let store = f.store.clone();
+    crate::routine_copy::BEFORE_WRITING.with(|hook| *hook.borrow_mut() = Some(Box::new(move || {
+        store.save_json("routines.json", &json!({"schemaVersion": 1, "routines": []})).unwrap();
+    })));
+    let copies = crate::routine_copy::RoutineCopies::in_store(&f.store);
+    let said = settle_exact(&f.store, &copies, &f.id, &staged, Settle::Keep).unwrap();
+    assert_eq!(said, "Kept: 1 file written into the folder.");
+    assert_eq!(std::fs::read_to_string(f.root.join("project/first.txt")).unwrap(), "From Electron");
+}
+
 #[test]
 fn f1303_unread_copy_work_is_held_and_never_counted_as_unchanged() {
     for restarted in [false, true] {

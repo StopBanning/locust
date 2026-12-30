@@ -278,6 +278,11 @@ pub(crate) fn changed_by_the_person(before: &BTreeMap<String, String>, changes: 
     Ok(yours)
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static BEFORE_WRITING: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+}
+
 /// Puts a copy's changes into the folder, all of them or none: what they replace is set aside in `aside` first, and put
 /// back when a step fails. What goes is removed before what comes is written, so a file can become a folder.
 pub(crate) fn put_in(copy: &Path, changes: &CopyChanges, aside: &Path, place: &dyn Fn(&str) -> Result<PathBuf, String>, synced: Option<&Path>) -> Result<(), String> {
@@ -531,7 +536,10 @@ impl RoutineCopies {
         match self.source_for(routine_id, staged) {
             Ok(folder) => self.keep_at(routine_id, folder, false, true, true),
             Err(why) => match self.electrons_for(routine_id, staged) {
-                Some((copies, folder)) => copies.keep_at(routine_id, folder, false, true, true),
+                Some((copies, folder)) => {
+                    let still = || self.electrons_for(routine_id, staged).is_some_and(|(_, now)| now == folder);
+                    copies.keep_while(routine_id, folder.clone(), false, true, true, &still)
+                }
                 None if self.path(routine_id)?.exists() => Err(why),
                 None => Err("The copy with these changes is not on this computer, or a later run took its place. Nothing was kept. Discard lets the routine run again.".into()),
             },
@@ -593,6 +601,11 @@ impl RoutineCopies {
     }
 
     fn keep_at(&self,routine_id:&str,folder:PathBuf,checked:bool,write:bool,synced:bool)->Result<BringIn,String>{
+        self.keep_while(routine_id,folder,checked,write,synced,&||true)
+    }
+
+    /// `still` is asked right before the first write: Electron makes its copies under no lock of ours.
+    fn keep_while(&self,routine_id:&str,folder:PathBuf,checked:bool,write:bool,synced:bool,still:&dyn Fn()->bool)->Result<BringIn,String>{
         let _turn = match &self.store {
             Some(store) if write => Some(store.hold_folders()?),
             _ => None,
@@ -624,6 +637,11 @@ impl RoutineCopies {
             return Ok(BringIn::YourChanges(yours));
         }
         if write {
+            #[cfg(test)]
+            if let Some(f) = BEFORE_WRITING.with(|hook| hook.borrow_mut().take()) { f(); }
+            if !still() {
+                return Err("A later run took this copy\u{2019}s place just now. Nothing was kept. Discard lets the routine run again.".into());
+            }
             let aside = match &self.aside {
                 Some(root) => root.join(copy.file_name().ok_or("The copy could not be read.")?),
                 None => copy.clone(),

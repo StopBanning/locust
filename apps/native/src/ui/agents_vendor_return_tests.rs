@@ -158,7 +158,12 @@ fn a_missing_cursor_gives_its_own_line_to_copy_and_no_page_that_installs_another
         settle(&mut rt);
         let board = rune::clipboard::memory();
         rt.use_clipboard(&board);
-        assert!(say(&rt).contains(locust_core::agents::CURSOR_LINE), "home {home}: {}", say(&rt));
+        // Home keeps to one line a row: the line is in the button's hint there.
+        assert_eq!(say(&rt).contains(locust_core::agents::CURSOR_LINE), !home, "home {home}: {}", say(&rt));
+        if home {
+            let copy = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("agents-copy-line-cursor")).unwrap();
+            assert!(copy.help.is_some_and(|help| help.contains(locust_core::agents::CURSOR_LINE)));
+        }
         assert!(rt.find("agents-get-it-cursor").is_none());
         let (x, y) = rt.find("agents-copy-line-cursor").expect("Copy");
         rt.pointer_down(x, y);

@@ -225,6 +225,7 @@ pub trait Host: Send + Sync {
     }
     fn retire_hook_claim(&self, _routine: &str, _ids: &[String]) -> Result<(), String> { Ok(()) }
     fn drop_waiting_calls(&self, _routine: &str) -> Result<(), String> { Ok(()) }
+    fn owns_waiting_calls(&self) -> Result<(), String> { Ok(()) }
     /// Where a routine was made (M15).
     fn home_of(&self, routine: &Value) -> Option<String> {
         routine["workspaceId"].as_str().map(str::to_owned)
@@ -1023,7 +1024,7 @@ impl Inner {
         let exact = self.host.requires_exact_arrivals() && execution.get("missionId").is_none() && execution["byHand"] != true;
         let unnamed_calls = (execution["hook"] == true || routine["schedule"]["kind"] == "hook") && execution.get("arrivalLinkIds").is_none();
         if exact && request.decision == Decision::Abandon && unnamed_calls {
-            self.host.drop_waiting_calls(&id)?;
+            self.host.owns_waiting_calls()?;
         }
         if exact && request.decision == Decision::Keep
             && (unnamed_calls
@@ -1050,6 +1051,10 @@ impl Inner {
             }
             Decision::Abandon => {
                 self.routines.abandon(&id, &attempt)?;
+                if exact && unnamed_calls {
+                    // Only once the schedule is off for good. The look at the links closes this one too, if it cannot be now.
+                    let _ = self.host.drop_waiting_calls(&id);
+                }
                 // Put down: its copy goes with it. Nothing of it reached the folder.
                 if execution["inCopy"] == true && let Some(copies) = self.host.copies()
                     && copies.source_for(&id, &execution).is_ok()

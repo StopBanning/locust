@@ -1147,7 +1147,16 @@ fn a_held_link_run_saved_by_the_earlier_version_is_not_cleared_without_naming_it
     // Abandon takes the schedule away, so it is the way out; the old call does not start anything afterwards.
     let schedule = crate::routines::progress::get(&f.store, &f.routine_id).unwrap().unwrap()["schedule"].clone();
     let request = crate::routine_runner::RecoveryRequest { decision: crate::routine_runner::Decision::Abandon, ..request };
+    // An Abandon that cannot be saved leaves the call where it is: the routine is still held, with its schedule.
+    let kept = |what: &str| serde_json::from_str::<Value>(&std::fs::read_to_string(&f.hooks_file).unwrap()).unwrap()["entries"][&f.routine_id][what].clone();
+    let elsewhere = crate::shared_write::lock(&f.store, "routines.json").unwrap();
+    assert!(!matches!(f.runner.recover(&request), Ok(Ok(()))));
+    drop(elsewhere);
+    assert_eq!(kept("pending")["ids"], json!([letter]));
     f.runner.recover(&request).unwrap().unwrap();
+    // Its link closes at once, so a look that comes before the schedule is seen to be off collects nothing more.
+    assert!(kept("pending").is_null());
+    assert_eq!(kept("closed"), true);
     let after = crate::routines::progress::get(&f.store, &f.routine_id).unwrap().unwrap();
     assert_eq!(after["execution"]["status"], "abandoned");
     assert!(after.get("schedule").is_none());

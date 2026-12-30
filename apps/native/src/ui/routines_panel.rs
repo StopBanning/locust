@@ -2919,7 +2919,7 @@ fn recovery_body(s: &State, r: &Value, e: &Value, p: &Palette) -> El {
     let key = (id.clone(), attempt.clone());
     let busy = s.routines.recovery_busy.contains(&key);
     let error = || s.routines.recovery_error.get(&key).map(|why|
-        text(why.clone()).key(format!("routine-recovery-error-{id}")).role("alert").font(type_::BODY.lh(type_::BODY.size * 1.45)).color(p.red).wrap());
+        text(why.clone()).key(format!("routine-recovery-error-{id}")).role("alert").font(type_::BODY.lh(type_::BODY.size * 1.45)).color(l.c("red-text")).wrap());
     let next_run = next_run_words(r);
     let mission = e["missionId"].as_str().map(str::to_owned);
     // WAITING FOR YOUR OK (0.840): a question, not a recovery.

@@ -69,6 +69,7 @@ fn search_body(
     // Keep unfinished fragments together so a replacement or a split secret is handled before matching.
     // A finished message can still be replaced before its turn ends, so nothing is matched until then.
     let mut pending = Vec::<Message>::new();
+    let mut places = std::collections::HashMap::<String, usize>::new();
     let mut reply = None;
     while next_line(reader, line, MAX_RECORD_BYTES, cancelled)? {
         let Some(record) = recovery.body(line) else { break };
@@ -83,8 +84,9 @@ fn search_body(
             Some("message.delta") if reply.is_none() => {
                 let Some(id) = payload["itemId"].as_str().filter(|id| !id.is_empty()) else { continue };
                 let words = payload["text"].as_str().unwrap_or_default();
-                let at = pending.iter().rposition(|message| message.id == id).unwrap_or_else(|| {
-                    pending.push(Message { id: id.to_owned(), text: String::new(), finished: false });
+                let at = places.get(id).copied().unwrap_or_else(|| {
+                    pending.push(Message { text: String::new(), finished: false });
+                    places.insert(id.to_owned(), pending.len() - 1);
                     pending.len() - 1
                 });
                 let message = &mut pending[at];
@@ -96,6 +98,7 @@ fn search_body(
             }
             Some(kind @ ("run.completed" | "run.started" | "run.failed" | "run.cancelled")) => {
                 reply = reply.or_else(|| first_match(&mut pending, kind == "run.completed", needle, cancelled));
+                places.clear();
             }
             _ => {}
         }
@@ -104,7 +107,6 @@ fn search_body(
 }
 
 struct Message {
-    id: String,
     text: String,
     finished: bool,
 }

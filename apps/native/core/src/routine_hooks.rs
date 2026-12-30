@@ -1018,14 +1018,21 @@ impl RoutineHooks {
         self.put(&mut inner, id, entry)
     }
 
+    pub(crate) fn owned(&self) -> Result<(), String> {
+        if self.owns_arrivals() { Ok(()) } else { Err(RUN_BY_ANOTHER_WINDOW.into()) }
+    }
+
     /// A held run that names no calls was put down: the calls that wait may be the ones it took, so none starts later.
+    /// Its link closes with them, or one more look could still collect from it before the schedule is seen to be off.
     pub(crate) fn drop_waiting(&self, id: &str) -> Result<(), String> {
         if !self.owns_arrivals() { return Err(RUN_BY_ANOTHER_WINDOW.into()); }
         let _gate = self.write_gate()?;
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         self.load(&mut inner)?;
-        let Some(mut entry) = inner.saved.entries.get(id).cloned().filter(|entry| entry.pending.is_some()) else { return Ok(()) };
+        let Some(mut entry) = inner.saved.entries.get(id).cloned().filter(|entry| !entry.closed) else { return Ok(()) };
+        entry.retired = retiring(&entry.retired, Some((&entry.secret, entry.sealed.as_deref())), self.now_ms());
         entry.pending = None;
+        entry.closed = true;
         self.put(&mut inner, id, entry)
     }
 

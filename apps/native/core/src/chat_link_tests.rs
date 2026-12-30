@@ -1549,3 +1549,83 @@ fn an_old_message_changes_nothing() {
     let started = h.started.lock().unwrap().last().unwrap().clone();
     assert_eq!((started.0.as_str(), started.2.as_deref()), ("t_ada", Some("m_1")));
 }
+
+/// A card is edited in the chat it was sent to, whoever is paired by the time its answer has been saved.
+#[test]
+fn a_settled_card_is_edited_in_its_own_chat() {
+    let h = make_harness("card-chat", two_mates());
+    pair_chat(&h);
+    h.link.settle_as_the_chat_changes("card_7", "chat_2");
+    let edited = h.app.transport.edited.lock().unwrap();
+    let last = edited.last().expect("the card says how it was answered");
+    assert_eq!((last.place.as_str(), last.message_id.as_str()), ("chat_1", "card_7"));
+}
+
+/// A message is not taken while the place after it cannot be saved: the next Locust would start it a second time.
+#[test]
+fn a_message_whose_place_cannot_be_saved_waits() {
+    let h = make_harness("place-refused", two_mates());
+    pair_chat(&h);
+    let events = h.app.events.lock().unwrap().clone().unwrap();
+    let now = h.clock.load(Ordering::SeqCst);
+    events.set_offset(41);
+    let blocked = h.dir.join("fake-chat.json.tmp");
+    std::fs::create_dir(&blocked).unwrap();
+    assert!(!events.message_at(incoming("user_1", "chat_1", "q", Some("/ada go"), now), 42));
+    assert!(h.started.lock().unwrap().is_empty());
+    assert_eq!(events.offset(), Some(41), "it is asked for again");
+    std::fs::remove_dir(&blocked).unwrap();
+    assert!(events.message_at(incoming("user_1", "chat_1", "q", Some("/ada go"), now), 42));
+    assert_eq!(h.started.lock().unwrap().len(), 1);
+    assert_eq!(events.offset(), Some(42));
+}
+
+/// Each good look at the chat asks for the answers that waited: a second look does not send past the first.
+#[test]
+fn a_second_look_does_not_send_a_later_answer_past_an_earlier_one() {
+    let h = make_harness("one-drain", two_mates());
+    pair_chat(&h);
+    let now = h.clock.load(Ordering::SeqCst);
+    h.link.handle_message(incoming("user_1", "chat_1", "q1", Some("/ada one"), now));
+    h.link.handle_message(incoming("user_1", "chat_1", "q2", Some("/ada two"), now));
+    says(&h, "m_1", "one|two");
+    says(&h, "m_2", "later");
+    let before = h.app.transport.sent.lock().unwrap().len();
+    let events = h.app.events.lock().unwrap().clone().unwrap();
+    events.reconnecting(crate::chat_sleep::test_gap());
+    h.link.on_run_ended("m_1");
+    h.link.on_run_ended("m_2");
+    let again = events.clone();
+    on_next_post(&h, move || {
+        again.connected();
+        // Long enough for that second look to have sent something, if it were let.
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    });
+    events.connected();
+    wait_for_sent(&h, before + 3);
+    let words: Vec<String> = sent_after(&h, before).into_iter().map(|(_, text)| text).collect();
+    assert_eq!(words, ["*Ada*\n\none", "two", "*Ada*\n\nlater"]);
+}
+
+/// The person can reply to the first half of an answer while the second half is still on its way.
+#[test]
+fn each_part_of_an_answer_is_known_as_soon_as_it_is_sent() {
+    let h = make_harness("part-receipts", two_mates());
+    pair_chat(&h);
+    let now = h.clock.load(Ordering::SeqCst);
+    h.link.handle_message(incoming("user_1", "chat_1", "q", Some("/ada long"), now));
+    says(&h, "m_1", "one|two");
+    let (file, transport) = (h.dir.join("fake-chat.json"), h.app.transport.clone());
+    let answers = move || {
+        let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        saved["answers"].as_array().map_or(0, Vec::len)
+    };
+    let (told, seen) = std::sync::mpsc::channel();
+    let at_the_second = answers.clone();
+    on_next_post(&h, move || {
+        *transport.during_post.lock().unwrap() = Some(Box::new(move || told.send(at_the_second()).unwrap()));
+    });
+    h.link.on_run_ended("m_1");
+    assert_eq!(seen.try_recv().unwrap(), 1, "the first part, before the second went");
+    assert_eq!(answers(), 2);
+}

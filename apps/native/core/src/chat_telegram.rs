@@ -128,6 +128,9 @@ fn is_parse_error(desc: &str) -> bool {
     lower.contains("entit") || lower.contains("tag") || lower.contains("parse")
 }
 
+/// How long new messages wait after the disk refused to keep the place in the chat.
+const PLACE_UNSAVED_MS: u64 = 5_000;
+
 #[derive(Default)]
 struct PollAttempt {
     result: Mutex<PollResult>,
@@ -383,9 +386,9 @@ impl TelegramTransport {
                                     }
                                     let next = id.saturating_add(1);
                                     // A panic handling one update costs only that update, and never stops later ones.
-                                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                    let handed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                                         if one["message"].is_object() {
-                                            self.events.message_at(incoming_of(&one["message"]), next);
+                                            self.events.message_at(incoming_of(&one["message"]), next)
                                         } else if one["callback_query"].is_object() {
                                             let q = &one["callback_query"];
                                             let qid = q["id"].as_str().unwrap_or("").to_owned();
@@ -403,11 +406,19 @@ impl TelegramTransport {
                                                     }
                                                     let _ = telegram_call(&opts, &tok, "answerCallbackQuery", b, 10);
                                                 }),
-                                            }, next);
+                                            }, next)
+                                        } else {
+                                            true
                                         }
                                     }));
                                     if self.stop_flag.load(Ordering::SeqCst) {
                                         return true;
+                                    }
+                                    if matches!(handed, Ok(false)) {
+                                        // It and the rest are asked for again, once the disk takes the place after it.
+                                        self.events.trouble("Locust could not save its place in this chat, so new messages wait. It keeps trying.", false);
+                                        self.back_off(PLACE_UNSAVED_MS, false);
+                                        return false;
                                     }
                                     if self.events.offset().is_none_or(|at| at < next) {
                                         self.events.set_offset(next);
@@ -1100,6 +1111,52 @@ mod tests {
         transport.after_sleep(Instant::now(), crate::chat_sleep::test_gap());
         assert!(transport.next_poll().is_none());
         assert!(received.try_recv().is_err());
+    }
+
+    /// Nothing after an update whose place could not be saved is handed over either: the service is asked for them again.
+    #[test]
+    fn a_place_that_cannot_be_saved_stops_the_batch() {
+        struct Events {
+            transport: Mutex<Option<Arc<TelegramTransport>>>,
+            heard: Mutex<Vec<String>>,
+        }
+        impl ChatEvents for Events {
+            fn message(&self, _: ChatIncoming) {}
+            fn press(&self, _: ChatPress) {}
+            fn message_at(&self, message: ChatIncoming, _: i64) -> bool {
+                crate::invariants::lock(&self.heard).push(message.text.unwrap());
+                false
+            }
+            fn connected(&self) {}
+            fn trouble(&self, message: &str, stop: bool) {
+                assert!(message.contains("could not save its place") && !stop, "{message}");
+                crate::invariants::lock(&self.transport).take().unwrap().stop();
+            }
+            fn problem(&self, _: &str) {}
+            fn note(&self, _: &str) {}
+            fn offset(&self) -> Option<i64> { Some(42) }
+            fn set_offset(&self, offset: i64) { panic!("moved past what waits, to {offset}"); }
+        }
+        let events = Arc::new(Events { transport: Mutex::new(None), heard: Mutex::new(Vec::new()) });
+        let transport = Arc::new(TelegramTransport {
+            token: "fixture".into(),
+            options: TelegramOptions { http: FakeTelegramHttp::new(None), api: None, poll_seconds: Some(25) },
+            events: events.clone(),
+            stop_flag: Arc::new(AtomicBool::new(false)),
+            poll_state: Mutex::new(PollState::default()),
+            stop_wake: Condvar::new(),
+            sleep: Mutex::new(SleepCheck::start()),
+            wait_wakes: std::sync::atomic::AtomicUsize::new(0),
+        });
+        *crate::invariants::lock(&events.transport) = Some(transport.clone());
+        let one = |id: i64, text: &str| json!({"update_id": id, "message": {
+            "message_id": id, "from": {"id": 1}, "chat": {"id": 1, "type": "private"}, "date": 1, "text": text
+        }});
+        let batch = json!([one(42, "first"), one(43, "second")]);
+        transport.poll_loop(|_, _| Ok(HttpResponse {
+            status: 200, headers: vec![], body: json!({"ok": true, "result": batch}).to_string().into_bytes(),
+        }));
+        assert_eq!(*crate::invariants::lock(&events.heard), ["first"]);
     }
 
     /// Each update's place is saved as it is handed over: one Locust closed before reading is read again next time.

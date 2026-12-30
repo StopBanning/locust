@@ -934,12 +934,19 @@ fn closing_does_not_wait_for_a_relay_that_says_nothing() {
 /// A line that takes frames only while it is up.
 struct BreakingWire {
     up: AtomicBool,
+    /// Refuses one frame, after this, and takes the rest.
+    first: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     took: Mutex<Vec<String>>,
 }
 
 impl BreakingWire {
     fn new(up: bool) -> Arc<Self> {
-        Arc::new(Self { up: AtomicBool::new(up), took: Mutex::new(Vec::new()) })
+        Arc::new(Self { up: AtomicBool::new(up), first: Mutex::new(None), took: Mutex::new(Vec::new()) })
+    }
+    fn refusing_first(then: Option<Box<dyn FnOnce() + Send>>) -> Arc<Self> {
+        let wire = Self::new(true);
+        *wire.first.lock().unwrap() = Some(then.unwrap_or_else(|| Box::new(|| {})));
+        wire
     }
     fn took(&self) -> Vec<String> {
         self.took.lock().unwrap().clone()
@@ -948,6 +955,11 @@ impl BreakingWire {
 
 impl RelaySocket for BreakingWire {
     fn send(&self, text: String) -> Result<(), String> {
+        let first = self.first.lock().unwrap().take();
+        if let Some(then) = first {
+            then();
+            return Err("the line took nothing yet".into());
+        }
         if !self.up.load(Ordering::SeqCst) {
             return Err("the line is gone".into());
         }
@@ -1031,12 +1043,34 @@ fn a_phones_answer_waits_for_a_line_that_takes_it() {
     line(CURRENT, &gone);
     answer("never");
     answer("behind it");
-    for id in 1..u64::from(REPLY_LINES) {
-        line(CURRENT + 2 + id, &gone);
-        pc.inner.flush_device_replies(CURRENT + 2 + id);
-    }
-    line(CURRENT + 9, &good);
-    pc.inner.flush_device_replies(CURRENT + 9);
-    assert_eq!(good.took(), ["first", "second", "behind it"]);
+    line(CURRENT + 3, &gone);
+    pc.inner.flush_device_replies(CURRENT + 3);
+    assert_eq!(pc.inner.state.lock().unwrap().deferred_replies.len(), 2, "refused by two lines, it still waits");
+    // The third line refuses it and then takes frames: the one behind it goes on that same line.
+    let once = BreakingWire::refusing_first(None);
+    line(CURRENT + 4, &once);
+    pc.inner.flush_device_replies(CURRENT + 4);
+    assert_eq!(once.took(), ["behind it"]);
+    assert!(pc.inner.state.lock().unwrap().deferred_replies.is_empty());
+
+    // A new line comes while the old one is failing, and finds nothing waiting: the reply still goes on it.
+    line(CURRENT, &gone);
+    answer("between lines");
+    let next = BreakingWire::new(true);
+    let (inner, newer) = (pc.inner.clone(), next.clone());
+    let failing = BreakingWire::refusing_first(Some(Box::new(move || {
+        inner.state.lock().unwrap().socket = Some((CURRENT + 6, newer.clone()));
+        inner.flush_device_replies(CURRENT + 6);
+    })));
+    line(CURRENT + 5, &failing);
+    pc.inner.flush_device_replies(CURRENT + 5);
+    assert_eq!(next.took(), ["between lines"]);
+
+    // One refused on a line that then takes the next answer is not left waiting for another line.
+    let shaky = BreakingWire::refusing_first(None);
+    line(CURRENT, &shaky);
+    answer("refused once");
+    answer("taken");
+    assert_eq!(shaky.took(), ["taken", "refused once"]);
     pc.dispose();
 }

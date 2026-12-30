@@ -354,10 +354,29 @@ pub fn remove(store: &Store, id: &str) -> Result<(), String> {
     }
     Ok(())
 }
+/// How long removing a teammate waits for a Keep of theirs that is under way.
+const KEEP_FINISHES: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// Drop every routine of a teammate who is gone, and only theirs (routine-store.ts `removeForTeammate`).
 pub fn remove_for_teammate(store: &Store, teammate_id: &str) -> Result<(), String> {
     if !progress::safe_id(&json!(teammate_id)) {
         return Err("Teammate id is invalid".into());
+    }
+    // A Keep that is writing one of their copies into its project finishes first, and is told so while its row is there.
+    // Not for ever: after that they go anyway, and what is being read is left behind.
+    let theirs = list(store)?["routines"].as_array().into_iter().flatten()
+        .filter(|r| r["teammateId"] == teammate_id)
+        .filter_map(|r| r["routineId"].as_str().map(str::to_owned)).collect::<Vec<_>>();
+    let until = std::time::Instant::now() + KEEP_FINISHES;
+    let mut held = std::collections::BTreeMap::new();
+    for id in theirs {
+        loop {
+            match progress::try_run_gate(store, &id) {
+                Ok(gate) => { held.insert(id, gate); break }
+                Err(_) if std::time::Instant::now() < until => std::thread::sleep(std::time::Duration::from_millis(20)),
+                Err(_) => break,
+            }
+        }
     }
     let _guard = crate::shared_write::lock(store, "routines.json")?;
     let mut file = list_locked(store)?;
@@ -375,8 +394,7 @@ pub fn remove_for_teammate(store: &Store, teammate_id: &str) -> Result<(), Strin
     drop(_guard);
     // As when one routine is removed: its copy goes with it, and deletion is best effort.
     for id in gone {
-        // A Keep that is reading the copy finishes first; the copy is then left behind.
-        let Ok(_run) = progress::try_run_gate(store, &id) else { continue };
+        let Some(_run) = held.remove(&id).or_else(|| progress::try_run_gate(store, &id).ok()) else { continue };
         let _ = crate::routine_copy::RoutineCopies::in_store(store).discard(&id);
     }
     Ok(())

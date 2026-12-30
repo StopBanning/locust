@@ -450,6 +450,10 @@ impl Host for LiveHost {
         self.hooks.drop_waiting(routine)
     }
 
+    fn owns_waiting_calls(&self) -> Result<(), String> {
+        self.hooks.owned()
+    }
+
     fn opened_at(&self) -> Option<DateTime<Utc>> {
         Some(self.opened_at)
     }

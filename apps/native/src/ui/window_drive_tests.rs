@@ -3899,7 +3899,7 @@ fn crash_notice_draws_in_the_window_opens_report_and_stays_dismissed() {
     click(&mut rt, "feedback-cancel");
     click(&mut rt, "window-crash-dismiss");
     assert!(rt.find("window-crash-notice").is_none());
-    rt.update(|s, _| s.page = pages::Page::Board);
+    rt.update(|s, _| pages::show(s, pages::Page::Board));
     settle(&mut rt);
     assert!(rt.find("window-crash-notice").is_none());
 }
@@ -8535,7 +8535,7 @@ fn job225_startup_join_keeps_the_window_and_actions_unknown_until_the_owner_answ
     rt.update(|s,_|{
         s.ledger=crate::messages::tests_live_state().ledger;
         s.ledger.as_mut().unwrap().snapshot.tip="m_1".into();
-        s.page=pages::Page::Conversation;
+        pages::show(s, pages::Page::Conversation);
         s.draft.clear();
         s.attached.clear();
     });
