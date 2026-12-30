@@ -237,3 +237,28 @@ fn matched_pairs_keep_protecting_their_text_inside_an_unmatched_delimiter() {
         ["A->>B: (unfinished [ with semicolon; still inside)", "B->>A: ok"],
     );
 }
+
+// sequenceDb.ts addActor: the metadata's type decides the head (an `actor` too), the name after `as` beside the metadata
+// is the label, and without it the metadata's "alias" is. Mermaid's documentation shows each; the label after the
+// metadata was read as part of it and lost, so the head showed the bare id.
+#[test]
+fn a_participants_metadata_and_its_alias_both_read() {
+    let s = seq("sequenceDiagram\n\
+        participant API@{ \"type\": \"boundary\" } as Public API\n\
+        actor DB@{ \"type\": \"database\" } as User Database\n\
+        participant Svc@{ \"type\": \"control\", \"alias\": \"Auth Service\" }\n\
+        participant Ext@{ \"type\": \"queue\", \"alias\": \"Internal\" } as External\n\
+        API->>Svc: Authenticate\n\
+        Svc->>DB: Query user\n\
+        Svc->>Ext: Notify");
+    let names: Vec<(&str, &str, Kind)> = s.participants.iter().map(|p| (p.id.as_str(), p.label.as_str(), p.kind)).collect();
+    assert_eq!(
+        names,
+        [
+            ("API", "Public API", Kind::Boundary),
+            ("DB", "User Database", Kind::Database),
+            ("Svc", "Auth Service", Kind::Control),
+            ("Ext", "External", Kind::Queue),
+        ]
+    );
+}
