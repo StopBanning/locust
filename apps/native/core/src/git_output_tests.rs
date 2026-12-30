@@ -203,3 +203,206 @@ fn a_file_whose_name_is_not_text_is_kept_or_named_as_not_kept() {
         assert!(named, "git {with_git}: files {:?}, not kept {:?}", snapshot.files.keys().collect::<Vec<_>>(), snapshot.not_kept);
     }
 }
+
+// ---- worktrees.rs: a teammate's own copy ----------------------------------------------------------------------------
+
+fn turn_message(subject: &str) -> crate::worktrees::CheckpointMessage {
+    crate::worktrees::CheckpointMessage {
+        subject: subject.into(),
+        body: None,
+        trailers: Vec::new(),
+        author_name: "Wren".into(),
+        author_email: "wren@example.test".into(),
+    }
+}
+
+fn sorted(mut names: Vec<String>) -> Vec<String> {
+    names.sort();
+    names
+}
+
+// The files of a teammate's turn, and the changes removing its copy would delete, are named as the files are named,
+// not in git's quoted spelling.
+#[test]
+fn a_teammates_turn_and_its_uncommitted_files_are_named_as_they_are() {
+    let t = repo("tree-names");
+    write(&t.0, b"cart.py", b"one\n");
+    commit(&t.0, "first");
+    let manager = crate::worktrees::Manager::new(&t.0);
+    let path = manager.ensure("tm_wren", "Wren", None).unwrap();
+    for name in ODD_NAMES {
+        write(&path, name.as_bytes(), b"turn\n");
+    }
+    let done = manager.checkpoint("tm_wren", &turn_message("Turn one")).unwrap();
+    assert!(matches!(done, crate::worktrees::Checkpoint::Committed { .. }), "{done:?}");
+    let want = sorted(ODD_NAMES.iter().map(|n| n.to_string()).collect());
+    let review = manager.review("tm_wren").unwrap();
+    assert_eq!(review.turns.len(), 1);
+    assert_eq!(sorted(review.turns[0].files.clone()), want);
+    for name in ODD_NAMES {
+        write(&path, format!("new {name}").as_bytes(), b"unsaved\n");
+    }
+    let unsaved = sorted(ODD_NAMES.iter().map(|n| format!("new {n}")).collect());
+    assert_eq!(sorted(manager.uncommitted("tm_wren").unwrap()), unsaved);
+    assert_eq!(sorted(manager.review("tm_wren").unwrap().uncommitted), unsaved);
+    // Removing the copy names exactly those changes, and takes them as named.
+    let refused = manager.remove("tm_wren", None).unwrap_err();
+    assert!(refused.contains("say \"hi\""), "{refused}");
+    manager.remove("tm_wren", Some(&unsaved)).unwrap();
+    assert!(!path.exists());
+}
+
+// A conflict marker left in a file whose name is not text: landing is stopped, as for any other file.
+#[test]
+fn a_conflict_marker_in_a_file_whose_name_is_not_text_stops_the_landing() {
+    let t = repo("tree-markers");
+    write(&t.0, b"cart.py", b"one\n");
+    commit(&t.0, "first");
+    let manager = crate::worktrees::Manager::new(&t.0);
+    let path = manager.ensure("tm_wren", "Wren", None).unwrap();
+    write(&path, b"bad\xff.txt", b"<<<<<<< HEAD\nmine\n=======\ntheirs\n>>>>>>> side\n");
+    write(&path, b"plain.txt", b"fine\n");
+    manager.checkpoint("tm_wren", &turn_message("Turn one")).unwrap();
+    let preview = manager.land_preview("tm_wren", "Wren").unwrap();
+    match &preview.block {
+        Some(crate::worktrees::LandBlock::Markers(files)) => assert_eq!(files, &vec!["bad\u{FFFD}.txt".to_string()]),
+        Some(crate::worktrees::LandBlock::MarkersUnchecked) => {}
+        other => panic!("landing a marked file was not stopped: {other:?}, files {:?}", preview.files),
+    }
+}
+
+// A marker in a file with an odd name is named as the file is named.
+#[test]
+fn a_conflict_marker_in_a_file_with_an_odd_name_is_named_as_it_is() {
+    let t = repo("tree-markers-odd");
+    write(&t.0, b"cart.py", b"one\n");
+    commit(&t.0, "first");
+    let manager = crate::worktrees::Manager::new(&t.0);
+    let path = manager.ensure("tm_wren", "Wren", None).unwrap();
+    write(&path, "say \"hi\".txt".as_bytes(), b"<<<<<<< HEAD\nmine\n=======\ntheirs\n>>>>>>> side\n");
+    manager.checkpoint("tm_wren", &turn_message("Turn one")).unwrap();
+    let preview = manager.land_preview("tm_wren", "Wren").unwrap();
+    assert_eq!(preview.block, Some(crate::worktrees::LandBlock::Markers(vec!["say \"hi\".txt".to_string()])));
+}
+
+// ---- folder_commit.rs: committing the person's folder ------------------------------------------------------------
+
+struct NoNetwork;
+impl crate::folder_commit::Network for NoNetwork {
+    fn run(&self, program: &str, _args: &[String], _cwd: &Path) -> Result<String, String> {
+        Err(format!("{program} is not reached in this test"))
+    }
+}
+
+fn head_of(p: &Path) -> String {
+    git(p, &["rev-parse", "HEAD"]).unwrap().trim().to_string()
+}
+
+fn status_z(p: &Path) -> String {
+    git(p, &["status", "--porcelain", "-z", "--untracked-files=all"]).unwrap()
+}
+
+// Odd names, glob and pathspec spellings, a staged rename, a link, a mode change and a deletion: one commit takes every
+// change, each under its own name, and nothing else.
+#[test]
+fn committing_a_folder_of_odd_names_takes_every_change_under_its_own_name() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = repo("commit-odd");
+    let globby = ["*.txt", "[ab].txt", ":(top)x.txt", "a.txt", "b.txt"];
+    for name in ODD_NAMES.iter().chain(globby.iter()) {
+        write(&t.0, name.as_bytes(), b"one\n");
+    }
+    write(&t.0, b"old name.txt", b"moved\n");
+    write(&t.0, b"run.sh", b"echo hi\n");
+    write(&t.0, b"gone.txt", b"gone\n");
+    commit(&t.0, "first");
+    for name in ODD_NAMES {
+        write(&t.0, name.as_bytes(), b"one\ntwo\n");
+    }
+    write(&t.0, b"*.txt", b"one\nstar\n");
+    write(&t.0, b"[ab].txt", b"one\nbracket\n");
+    write(&t.0, b":(top)x.txt", b"one\nmagic\n");
+    write(&t.0, b"new \"one\".txt", b"new\n");
+    git(&t.0, &["mv", "old name.txt", "new name -> here.txt"]).unwrap();
+    fs::set_permissions(t.0.join("run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+    std::os::unix::fs::symlink("a.txt", t.0.join("link to a")).unwrap();
+    fs::remove_file(t.0.join("gone.txt")).unwrap();
+    let before = head_of(&t.0);
+    let c = crate::folder_commit::FolderCommits::new(Box::new(NoNetwork));
+    let done = c.commit(&t.0, "Odd names", crate::folder_commit::Then::Commit, None, None);
+    assert!(matches!(done, crate::folder_commit::CommitResult::Done { .. }), "{done:?}");
+    assert_eq!(status_z(&t.0), "", "everything committed");
+    assert_eq!(git(&t.0, &["rev-parse", "HEAD^"]).unwrap().trim(), before);
+    let named = git(&t.0, &["diff", "--name-status", "-z", "--find-renames", "HEAD^", "HEAD"]).unwrap();
+    let mut changed: Vec<&str> = named.split('\0').filter(|s| !s.is_empty() && !s.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())).collect();
+    changed.sort();
+    let mut want: Vec<&str> = ODD_NAMES.to_vec();
+    want.extend(["*.txt", "[ab].txt", ":(top)x.txt", "new \"one\".txt", "old name.txt", "new name -> here.txt", "run.sh", "link to a", "gone.txt"]);
+    want.sort();
+    assert_eq!(changed, want);
+    // a.txt and b.txt were not changed, whatever "*.txt" and "[ab].txt" would match as patterns.
+    assert_eq!(fs::read(t.0.join("a.txt")).unwrap(), b"one\n");
+    assert_eq!(git(&t.0, &["show", "HEAD:[ab].txt"]).unwrap(), "one\nbracket\n");
+}
+
+// A name that is not text is never guessed: the commit is refused with words and nothing is committed or staged.
+#[test]
+fn a_folder_holding_a_name_that_is_not_text_is_refused_and_left_as_it_was() {
+    let t = repo("commit-bytes");
+    write(&t.0, b"plain.txt", b"one\n");
+    commit(&t.0, "first");
+    write(&t.0, b"plain.txt", b"one\ntwo\n");
+    write(&t.0, b"bad\xff.txt", b"new\n");
+    let before = (head_of(&t.0), status_z(&t.0));
+    let c = crate::folder_commit::FolderCommits::new(Box::new(NoNetwork));
+    match c.commit(&t.0, "Bytes", crate::folder_commit::Then::Commit, None, None) {
+        crate::folder_commit::CommitResult::Refused(words) => assert!(!words.trim().is_empty()),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!((head_of(&t.0), status_z(&t.0)), before);
+}
+
+// A repository with no commit yet: the first commit takes its files, odd names included.
+#[test]
+fn a_repository_with_no_commit_takes_its_first_commit_whole() {
+    let t = repo("commit-empty");
+    write(&t.0, b"first.txt", b"one\n");
+    write(&t.0, "say \"hi\".txt".as_bytes(), b"two\n");
+    let c = crate::folder_commit::FolderCommits::new(Box::new(NoNetwork));
+    let done = c.commit(&t.0, "First", crate::folder_commit::Then::Commit, None, None);
+    match done {
+        crate::folder_commit::CommitResult::Done { .. } => {
+            assert_eq!(status_z(&t.0), "");
+            let tree = git(&t.0, &["ls-tree", "-z", "--name-only", "HEAD"]).unwrap();
+            assert_eq!(tree, "first.txt\0say \"hi\".txt\0");
+        }
+        crate::folder_commit::CommitResult::Refused(words) => {
+            assert!(!words.trim().is_empty());
+            assert!(git(&t.0, &["rev-parse", "-q", "--verify", "HEAD"]).is_err(), "refused, yet a commit was made");
+        }
+    }
+}
+
+// A merge stopped on a conflict: the commit is refused, and the merge, its markers and the index stay as they were.
+#[test]
+fn a_merge_in_progress_is_not_committed_over() {
+    let t = repo("commit-merge");
+    write(&t.0, b"notes.txt", b"start\n");
+    commit(&t.0, "first");
+    git(&t.0, &["checkout", "-q", "-b", "side"]).unwrap();
+    write(&t.0, b"notes.txt", b"side\n");
+    commit(&t.0, "side");
+    git(&t.0, &["checkout", "-q", "main"]).unwrap();
+    write(&t.0, b"notes.txt", b"main\n");
+    commit(&t.0, "main");
+    let _ = git(&t.0, &["merge", "-q", "side"]);
+    assert!(t.0.join(".git/MERGE_HEAD").exists());
+    let before = (head_of(&t.0), status_z(&t.0), fs::read(t.0.join("notes.txt")).unwrap());
+    let c = crate::folder_commit::FolderCommits::new(Box::new(NoNetwork));
+    match c.commit(&t.0, "Over a merge", crate::folder_commit::Then::Commit, None, None) {
+        crate::folder_commit::CommitResult::Refused(words) => assert!(!words.trim().is_empty()),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!((head_of(&t.0), status_z(&t.0), fs::read(t.0.join("notes.txt")).unwrap()), before);
+    assert!(t.0.join(".git/MERGE_HEAD").exists());
+}
