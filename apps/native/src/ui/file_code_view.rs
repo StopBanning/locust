@@ -107,7 +107,7 @@ pub(super) fn code_view(
                 )
                 .child(
                     rune::rich(line.to_owned(), spans).key(format!("file-reader/text-{number}"))
-                        .font(font).color(ink).w(code_width).min_w(0.0).wrap_anywhere().selectable(true),
+                        .font(font).color(ink).grow(1.0).max_w(code_width).min_w(0.0).wrap_anywhere().selectable(true),
                 ),
         );
     }
