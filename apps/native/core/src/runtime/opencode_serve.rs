@@ -1282,6 +1282,10 @@ impl Runtime for Serve {
                 .is_some_and(|p| p.overflow.load(Ordering::Relaxed))
         {
             self.overflow.store(true, Ordering::Relaxed);
+            // `lose` ends the queue, and its reader still yields every event queued before the end: the text they carry
+            // is kept, the paced part of it included, then the stop is said.
+            self.drain_stream();
+            self.flush();
             // opencode-serve-run.ts `lose`: Electron's sentence, whoever notices the overflow first (SOAK-NOTES row 2b).
             self.finish(Some(super::opencode_events::OUTPUT_LIMIT_MESSAGE));
             return Ok(self.queued.pop_front());
