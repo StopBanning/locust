@@ -199,7 +199,8 @@ fn a_mac_starts_out_of_sight_too_and_only_the_trust_question_opens_a_window() {
         assert_eq!(seen.windows.borrow().len(), windows);
         let runs = seen.runs.borrow();
         assert_eq!(runs.len(), 1);
-        assert_eq!(runs[0].argv[1..], ["--model", "opus", "--cloud", "Fix \"it\" & $HOME"]);
+        // `cloud_task_text` makes the double quotes single, on every computer.
+        assert_eq!(runs[0].argv[1..], ["--model", "opus", "--cloud", "Fix 'it' & $HOME"]);
         assert_eq!(runs[0].cwd, "/work/app");
         assert_eq!(runs[0].env_remove, ["CLAUDECODE"]);
         assert_eq!(runs[0].stop_when, ASKS_THE_PERSON);
