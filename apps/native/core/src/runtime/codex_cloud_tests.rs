@@ -144,3 +144,20 @@ fn the_words_are_never_read_as_an_option_or_a_file() {
     assert_eq!(exec_args(Some(THREAD), Some("gpt-synthetic"), Some("high"), "--help"),
         ["exec", "resume", "--cloud", "--json", "--model", "gpt-synthetic", "--effort", "high", "--", THREAD, "--help"]);
 }
+
+/// A follow-up is told where it goes once: a thread named later on the same line is not where the answer belongs.
+#[test]
+fn a_follow_up_takes_its_thread_once() {
+    let mut runtime = back(None, Vec::new());
+    runtime.follows = true;
+    let told = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let heard = told.clone();
+    runtime.on_thread(Box::new(move |id| heard.lock().unwrap().push(id.to_owned())));
+    let other = THREAD.replace("0001", "0002");
+    for id in [THREAD, other.as_str()] {
+        runtime.heard(&json!({"type": "thread.started", "thread_id": id}).to_string());
+    }
+    assert_eq!(*told.lock().unwrap(), [THREAD]);
+    assert_eq!(runtime.thread.as_deref(), Some(THREAD));
+    assert_eq!(runtime.queued.iter().filter(|event| event.kind == "run.started").count(), 1);
+}
