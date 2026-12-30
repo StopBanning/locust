@@ -1641,15 +1641,20 @@ fn view_room(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
     let title = view_room_title(s, room, p, l);
     header = header
             .child(
+                // shell.css:582–590: the names give way, never the buttons beside them.
                 col()
                     .grow(1.0)
+                    .shrink()
+                    .min_w(0.0)
                     .gap(2.0)
                     .child(title)
                     .child(
                         text(member_names.join(" · "))
+                            .key("room-members")
                             .font(l.ty.label)
                             .color(p.muted)
-                            .truncate(),
+                            .truncate()
+                            .min_w(0.0),
                     ),
             )
             .child(
@@ -4479,6 +4484,10 @@ mod room_blocked_tests;
 #[cfg(test)]
 #[path = "post_headline_tests.rs"]
 mod post_headline_tests;
+
+#[cfg(test)]
+#[path = "narrow_headers_tests.rs"]
+mod narrow_headers_tests;
 
 #[cfg(test)]
 #[path = "room_toast_tests.rs"]

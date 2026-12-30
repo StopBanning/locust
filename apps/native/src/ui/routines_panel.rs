@@ -2376,7 +2376,9 @@ fn routines_header(s: &State, p: &Palette) -> El {
         // Called what every control on it already calls the object (routines-shelf.test.tsx): Save as routine,
         // Edit routine, routineRunSummary.
         .child(text("Routines").key("routines-heading").font(crate::conversation_board::SCREEN_TITLE).color(l.c("text-primary")))
-        .child(text(shelf_meta(&s.routines.file)).key("routines-meta").font(crate::conversation_board::SCREEN_META).color(l.c("text-muted")))
+        .child(text(shelf_meta(&s.routines.file)).key("routines-meta").font(crate::conversation_board::SCREEN_META).color(l.c("text-muted"))
+            // A plain span in Electron: in a narrow window it folds, so the two buttons stay in reach.
+            .wrap().shrink().min_w(0.0))
         .child(el().grow(1.0))
         .child(actions)
 }
