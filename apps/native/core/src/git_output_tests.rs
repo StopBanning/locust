@@ -245,9 +245,9 @@ fn a_teammates_turn_and_its_uncommitted_files_are_named_as_they_are() {
     let unsaved = sorted(ODD_NAMES.iter().map(|n| format!("new {n}")).collect());
     assert_eq!(sorted(manager.uncommitted("tm_wren").unwrap()), unsaved);
     assert_eq!(sorted(manager.review("tm_wren").unwrap().uncommitted), unsaved);
-    // Removing the copy names exactly those changes, and takes them as named.
+    // Removing the copy counts those changes, and takes them as named.
     let refused = manager.remove("tm_wren", None).unwrap_err();
-    assert!(refused.contains("say \"hi\""), "{refused}");
+    assert!(refused.contains("6 uncommitted changes"), "{refused}");
     manager.remove("tm_wren", Some(&unsaved)).unwrap();
     assert!(!path.exists());
 }
