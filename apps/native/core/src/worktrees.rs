@@ -206,11 +206,43 @@ pub fn changed_paths_of(porcelain: &str) -> Vec<String> {
         .split('\n')
         .map(|l| l.trim_end_matches('\r'))
         .filter(|l| l.len() > 3)
-        .map(|l| {
-            let p = &l[3..];
-            p.strip_prefix('"').and_then(|q| q.strip_suffix('"')).unwrap_or(p).to_string()
-        })
+        .map(|l| git_unquoted(&l[3..]))
         .collect()
+}
+
+/// A name as git prints it outside `-z`: one in double quotes is C-quoted (`\"`, `\\`, `\n`, `\t`, octal bytes), and
+/// is read back to the file's own name. Any other is the name itself.
+fn git_unquoted(name: &str) -> String {
+    let Some(inner) = name.strip_prefix('"').and_then(|q| q.strip_suffix('"')) else { return name.to_string() };
+    let bytes = inner.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'\\' || i + 1 == bytes.len() {
+            out.push(bytes[i]);
+            i += 1;
+            continue;
+        }
+        let next = bytes[i + 1];
+        let octal = |b: u8| (b'0'..=b'7').contains(&b);
+        if octal(next) && i + 3 < bytes.len() && octal(bytes[i + 2]) && octal(bytes[i + 3]) {
+            out.push((next - b'0') * 64 + (bytes[i + 2] - b'0') * 8 + (bytes[i + 3] - b'0'));
+            i += 4;
+            continue;
+        }
+        out.push(match next {
+            b'n' => b'\n',
+            b't' => b'\t',
+            b'r' => b'\r',
+            b'a' => 7,
+            b'b' => 8,
+            b'f' => 12,
+            b'v' => 11,
+            other => other,
+        });
+        i += 2;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Folders of made or fetched files, and a system's own: a copy is removed without naming them.
@@ -264,7 +296,7 @@ pub fn branch_turns_of(log: &str) -> Vec<BranchTurn> {
             let at = fields.next().unwrap_or("").to_string();
             let parents = fields.next().unwrap_or("");
             let merge = parents.split_whitespace().count() > 1;
-            let files = lines.map(str::trim).filter(|l| !l.is_empty()).map(str::to_owned).collect();
+            let files = lines.map(str::trim).filter(|l| !l.is_empty()).map(git_unquoted).collect();
             let full = sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase());
             full.then_some(BranchTurn { sha, subject, at, files, merge })
         })
