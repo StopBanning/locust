@@ -96,6 +96,48 @@ fn stopping_says_the_task_may_go_on() {
     assert_eq!(got[1].kind, "run.cancelled");
 }
 
+/// The view says idle for a moment before it has drawn a conversation that is still going, so once proves nothing.
+#[test]
+fn a_task_that_looks_idle_once_is_not_called_over() {
+    let quiet = || Some(Seen { messages: Vec::new(), standing: Standing::Quiet });
+    let mut runtime = back(None, Vec::new());
+    runtime.looked(quiet());
+    assert!(!runtime.ended, "one look");
+    runtime.looked(Some(Seen { messages: Vec::new(), standing: Standing::Working }));
+    runtime.looked(quiet());
+    assert!(!runtime.ended, "it worked in between");
+    runtime.looked(quiet());
+    assert!(runtime.ended);
+    let got = events(&mut runtime);
+    assert_eq!(got.last().unwrap().kind, "run.failed");
+    assert_eq!(got.last().unwrap().payload["message"], ENDED_WITHOUT_WORD);
+}
+
+/// The same words sent twice: what is read is the answer to the newest.
+#[test]
+fn words_sent_before_get_the_newest_answer() {
+    let drawn = "\r\n› Look at it\r\n\r\n• Old words\r\n\r\n  Worked for 1m 2s\r\n\r\n› Look at it\r\n\r\n• New words\r\n";
+    assert_eq!(view::read(drawn, "Look at it"), Some(Seen { messages: vec!["New words".into()], standing: Standing::Working }));
+}
+
+/// What Codex had already told when Stop was pressed is kept.
+#[cfg(unix)]
+#[test]
+fn stopping_keeps_what_had_arrived() {
+    let mut runtime = back(None, Vec::new());
+    runtime.next_look = None;
+    let mut line = Process::spawn(Command::new("/bin/sh").args(["-c", "exec sleep 60"])).unwrap();
+    let (tx, lines) = mpsc::channel();
+    line.lines = lines;
+    let said = json!({"type": "item.completed", "item": {"id": "item_0", "type": "agent_message", "text": "Just arrived"}});
+    tx.send(said.to_string()).unwrap();
+    runtime.line = Some(line);
+    runtime.stop().unwrap();
+    let got = events(&mut runtime);
+    assert_eq!(texts(&got), ["Just arrived"]);
+    assert_eq!(got.last().unwrap().kind, "run.cancelled");
+}
+
 #[test]
 fn the_words_are_never_read_as_an_option_or_a_file() {
     assert_eq!(exec_args(None, Some("account-default"), None, "-"), ["exec", "--cloud", "--json", "--", "-\n"]);

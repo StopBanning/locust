@@ -84,11 +84,37 @@ fn a_cloud_task_is_a_conversation_and_a_follow_up_stays_in_the_cloud() {
     // An ordinary message, from anywhere: it asks for no cloud, and never runs here.
     let next = send_from(rig.job(Some(&started.conversation_id), "And then?"), Origin::default()).unwrap();
     assert_eq!(next.conversation_id, started.conversation_id);
+    let started_in = started.conversation_id;
     over(next.turn.as_deref().unwrap());
     assert!(rig.args().starts_with("exec\nresume\n--cloud\n") && rig.args().contains(&format!("--\n{THREAD}\nAnd then?")), "{}", rig.args());
     let turn = turn_records(next.turn.as_deref().unwrap()).unwrap();
     assert!(marked(&turn.metadata));
     assert_eq!(turn.metadata["continuesFrom"]["missionId"], json!(id));
+    let started = turn.events.iter().filter(|e| e["type"] == "run.started").collect::<Vec<_>>();
+    assert_eq!(started.len(), 1, "a follow-up says that it started, once");
+    assert_eq!(started[0]["payload"]["runtimeThreadId"], THREAD);
+
+    // What was sent after an older message is not put after a newer one.
+    fs::remove_file(rig.root.join("args")).unwrap();
+    let store = rig.store();
+    let mode = Mode::Ask;
+    let late = super::send(rig.job(Some(started_in.as_str()), "Too late"), asked(), store, mode, crate::start_timing::Clock::default(), None, Some(&id));
+    assert_eq!(late.err().as_deref(), Some(MOVED_ON));
+    assert!(!rig.root.join("args").exists());
+}
+
+/// Codex ended without naming a task: it may have begun, and that is what is said, never that it is done.
+#[test]
+fn a_start_codex_says_nothing_about_is_uncertain() {
+    let rig = Rig::new();
+    for body in ["exit 0\n", "echo 'Error: app-server stream disconnected: gone' >&2\nexit 1\n"] {
+        rig.codex(body, "");
+        let id = send_from(rig.job(None, "Look at it"), asked()).unwrap().turn.unwrap();
+        over(&id);
+        let events = rig.events(&id);
+        assert!(events.iter().any(|e| e["type"] == "run.failed" && e["payload"]["message"] == codex_cloud::START_UNCERTAIN), "{body}: {events:?}");
+        assert!(!events.iter().any(|e| e["type"] == "run.completed"), "{body}");
+    }
 }
 
 #[test]
