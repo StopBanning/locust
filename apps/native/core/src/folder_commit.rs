@@ -459,7 +459,9 @@ impl Network for RealNetwork {
             all.extend(OWN_GIT_CONFIG.iter().map(|s| (*s).to_owned()));
         }
         all.extend(args.iter().cloned());
-        run(program, &all, cwd, NETWORK_TIMEOUT, true)
+        // Where the GitHub sign-in looks for it: a gh installed since the start is not on this process's PATH.
+        let gh = if program == "gh" { crate::github_account::real_gh_command() } else { String::new() };
+        run(if gh.is_empty() { program } else { &gh }, &all, cwd, NETWORK_TIMEOUT, true)
     }
 }
 

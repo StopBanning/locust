@@ -166,3 +166,66 @@ fn opening_the_picker_reads_the_stores_limits() {
     assert_eq!(s.model_menu.as_deref(), Some(TARGET));
     assert!(s.limited_runtimes.contains_key("codex"), "the opened picker read the store's limits: {:?}", s.limited_runtimes);
 }
+
+/// Read at start-up alone, a plan spent since then was still offered to carry a stopped turn on.
+#[test]
+fn a_turn_that_ends_says_whether_its_agents_plan_ran_out() {
+    let dir = std::env::temp_dir().join(format!("locust-ended-turn-{}-{}", std::process::id(), locust_core::invariants::unique_nanos()));
+    struct Gone(std::path::PathBuf);
+    impl Drop for Gone { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
+    let _gone = Gone(dir.clone());
+    let store = locust_core::store::Store::new(dir.join("native"), dir.join("electron")).unwrap();
+    let folder = store.root().join("mission-ledger");
+    std::fs::create_dir_all(&folder).unwrap();
+    let record = |id: &str, kind: &str, at: &str, payload: serde_json::Value| {
+        let lines = [
+            serde_json::json!({"schemaVersion": 27, "recordType": "mission.created", "metadata": {"missionId": id, "runtime": "codex",
+                "resolvedRouteId": "codex-account:default", "prompt": "Look.", "model": "gpt-5", "createdAt": "2026-12-01T05:00:00.000Z"}}),
+            serde_json::json!({"schemaVersion": 27, "recordType": "mission.event", "event": {"id": "e1", "runId": "r1", "missionId": id,
+                "sequence": 1, "type": kind, "occurredAt": at, "sourceAdapter": "codex", "payload": payload}}),
+        ];
+        std::fs::write(folder.join(format!("{id}.jsonl")), lines.iter().map(|line| format!("{line}\n")).collect::<String>()).unwrap();
+    };
+    record("m_spent", "route.limit_detected", "2026-12-01T05:01:00.000Z", serde_json::json!({"kind": "quota-exhausted", "message": "5-hour limit reached, resets 3:05 PM",
+        "resetsAt": "2999-01-01T00:00:00.000Z"}));
+    record("m_works", "run.completed", "2026-12-01T05:01:00.000Z", serde_json::json!({}));
+    let row = |id: &str, state: &str| ConversationRow { id: id.into(), teammate: "Codec".into(), title: "Look.".into(),
+        started_by: "the person".into(), state: state.into(), updated: "2026-12-01T05:01:00.000Z".into() };
+    let (wake, woke) = std::sync::mpsc::channel();
+    let mut s = State { data: Some(store), recent: vec![row("m_spent", "running"), row("m_works", "running")], ..Default::default() };
+    s.ended_turns_job.set_waker(std::sync::Arc::new(move || { let _ = wake.send(()); }));
+    let land = |s: &mut State| {
+        woke.recv_timeout(std::time::Duration::from_secs(20)).expect("the turn's record was read");
+        take_ended(s, 0)
+    };
+    note_ended(&mut s, &[row("m_spent", "running"), row("m_works", "running")]);
+    assert!(!s.ended_turns_job.is_pending(), "nothing ended: nothing is read");
+    note_ended(&mut s, &[row("m_spent", "failed"), row("m_works", "running")]);
+    assert!(land(&mut s));
+    assert_eq!(s.limited_runtimes.get("codex").map(String::as_str), Some("5-hour limit reached, resets 2999-01-01T00:00:00.000Z"));
+    // One that completes says the plan works again, by the window's own reading of the list.
+    s.recents.request_staged(row("m_works", "completed"), |row, _| Ok((RecentBatch { rows: vec![row], summaries: Default::default(),
+        workroom_messages: Default::default(), mission_owners: Default::default(), relay_hop_cap: 0, local: false, total: None,
+        damage: Default::default() }, true)));
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while s.recents.is_pending() { assert!(std::time::Instant::now() < until); std::thread::yield_now(); }
+    assert!(crate::land_recent(&mut s, &mut Tx::default(), 0.0));
+    assert!(land(&mut s));
+    assert!(s.limited_runtimes.is_empty());
+    // One that was slow to finish says what was so before that.
+    let spent = || serde_json::json!({"kind": "quota-exhausted", "message": "5-hour limit reached", "resetsAt": "2999-01-01T00:00:00.000Z"});
+    record("m_slow", "route.limit_detected", "2026-12-01T05:00:30.000Z", spent());
+    s.recent.push(row("m_slow", "running"));
+    note_ended(&mut s, &[row("m_slow", "failed")]);
+    assert!(!land(&mut s) && s.limited_runtimes.is_empty(), "{:?}", s.limited_runtimes);
+    // One that failed at once was never seen running. An older conversation listed for the first time is no news.
+    record("m_fast", "route.limit_detected", "2026-12-01T05:02:00.000Z", spent());
+    note_ended(&mut s, &[ConversationRow { updated: "2026-11-30T05:01:00.000Z".into(), ..row("m_old", "failed") }]);
+    assert!(!s.ended_turns_job.is_pending());
+    note_ended(&mut s, &[ConversationRow { updated: "2026-12-01T05:02:00.000Z".into(), ..row("m_fast", "failed") }]);
+    assert!(land(&mut s) && s.limited_runtimes.contains_key("codex"));
+    // Opening the picker reads every record afresh: a read begun before that has nothing to add.
+    turn_ended(&mut s, "m_works");
+    opened(&mut s);
+    assert!(!s.ended_turns_job.is_pending() && s.ended_turns.is_empty());
+}

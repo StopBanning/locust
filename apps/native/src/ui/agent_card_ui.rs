@@ -42,7 +42,9 @@ pub(super) fn chip_card(s: &State, l: &crate::look::controls::Look, runtime: &st
     }
     let key = locust_core::agent_accounts::usage_key(runtime, account);
     let reading = s.usage_readings.get(&key)?;
-    let version = s.home.boot.probes.iter().find(|p| p.id == runtime).and_then(|p| p.version.as_deref()).map(chip_version);
+    // The newest look at the agent; the start-up's own only until that has answered.
+    let found = s.settings_panel.agents.as_deref().unwrap_or(&[]).iter().find(|f| f.id == runtime).and_then(|f| f.version.as_deref());
+    let version = found.or_else(|| s.home.boot.probes.iter().find(|p| p.id == runtime).and_then(|p| p.version.as_deref())).map(chip_version);
     let now = chrono::Utc::now();
     let card = agent_card(locust_core::carry_on::display_name(runtime), &ready_state(version.as_deref()), Some(reading), now);
     Some(crate::window_glass::frosted_surface(s, l.dark, draw(l, runtime, &card, reading, now)).key("model-chip-card").anchored_fit("model-chip", rune::Side::Top, rune::Align::End, 8.0).a11y_hidden())

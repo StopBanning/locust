@@ -96,7 +96,7 @@ pub(super) fn leave(s: &mut State) {
     }
 }
 
-fn models_changed(s: &mut State) {
+pub(crate) fn models_changed(s: &mut State) {
     // AcpAgentsSettings.tsx:60,89 rereads the model list. Invalidate even an in-flight list; the picker
     // requests fresh models on open (main.rs request_models).
     s.model_job.cancel();

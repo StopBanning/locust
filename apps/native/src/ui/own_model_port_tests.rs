@@ -697,6 +697,9 @@ fn job247_add_tools_and_confirm_remove_reach_the_next_runs_provider_and_fresh_wi
         rt.paste(value);
         settle(&mut rt);
     }
+    // The list a model picker read before, which has not got this model.
+    let picker = |s: &mut State| s.models.insert(crate::LEDGER_TARGET.into(), Vec::new());
+    picker(&mut rt.state);
     press(&mut rt, "own-model-add");
     let until = std::time::Instant::now() + Duration::from_secs(30);
     while rt.state.own_models.pending_add.is_some() {
@@ -706,6 +709,7 @@ fn job247_add_tools_and_confirm_remove_reach_the_next_runs_provider_and_fresh_wi
             let _ = wake.recv_timeout(Duration::from_millis(20));
         }
     }
+    assert!(!rt.state.models.contains_key(crate::LEDGER_TARGET), "the next picker reads its list again");
     finish_list_test(&mut rt.state);
     rt.invalidate(); settle(&mut rt);
     let reader = locust_core::own_models::OwnModels::new(data.root(), Arc::new(locust_core::own_models::NoBox));
@@ -733,9 +737,12 @@ fn job247_add_tools_and_confirm_remove_reach_the_next_runs_provider_and_fresh_wi
     assert!(reader.provider_for(&route).unwrap().is_some());
     press(&mut fresh, &remove);
     fresh.state.own_models.remove_milliseconds = 400;
+    picker(&mut fresh.state);
     press(&mut fresh, &remove);
     assert!(reader.list().unwrap().is_empty());
     assert!(reader.catalog().unwrap().is_empty());
+    finish_remove_test(&mut fresh.state);
+    assert!(!fresh.state.models.contains_key(crate::LEDGER_TARGET), "a removed model leaves the picker");
     assert!(reader.provider_for(&route).unwrap().is_none());
     drop(fresh);
     let (after, _) = job247_model_window(&data);
@@ -759,4 +766,54 @@ fn job253_unsubmitted_model_key_does_not_survive_page_unmount() {
     press(&mut rt, "settings-nav-models");
     assert!(rt.find("own-model-key").is_some());
     assert!(rt.state.own_models.key.text.is_empty(), "the new mounted form inherits an abandoned secret");
+}
+
+fn opencode(installed: bool) -> locust_core::agents::Found {
+    use locust_core::agents::{Auth, Found, Probe};
+    Found { id: "opencode".into(), display_name: "OpenCode".into(), installed, version: None, auth: Auth::NotApplicable,
+        ready: installed, status: if installed { Probe::Ready } else { Probe::Missing }, unsupported_note: None,
+        through_cli: false, checking: false }
+}
+
+/// Test answered, Add answered, and the first message then failed for want of OpenCode.
+#[test]
+fn a_computer_without_opencode_says_so_beside_the_form_and_offers_to_install_it() {
+    let (_root, mut rt, _id, _rx) = window(false);
+    assert!(rt.find("needs-opencode").is_none(), "nobody has looked yet");
+    rt.update(|s, _| s.settings_panel.agents = Some(vec![opencode(false)]));
+    settle(&mut rt);
+    assert!(rt.find("needs-opencode").is_some());
+    assert!(rt.find("agents-install-opencode").is_some(), "with its Install");
+    rt.update(|s, _| s.settings_panel.agents = Some(vec![opencode(true)]));
+    settle(&mut rt);
+    assert!(rt.find("needs-opencode").is_none());
+}
+
+#[test]
+fn testing_an_address_without_its_beginning_says_what_an_address_looks_like() {
+    let (_root, mut rt, _id, rx) = window(false);
+    rt.update(|s, _| {
+        s.own_models.address.replace_text("api.example.com/v1");
+        s.own_models.model.replace_text("acme-70b");
+    });
+    settle(&mut rt);
+    press(&mut rt, "own-model-test-draft");
+    answer(&mut rt, &rx);
+    said(&rt, "own-model-said", false, locust_core::own_models::BAD_ADDRESS);
+}
+
+/// A key this computer no longer opens was "could not be tested", which names nothing to do about it.
+#[test]
+fn a_kept_key_that_no_longer_opens_says_to_add_the_model_again() {
+    let (_dir, mut rt, id, rx) = window(true);
+    let path = rt.state.data.as_ref().unwrap().root().join(locust_core::own_models::FILE);
+    let mut kept: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    kept["models"][0]["key"] = "keychain:gone".into();
+    std::fs::write(&path, kept.to_string()).unwrap();
+    rt.update(|s, _| { reload(s); finish_list_test(s); });
+    settle(&mut rt);
+    press(&mut rt, &format!("own-model-test-{id}"));
+    answer(&mut rt, &rx);
+    said(&rt, &format!("own-model-said-{id}"), false,
+        "The key kept for Acme Chat could not be opened on this computer. Remove it and add it again with its key.");
 }

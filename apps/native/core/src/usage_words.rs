@@ -68,6 +68,14 @@ pub fn usage_windows_of(said: &str, now: DateTime<Utc>) -> Vec<UsageWindow> {
     out
 }
 
+/// The window and the reset a used-up plan names where it gives no percentages: Codex's "5-hour limit reached, resets
+/// ...", Antigravity's and Muse's "... is used up \u{b7} resets ...".
+pub fn limit_named(said: &str, now: DateTime<Utc>) -> (Option<String>, Option<String>) {
+    let which = crate::static_regex!(r"^(\S+) limit reached").captures(said).map(|c| c[1].to_owned());
+    let resets = crate::static_regex!(r"\bresets (\d{4}-\d{2}-\d{2}T[\d:.]+Z)").captures(said).map(|c| usage_window_label(&c[1], now));
+    (which, resets)
+}
+
 /// The fullest window's percentage, or None. A window that has reset since does not count.
 pub fn usage_percent(said: &str, now: DateTime<Utc>) -> Option<u32> {
     usage_windows_of(said, now).into_iter().filter(|w| !w.expired).map(|w| w.percent).max()

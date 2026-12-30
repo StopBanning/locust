@@ -362,6 +362,9 @@ pub(super) struct State {
     /// Which runtimes are at their usage limit, read from every ledger off the window's thread at launch (setup's
     /// `load_composer_store`), set into `limited_runtimes` by poll (main.rs `take_limits`).
     pub(super) limits_job: Latest<HashMap<String, String>>,
+    /// Turns that ended while the app is open, and what their records say of their agents' plans (picker_limits.rs).
+    pub(super) ended_turns: Vec<String>,
+    pub(super) ended_turns_job: Latest<HashMap<String, locust_core::limits::LastSaid>>,
     pub(super) picker_usage_job: Latest<Option<String>>,
     pub(super) picker_reset_wake: Option<(i64, std::time::Instant)>,
     /// The pointer is on the model chip.
@@ -472,6 +475,8 @@ pub(super) struct State {
     pub(super) saved_home_setup: Option<(TurnPick, String)>,
     pub(super) models: ModelCatalogues,
     pub(super) limited_runtimes: HashMap<String, String>,
+    /// When each of those was last said by a turn that ended here.
+    pub(super) limits_said_at: std::collections::HashMap<String, String>,
     pub(super) model_menu: Option<String>,
     pub(super) handoff_menu: Option<crate::live_handoff::Source>,
     pub(super) handoff_effort: Option<String>,
@@ -998,6 +1003,8 @@ impl Default for State {
             late_usage_revision: 0,
             usage_readings_job: Latest::default(),
             limits_job: Latest::default(),
+            ended_turns: Vec::new(),
+            ended_turns_job: Latest::default(),
             picker_usage_job: Latest::default(),
             picker_reset_wake: None,
             chip_hover: false,
@@ -1058,6 +1065,7 @@ impl Default for State {
             saved_home_setup: None,
             models: ModelCatalogues::default(),
             limited_runtimes: HashMap::new(),
+            limits_said_at: Default::default(),
             model_menu: None,
             handoff_menu: None,
             handoff_effort: None,

@@ -55,7 +55,33 @@ fn event_usage_key(metadata: &Value, event: &Value) -> Option<String> {
 /// Which runtimes and accounts are still at their usage limit at `now_ms` (`main/mission-history.ts`
 /// `limitedRuntimesFrom(missions, now)`).
 pub fn limited_runtimes_from_at(missions: &[Vec<Value>], now_ms: i64) -> HashMap<String, String> {
-    let mut latest: HashMap<String, (String, Option<String>)> = HashMap::new();
+    latest_said(missions)
+        .into_iter()
+        .filter_map(|(k, said)| said.limit.filter(|s| !limit_has_reset(s, now_ms)).map(|s| (k, s)))
+        .collect()
+}
+
+/// A used-up plan's own words, with the moment it resets where the agent named one: Codex's message gives a clock time,
+/// which says nothing of the day, and its moment is beside it.
+pub(crate) fn said_with_its_moment(payload: &Value) -> Option<String> {
+    let said = payload.get("message").and_then(Value::as_str)?;
+    Some(match payload["resetsAt"].as_str() {
+        Some(at) if reset_millis(said).is_none() => format!("{}, resets {at}", said.split(", resets ").next().unwrap_or(said)),
+        _ => said.to_owned(),
+    })
+}
+
+/// What an agent or account last said of its plan.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LastSaid {
+    /// When, as the record writes it: these compare as text.
+    pub at: String,
+    /// The limit's words, or None where a turn has completed since.
+    pub limit: Option<String>,
+}
+
+fn latest_said(missions: &[Vec<Value>]) -> HashMap<String, LastSaid> {
+    let mut latest: HashMap<String, LastSaid> = HashMap::new();
     for records in missions {
         let Some(metadata) = records.iter().find_map(|r| {
             (r.get("recordType").and_then(Value::as_str) == Some("mission.created"))
@@ -67,16 +93,10 @@ pub fn limited_runtimes_from_at(missions: &[Vec<Value>], now_ms: i64) -> HashMap
         for event in records.iter().filter_map(|r| r.get("event")) {
             let kind = event.get("type").and_then(Value::as_str).unwrap_or("");
             let payload = &event["payload"];
-            let (relevant, said) = if kind == "route.limit_detected"
+            let (relevant, limit) = if kind == "route.limit_detected"
                 && payload.get("kind").and_then(Value::as_str) == Some("quota-exhausted")
             {
-                (true, payload.get("message").and_then(Value::as_str).map(|said| match payload["resetsAt"].as_str() {
-                    // Codex's message names a clock time; its moment is beside it, and is said as the others say theirs.
-                    Some(at) if reset_millis(said).is_none() => {
-                        format!("{}, resets {at}", said.split(", resets ").next().unwrap_or(said))
-                    }
-                    _ => said.to_owned(),
-                }))
+                (true, said_with_its_moment(payload))
             } else if kind == "run.completed" {
                 (true, None)
             } else {
@@ -91,15 +111,18 @@ pub fn limited_runtimes_from_at(missions: &[Vec<Value>], now_ms: i64) -> HashMap
             let Some(key) = event_usage_key(metadata, event) else {
                 continue;
             };
-            if latest.get(&key).is_none_or(|(prev, _)| at > prev.as_str()) {
-                latest.insert(key, (at.to_owned(), said));
+            if latest.get(&key).is_none_or(|held| at > held.at.as_str()) {
+                latest.insert(key, LastSaid { at: at.to_owned(), limit });
             }
         }
     }
     latest
-        .into_iter()
-        .filter_map(|(k, (_, said))| said.filter(|s| !limit_has_reset(s, now_ms)).map(|s| (k, s)))
-        .collect()
+}
+
+/// What the turns that just ended say of their agents' plans (App.tsx:3310: a used-up plan is known as its turn says so,
+/// and lifted as one completes). Only those turns' records are read.
+pub fn limits_of_turns(store: &Store, ids: &[String]) -> HashMap<String, LastSaid> {
+    latest_said(&crate::usage_ledger::these_missions_with(store, ids, LIMIT_WORDS))
 }
 
 /// Drop any limit whose live usage reading says every named window has quota left (`reading_has_quota_left`).

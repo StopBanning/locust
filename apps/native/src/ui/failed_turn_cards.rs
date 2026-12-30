@@ -93,12 +93,13 @@ fn live_turn_item(s: &State, items: &[Item], index: usize) -> bool {
 pub(super) fn limit_sentence(agent: &str, said: &str, now: chrono::DateTime<chrono::Utc>) -> String {
     let windows = locust_core::usage_words::usage_windows_of(said, now);
     let fullest = windows.iter().max_by_key(|w| w.percent);
-    let which = fullest.map(|w| w.name.trim_end_matches(" window").to_lowercase()).filter(|w| !w.is_empty());
+    let named = if fullest.is_none() { locust_core::usage_words::limit_named(said, now) } else { (None, None) };
+    let which = fullest.map(|w| w.name.trim_end_matches(" window").to_lowercase()).filter(|w| !w.is_empty()).or(named.0);
     let mut line = match which {
         Some(which) => format!("{agent} reached its {which} limit"),
         None => format!("{agent} reached its usage limit"),
     };
-    if let Some(resets) = fullest.and_then(|w| w.resets.as_deref()) {
+    if let Some(resets) = fullest.and_then(|w| w.resets.clone()).or(named.1) {
         line.push_str(&format!(" \u{b7} resets {resets}"));
     }
     line
@@ -133,7 +134,7 @@ fn others_to_choose(s: &State, from: &str) -> bool {
 /// the limit's own reading, where the turn has one.
 fn nobody_carries_on(s: &State, mission: &str, said: Option<&str>, now_ms: i64) -> Option<&'static str> {
     let checked = s.settings_panel.agents.as_ref().is_some_and(|found| !found.iter().any(|found| found.checking))
-        && !s.limits_job.is_pending();
+        && !s.limits_job.is_pending() && !s.ended_turns_job.is_pending();
     if !checked || s.carry_offer.is_some() || carry_on_starting(s, mission)
         || crate::free_offer::limit_replacement(s, now_ms).is_some() {
         return None;
@@ -144,7 +145,7 @@ fn nobody_carries_on(s: &State, mission: &str, said: Option<&str>, now_ms: i64) 
     let past = fullest.map_or_else(|| said.is_some_and(|said| locust_core::limits::limit_has_reset(said, now_ms)), |w| w.expired);
     Some(if past {
         "What it did is kept. The reset time has passed, so you can try again."
-    } else if fullest.is_some_and(|w| w.resets.is_some()) {
+    } else if fullest.map_or_else(|| said.is_some_and(|said| locust_core::limits::reset_millis(said).is_some()), |w| w.resets.is_some()) {
         "What it did is kept. Try again when your usage resets, or connect another AI agent in Settings to carry on now."
     } else {
         "What it did is kept. Try again when usage is available, or connect another AI agent in Settings to carry on now."

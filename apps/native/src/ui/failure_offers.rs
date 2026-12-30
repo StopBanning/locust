@@ -80,9 +80,29 @@ pub(super) fn view(s: &State, p: &Palette, column_width: f32) -> Option<El> {
     }
     // Thread.tsx:2150–2154 mounts SignInButton, not a separate thread button.
     let turn = pane.snapshot.turn_metas.last().map_or("", |meta| meta.mission_id.as_str());
+    let account = pane.snapshot.turn_metas.last().and_then(|meta| locust_core::agent_accounts::account_from_route(&meta.resolved_route_id));
+    if let Some(account) = account {
+        let note = crate::agent_accounts_card::signed_out_note(s, &l, turn, account)?;
+        return Some(crate::rerun_note::in_column(note.key("sign-in"), column_width).key("sign-in-column"));
+    }
+    if crate::agents_section::signed_in_since(s, turn) && crate::agents_section::is_connected(s, &runtime) {
+        let note = signed_in_again(s, &l, locust_core::carry_on::display_name(&runtime));
+        return Some(crate::rerun_note::in_column(note.key("sign-in"), column_width).key("sign-in-column"));
+    }
     let press = crate::agents_section::sign_in_part(s, &l, &runtime, "", false, crate::agents_section::SignInSurface::Failure(turn))?;
     let note = crate::rerun_note::view(&l, Some(locust_core::failure_words::signed_out_sentence(&runtime)), press).flex_wrap();
     Some(crate::rerun_note::in_column(note.key("sign-in"), column_width).key("sign-in-column"))
+}
+
+/// Under a turn that failed signed out, once that sign-in is done: the message goes back in the box, to send again.
+pub(super) fn signed_in_again(s: &State, l: &crate::look::controls::Look, name: &str) -> El {
+    let prompt = s.ledger.as_ref().and_then(|pane| pane.snapshot.turn_metas.last()).map(|meta| meta.prompt.clone()).unwrap_or_default();
+    let shown = |s: &State| (s.ledger.as_ref().map(|pane| pane.snapshot.tip.clone()), conversation_draft_key(s), s.page_visit);
+    let source = shown(s);
+    let press = crate::rerun_note::press(l, None, "Put it back", false).key("signed-in-action")
+        // Another conversation's box, or a turn that began since, does not take these words.
+        .on_press(move |s: &mut State| if shown(s) == source { crate::free_offer::hand_back(s, &prompt) });
+    crate::rerun_note::view(l, Some(locust_core::failure_words::signed_in_again_sentence(name)), press).flex_wrap()
 }
 
 /// Switch to the next model: the teammate's next turn goes there, and the person's words go back in the chat box, to

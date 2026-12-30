@@ -100,6 +100,7 @@ fn job259_ready_missing_folder_precedes_templates_until_a_folder_is_chosen() {
         for _ in 0..16 {rt.frame(0.05);}
         assert!(rt.find("home-templates").is_some());
         assert!(rt.find("composer").is_some());
+        assert_eq!(rt.state.workspace_notice,None,"the choice was taken");
         assert!(rt.find("home-folder-strip").is_none(),"chosen folder is shown in the ordinary composer, not a warning");
         assert_eq!(std::fs::canonicalize(rt.state.home.folder_path.as_deref().unwrap()).unwrap(),chosen.canonicalize().unwrap());
         rt.update(|s,_|{

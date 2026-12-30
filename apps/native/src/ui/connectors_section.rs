@@ -52,6 +52,11 @@ pub(super) fn request(s: &mut State, fresh: bool) {
     request_health(s, fresh);
 }
 
+/// The teammate form offers the connectors too: it asks where nobody has yet.
+pub(super) fn request_first(s: &mut State) {
+    if s.connectors.connectors.is_none() { request_health(s, false); }
+}
+
 fn request_health(s: &mut State, invalidate: bool) {
     if s.connectors_job.is_pending() {
         s.connectors.refresh_after_read |= invalidate;
@@ -253,11 +258,8 @@ fn explanation(s: &State, l: &Look) -> El {
     if open {
         let mut words = col().w_full().key("how-it-works-connectors-text").mt(l.t.px("space-3"))
             .gap(l.t.px("space-3"));
-        for paragraph in [
-            "A connector is not on this machine: it acts on the service it reaches, so no permission mode governs it. By default a teammate may use whichever connectors your own Claude Code has, the way you can — the question was answered when you connected them.",
-            "Switch this on and every connector call stops the run and asks you first, with the exact input it would send. Approve once, allow that connector for the rest of the run, or deny with a reason the teammate reads. It is checked when a run starts, so the next run follows the switch without a restart. Auto never asks either way.",
-        ] {
-            words = words.child(text(paragraph).font(type_::BODY).color(colour).pretty_lines());
+        for paragraph in crate::how_it_works::words(FOLD_KEY) {
+            words = words.child(text(*paragraph).font(type_::BODY).color(colour).pretty_lines());
         }
         disclosure = disclosure.child(words);
     }

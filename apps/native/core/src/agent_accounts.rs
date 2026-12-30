@@ -795,11 +795,37 @@ pub fn start_login(program: &Path, agent: Agent, home: &Path, env: &[(&'static s
     }
     let mut child = crate::runtime::process::spawn_when_free(&mut command).map_err(|_| NO_SIGN_IN.to_owned())?;
     let pid = child.id();
+    let waiting = Arc::new(());
+    let still = Arc::downgrade(&waiting);
     std::thread::spawn(move || {
         let ok = child.wait().map(|s| s.success()).unwrap_or(false);
+        drop(waiting);
         done(ok);
     });
+    // agent-account-login.ts:24: a page closed without finishing leaves the agent waiting for good.
+    let limit = login_limit();
+    std::thread::spawn(move || {
+        let end = std::time::Instant::now() + limit;
+        while still.strong_count() > 0 {
+            let left = end.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() { return crate::runtime::process::kill_process(pid); }
+            std::thread::sleep(left.min(std::time::Duration::from_millis(500)));
+        }
+    });
     Ok(Box::new(move || crate::runtime::process::kill_process(pid)))
+}
+
+/// How long an agent's own sign-in may wait for the person (agent-account-login.ts:24).
+pub const LOGIN_LIMIT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+#[cfg(test)]
+thread_local! {
+    static LOGIN_LIMIT_HERE: std::cell::Cell<Option<std::time::Duration>> = const { std::cell::Cell::new(None) };
+}
+fn login_limit() -> std::time::Duration {
+    #[cfg(test)]
+    if let Some(limit) = LOGIN_LIMIT_HERE.with(|c| c.get()) { return limit; }
+    LOGIN_LIMIT
 }
 
 #[cfg(test)]

@@ -353,15 +353,7 @@ fn each_section_electron_folds_says_how_it_works_under_it_and_opens_on_its_own_w
                 assert!(said.iter().any(|t| t == note), "{key}: {note}");
                 continue;
             }
-            // Screens.tsx:2660–2665 replaces the old no-switch notice with the explanation of the live switch.
-            let expected = if *key == "connectors"
-                && *paragraph == "The switch to stop a run and ask before every connector call is not here yet."
-            {
-                "Switch this on and every connector call stops the run and asks you first, with the exact input it would send. Approve once, allow that connector for the rest of the run, or deny with a reason the teammate reads. It is checked when a run starts, so the next run follows the switch without a restart. Auto never asks either way."
-            } else {
-                *paragraph
-            };
-            assert!(said.iter().any(|t| t == expected), "{key}: {expected}");
+            assert!(said.iter().any(|t| t == paragraph), "{key}: {paragraph}");
         }
         // Only this one opened.
         let open = all.iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("how-it-works-")) && e.expanded == Some(true)).count();

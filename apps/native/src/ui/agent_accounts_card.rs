@@ -29,6 +29,16 @@ pub(super) struct Form {
     remove_key: u64,
 }
 
+/// A sign-in started under a failed turn, for the account that turn ran on.
+struct ThreadSignIn {
+    agent: Agent,
+    account: String,
+    mission: String,
+    /// The press has not been answered yet.
+    sent: bool,
+    refused: Option<String>,
+}
+
 #[derive(Default)]
 pub(super) struct Card {
     pub accounts: Vec<Account>,
@@ -44,6 +54,7 @@ pub(super) struct Card {
     jobs: std::collections::HashMap<Agent, Pending>,
     reading: Option<(Option<std::path::PathBuf>, mpsc::Receiver<Result<Snapshot, String>>)>,
     chip: Option<ChipChange>,
+    thread_sign_ins: Vec<ThreadSignIn>,
     #[cfg(test)]
     pub(super) hold_chip: Option<Box<dyn FnOnce()+Send>>,
     #[cfg(test)]
@@ -296,7 +307,8 @@ pub(super) fn poll(s: &mut State) -> bool {
 }
 
 fn waiting_here(s: &State) -> bool {
-    s.agent_accounts.accounts.iter().any(|a| a.state == AccountState::Waiting && active(s, a.agent))
+    let in_thread = |id: &str| s.agent_accounts.thread_sign_ins.iter().any(|one| one.account == id);
+    s.agent_accounts.accounts.iter().any(|a| a.state == AccountState::Waiting && (active(s, a.agent) || in_thread(&a.id)))
 }
 
 const CHANGE_FAILED: &str = "The account could not be changed. Your other accounts are unchanged.";
@@ -391,6 +403,10 @@ fn finish(s: &mut State, agent: Agent, answer: Answer) {
             }
             Err(error) => card.read_error = Some(error),
         }
+    }
+    for one in card.thread_sign_ins.iter_mut().filter(|one| one.sent && one.agent == agent) {
+        one.sent = false;
+        one.refused = answer.result.as_ref().err().cloned();
     }
     if !pending.form_is_mounted || !active(s, agent) { return; }
     let form = s.agent_accounts.form_mut(agent);
@@ -516,6 +532,52 @@ fn button_allowed(s: &mut State, tx: &mut Tx, drawn: &Account, command: fn(&Acce
         let id = drawn.id.clone();
         act(s, tx, drawn.agent, ChangesForm::None, move |a| command(a, &id));
     }
+}
+
+/// A press under a failed turn, where no Settings row stands: the account as it was drawn, or nothing.
+fn from_the_thread(s: &mut State, tx: &mut Tx, drawn: &Account, command: fn(&Access, &str) -> Result<(), String>) {
+    if s.agent_accounts.accounts.contains(drawn) && !blocked() {
+        let id = drawn.id.clone();
+        act(s, tx, drawn.agent, ChangesForm::None, move |a| command(a, &id));
+    }
+}
+
+/// What a turn that failed signed out says when it ran on an added account: that account's own sign-in, never this
+/// computer's, which would leave the account as it was. None for an account that is not here any more.
+pub(super) fn signed_out_note(s: &State, l: &crate::look::controls::Look, mission: &str, account: &str) -> Option<El> {
+    let card = &s.agent_accounts;
+    let account = card.accounts.iter().find(|a| a.id == account)?.clone();
+    let mine = card.thread_sign_ins.iter().find(|one| one.account == account.id && one.mission == mission);
+    let busy = card.busy(account.agent);
+    if account.state == AccountState::Waiting {
+        let asked = account.clone();
+        let cancel = crate::rerun_note::press(l, None, "Cancel sign-in", busy).key("sign-in-action");
+        let cancel = if busy { cancel } else {
+            cancel.on_press_tx(move |s: &mut State, tx| from_the_thread(s, tx, &asked, Access::cancel))
+        };
+        return Some(crate::rerun_note::view(l, Some(state_sentence(AccountState::Waiting).into()), cancel).flex_wrap());
+    }
+    if account.state == AccountState::Ready && mine.is_some_and(|one| !one.sent && one.refused.is_none()) {
+        return Some(crate::failure_offers::signed_in_again(s, l, &account.name));
+    }
+    let sentence = match mine.and_then(|one| one.refused.clone()) {
+        Some(why) => why,
+        None if mine.is_some() && account.state == AccountState::Failed => state_sentence(AccountState::Failed).into(),
+        None => locust_core::failure_words::signed_out_account_sentence(account.agent.as_str(), &account.name),
+    };
+    let off = busy || blocked();
+    let sign_in = crate::rerun_note::press(l, None, "Sign in", off).key("sign-in-action");
+    let mission = mission.to_owned();
+    let sign_in = if off { sign_in } else {
+        sign_in.on_press_tx(move |s: &mut State, tx| {
+            if s.agent_accounts.busy(account.agent) { return; }
+            s.agent_accounts.thread_sign_ins.retain(|one| one.mission != mission);
+            s.agent_accounts.thread_sign_ins.push(ThreadSignIn { agent: account.agent, account: account.id.clone(), mission: mission.clone(), sent: true, refused: None });
+            from_the_thread(s, tx, &account, Access::login);
+            if !s.agent_accounts.busy(account.agent) { s.agent_accounts.thread_sign_ins.pop(); }
+        })
+    };
+    Some(crate::rerun_note::view(l, Some(sentence), sign_in).flex_wrap())
 }
 
 fn who(l: &crate::look::controls::Look, name: &str, said: &str, status: bool) -> El {

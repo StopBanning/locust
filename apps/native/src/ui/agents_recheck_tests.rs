@@ -221,3 +221,15 @@ fn settings_shows_three_notes_from_the_newest_run_that_said_anything() {
     ]);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// Nothing more is asked of an agent that answered and is too old, so "Checking" stood in the box for good.
+#[test]
+fn an_agent_too_old_for_locust_is_named_in_the_box() {
+    let mut rt = window();
+    lands(&mut rt, vec![codex(Probe::Unsupported, false)]);
+    assert_eq!(crate::composer_wiring::composer_placeholder(&rt.state), "Update Codex CLI to start\u{2026}");
+    // One beside it that is still being asked may yet be ready.
+    let other = Found { id: "claude".into(), display_name: "Claude Code".into(), ..codex(Probe::ProbeFailed, false) };
+    lands(&mut rt, vec![codex(Probe::Unsupported, false), other]);
+    assert_eq!(crate::composer_wiring::composer_placeholder(&rt.state), "Checking the AI agents on this machine\u{2026}");
+}

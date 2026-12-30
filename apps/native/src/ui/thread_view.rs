@@ -1855,7 +1855,15 @@ pub(super) fn model_picker_for(
     let marked = for_team || comparing.is_some() || picked.is_some() || active_account.is_some();
     // The record is news where models are ticked, and nowhere else (RoutePicker.tsx:535, App.tsx:4916).
     let record = if checklist { locust_core::compare::compare_record(&s.compare.compares) } else { Default::default() };
-    let mut groups: Vec<(&engine::Models, Option<&locust_core::agent_accounts::Account>)> = agents
+    // A model the person added runs on OpenCode and is listed as theirs (RoutePicker.tsx:236).
+    let split: Vec<engine::Models> = agents.iter().flat_map(|agent| {
+        let (own, offered): (Vec<_>, Vec<_>) = agent.models.iter().cloned().partition(|m| locust_core::own_models::is_own_route_model(&m.id));
+        if own.is_empty() { return vec![agent.clone()]; }
+        [offered, own].into_iter().filter(|models| !models.is_empty()).map(|models| engine::Models { models, ..agent.clone() }).collect()
+    }).collect();
+    let is_own_group = |agent: &engine::Models| agent.models.first().is_some_and(|m| locust_core::own_models::is_own_route_model(&m.id));
+    let missing = |runtime: &str| s.settings_panel.agents.iter().flatten().any(|a| a.id == runtime && !a.installed && !a.checking);
+    let mut groups: Vec<(&engine::Models, Option<&locust_core::agent_accounts::Account>)> = split
         .iter()
         .filter(|a| every_agent || id != LEDGER_TARGET || teammate.runtime.as_deref() == Some(a.runtime.as_str()))
         .map(|a| (a, None))
@@ -1910,8 +1918,9 @@ pub(super) fn model_picker_for(
             let refused = crate::compare_view::pick_refusal(s, place, &route);
             let row_key = format!("compare-recent-{key}");
             let signed_out = needs_sign_in(&agent.runtime, None);
-            let can = refused.is_none() && !signed_out;
-            let tag = if signed_out { Some("sign in") } else { s.limited_runtimes.contains_key(&agent.runtime).then_some("at limit") };
+            let not_here = missing(&agent.runtime);
+            let can = refused.is_none() && !signed_out && !not_here;
+            let tag = if not_here { Some("not installed") } else if signed_out { Some("sign in") } else { s.limited_runtimes.contains_key(&agent.runtime).then_some("at limit") };
             let look = RowLook { active, plain: false, can, ticked: crate::compare_view::ticked(s, place, &route) };
             let said = compared_row_label(&label, active && !checklist, tag, refused.as_deref());
             let mut drawn = row_of(label.clone(), detail, look).key(row_key.clone()).label(said);
@@ -1925,9 +1934,9 @@ pub(super) fn model_picker_for(
             continue;
         }
         // status.ts:1230: a shortcut is its row copied whole, so a signed-out agent's is not a button either.
-        let can = !needs_sign_in(&agent.runtime, None);
+        let can = !needs_sign_in(&agent.runtime, None) && !missing(&agent.runtime);
         let look = RowLook { active, plain: false, can, ticked: None };
-        let said = compared_row_label(&label, active, if !can { Some("sign in") } else { s.limited_runtimes.contains_key(&agent.runtime).then_some("at limit") }, None);
+        let said = compared_row_label(&label, active, if missing(&agent.runtime) { Some("not installed") } else if !can { Some("sign in") } else { s.limited_runtimes.contains_key(&agent.runtime).then_some("at limit") }, None);
         let drawn = row_of(label,detail,look).key(format!("recent-model-{}-{}",agent.runtime,m.id)).label(said);
         if !can {
             list = list.child(drawn);
@@ -1947,6 +1956,7 @@ pub(super) fn model_picker_for(
         let base = locust_core::carry_on::display_name(&agent.runtime);
         match acc {
             Some(a) => format!("{base} · {}", a.name),
+            None if is_own_group(agent) => locust_core::route_rows::OWN_MODELS_GROUP.to_owned(),
             None => own_group_name(&agent.runtime, base),
         }
     };
@@ -1983,11 +1993,8 @@ pub(super) fn model_picker_for(
     groups.sort_by_cached_key(|(agent, acc)| group_first.get(group_name_of(agent, *acc).as_str()).copied().unwrap_or(usize::MAX));
     let mut any = false;
     for (agent, acc) in groups {
-        let base_name = locust_core::carry_on::display_name(&agent.runtime);
-        let group_name = match acc {
-            Some(a) => format!("{base_name} · {}", a.name),
-            None => own_group_name(&agent.runtime, base_name),
-        };
+        let group_name = group_name_of(agent, acc);
+        let own_group = is_own_group(agent);
         let mut matched: Vec<&engine::Model> = agent
             .models
             .iter()
@@ -2046,14 +2053,16 @@ pub(super) fn model_picker_for(
         // `.lc-picker__group { padding: var(--lc-space-5) var(--lc-space-4) var(--lc-space-2); font-size:
         // var(--lc-text-mono-caption); font-weight: 600 }` (shell.css:14168).
         let mut group = row().gap(6.0).px(l.t.px("space-4")).pt(l.t.px("space-5")).pb(l.t.px("space-2")).center_y();
-        if let Some(mark) = crate::look::controls::agent_mark(l, &agent.runtime, 12.0, l.c("text-muted")) {
+        // RoutePicker.tsx:661–664: no agent's mark on the person's own models.
+        if !own_group && let Some(mark) = crate::look::controls::agent_mark(l, &agent.runtime, 12.0, l.c("text-muted")) {
             group = group.child(mark.key(format!("picker-group-mark-{}", agent.runtime)));
         }
         let group_type = rune::TextStyle { size: l.t.px("text-mono-caption"), weight: PICKER_GROUP_WEIGHT, line_height: 0.0, ..l.ty.body };
-        list = list.child(group.child(text(group_name.clone()).key(format!("picker-group-{}", agent.runtime)).font(group_type).color(l.c("text-muted"))));
+        list = list.child(group.child(text(group_name.clone()).key(if own_group { "picker-group-own".to_owned() } else { format!("picker-group-{}", agent.runtime) }).font(group_type).color(l.c("text-muted"))));
         let usage_key = locust_core::agent_accounts::usage_key(&agent.runtime, acc_id);
         let limit = s.limited_runtimes.get(&usage_key);
         let group_auth_required = needs_sign_in(&agent.runtime, acc);
+        let group_missing = missing(&agent.runtime);
         // RoutePicker.tsx:521–565,669,696. Opened versions are ordinary
         // rows, with the same route label, account, detail, refusal indicator and hover.
         let draw_row = |m: &engine::Model| {
@@ -2101,7 +2110,7 @@ pub(super) fn model_picker_for(
             let refused = compared.as_ref().and_then(|(_, refused, _)| refused.clone());
             // status.ts:241–246, RoutePicker.tsx:550: an agent that is not signed in is listed and cannot be picked, in any
             // picker; an added account's rows can (RoutePicker.tsx:436).
-            let can = refused.is_none() && !(group_auth_required && acc.is_none());
+            let can = refused.is_none() && !group_missing && !(group_auth_required && acc.is_none());
             let ticked = compared.as_ref().and_then(|(place, _, route)| crate::compare_view::ticked(s, *place, route));
             let row_key = match &compared {
                 Some(_) => match acc {
@@ -2114,10 +2123,12 @@ pub(super) fn model_picker_for(
             // RoutePicker.tsx:547–555: an ordinary route is a named button
             // just as a compared route is. The name and state are said once.
             let said = compared_row_label(&row_label, active && !checklist,
-                if group_auth_required { Some("sign in") } else if limit.is_some() { Some("at limit") } else { None }, refused.as_deref());
+                if group_missing { Some("not installed") } else if group_auth_required { Some("sign in") } else if limit.is_some() { Some("at limit") } else { None }, refused.as_deref());
             let mut drawn = row_of(row_label, detail, RowLook { active, plain: true, can, ticked }).key(row_key).label(said);
             if let Some(ticked) = ticked { drawn = drawn.checked(ticked); }
-            if group_auth_required {
+            if group_missing {
+                drawn = drawn.child(text("NOT INSTALLED").font(l.ty.mono).color(l.c("text-muted")));
+            } else if group_auth_required {
                 drawn = drawn.child(text("SIGN IN").font(l.ty.mono).color(l.c("red-text")));
             } else if limit.is_some() {
                 drawn = drawn.child(text("AT LIMIT").font(l.ty.mono).color(l.c("amber-text")));

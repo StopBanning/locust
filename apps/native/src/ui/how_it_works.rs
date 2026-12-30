@@ -60,8 +60,8 @@ pub(crate) fn fold(
 
 /// Electron's `<More>` under each section Rust draws, in Electron's order (`Screens.tsx`), by fold key: the section's
 /// heading and the paragraphs, word for word from Screens.tsx (entities read as the characters they name, lines joined
-/// as JSX joins them). Where Rust does not yet have part of a section (Project folder's folder change, Connectors'
-/// ask-first switch), the fold says plainly what is not here yet rather than describing a feature the app does not have.
+/// as JSX joins them). Where Rust does not yet have part of a section (Project folder's folder change), the
+/// fold says plainly what is not here yet rather than describing a feature the app does not have.
 pub(crate) const FOLDS: &[(&str, &str, &[&str])] = &[
     (
         "report-a-problem",
@@ -116,7 +116,7 @@ pub(crate) const FOLDS: &[(&str, &str, &[&str])] = &[
         "Connectors",
         &[
             "A connector is not on this machine: it acts on the service it reaches, so no permission mode governs it. By default a teammate may use whichever connectors your own Claude Code has, the way you can — the question was answered when you connected them.",
-            "The switch to stop a run and ask before every connector call is not here yet.",
+            "Switch this on and every connector call stops the run and asks you first, with the exact input it would send. Approve once, allow that connector for the rest of the run, or deny with a reason the teammate reads. It is checked when a run starts, so the next run follows the switch without a restart. Auto never asks either way.",
         ],
     ),
     (

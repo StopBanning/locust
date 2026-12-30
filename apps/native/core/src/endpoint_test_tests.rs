@@ -218,3 +218,16 @@ fn windows_curl_uses_system32_full_path_and_keeps_address_headers_and_key_on_std
     // macOS keeps /usr/bin/curl.
     assert_eq!(curl_path_for("darwin", &|_| None, &|_| false), "/usr/bin/curl");
 }
+
+#[test]
+fn a_page_that_is_not_there_says_so_in_words_and_where_the_address_may_stop_short() {
+    let gone = || endpoint(ok(404, json!({})), ok(500, json!({})));
+    assert_eq!(test_own_endpoint("https://x", "m", None, &gone()).said, "It answered 404 Not Found. Addresses like this one often end in /v1.");
+    assert_eq!(test_own_endpoint("https://x/v1", "m", None, &gone()).said, "It answered 404 Not Found.");
+}
+
+#[test]
+fn curls_own_number_is_not_part_of_what_it_says() {
+    assert_eq!(curl_words("curl: (6) Could not resolve host: x\n"), "Could not resolve host: x");
+    assert_eq!(curl_words("(not a number) kept"), "(not a number) kept");
+}

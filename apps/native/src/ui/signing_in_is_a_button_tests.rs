@@ -277,7 +277,7 @@ fn a_row_signed_in_before_locust_is_back_in_front_offers_sign_in_again_not_the_f
 }
 
 #[test]
-fn only_a_ready_or_active_row_signs_in_again() {
+fn only_a_ready_active_or_limited_row_signs_in_again() {
     let mut s = State::default();
     s.limited_runtimes.insert("codex".into(), "resets at 5".into());
     s.settings_panel.agents = Some(vec![
@@ -295,10 +295,11 @@ fn only_a_ready_or_active_row_signs_in_again() {
         assert!(rt.elements().iter().any(|e| e.path.contains(&format!("/agents-status-{id}")) && e.text.as_deref() == Some(tag)),
             "{id} tag {tag}: {all}");
     }
-    for id in ["codex", "kilo", "antigravity"] {
+    for id in ["kilo", "antigravity"] {
         assert!(rt.find(&format!("agents-sign-in-again-{id}")).is_none(), "{id}: {all}");
     }
     assert!(rt.find("agents-sign-in-again-claude").is_some());
+    assert!(rt.find("agents-sign-in-again-codex").is_some(), "at its limit is when a person changes to another account");
 }
 
 fn sign_in_node(rt: &rune::Runtime<State>, key: &str) -> rune::ElementInfo {
@@ -610,4 +611,23 @@ fn a_refused_sign_in_shows_its_command_in_the_mono_face() {
     let sans = rune::text::measure(&said, &[], ty, None).0;
     assert!((mono - sans).abs() > 2.0, "the two faces must differ on {said:?} for this test to say anything");
     close(receipt.rect[2], mono);
+}
+
+/// A model list read while an agent was signed out, or by its older version, stayed for ten minutes after.
+#[test]
+fn an_agent_that_signs_in_or_moves_on_a_version_has_its_models_read_again() {
+    let mut s = State::default();
+    let list = |s: &mut State| { s.models.insert("tm".into(), Vec::new()); };
+    let found = |auth, status, version: &str| { let mut one = agent("codex", "Codex CLI", auth, status); one.version = Some(version.into()); vec![one] };
+    let ready = |version: &str| found(Auth::Authenticated, Probe::Ready, version);
+    list(&mut s);
+    land_discovery(&mut s, found(Auth::Unauthenticated, Probe::AuthRequired, "1.0.0"));
+    assert!(s.models.contains_key("tm"), "a first look takes nothing away");
+    land_discovery(&mut s, ready("1.0.0"));
+    assert!(!s.models.contains_key("tm"), "signed in");
+    list(&mut s);
+    land_discovery(&mut s, ready("1.0.0"));
+    assert!(s.models.contains_key("tm"), "nothing changed");
+    land_discovery(&mut s, ready("1.1.0"));
+    assert!(!s.models.contains_key("tm"), "another version");
 }

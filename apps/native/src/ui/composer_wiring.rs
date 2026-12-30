@@ -400,15 +400,21 @@ pub(super) fn usable(f: &locust_core::agents::Found) -> bool {
 }
 
 /// What discovery says of the box's own agent (Composer.tsx `selectedReady`), or nothing when it cannot say: no
-/// answer yet, an account route or an added agent (the host finds those when the message goes), or an agent whose
-/// check is still out. Nothing keeps the window's own answer, so a launch is never blocked on a sweep in flight.
+/// answer yet, an added agent (the host finds it when the message goes), or an agent whose check is still out. For an
+/// added account its own state answers, once the accounts have been read. Nothing keeps the window's own answer, so a
+/// launch is never blocked on a sweep in flight.
 pub(super) fn discovered_ready(s: &State) -> Option<bool> {
-    let agents = s.settings_panel.agents.as_ref()?;
     let route = crate::group_settings_dialog::current_composer_route(s)?;
-    if route.account.is_some() || route.runtime == "acp" {
+    if let Some(account) = &route.account {
+        // Composer.tsx:1065: an added account takes a message once it is signed in.
+        return s.agent_accounts.known().then(|| s.agent_accounts.accounts.iter().any(|a| {
+            a.id == *account && a.agent.as_str() == route.runtime && a.state == locust_core::agent_accounts::AccountState::Ready
+        }));
+    }
+    if route.runtime == "acp" {
         return None;
     }
-    let own = agents.iter().find(|f| f.id == route.runtime)?;
+    let own = s.settings_panel.agents.as_ref()?.iter().find(|f| f.id == route.runtime)?;
     if own.checking {
         return None;
     }
@@ -507,6 +513,10 @@ pub(super) fn placeholder_for_target(s: &State, target: Option<&ComposerTarget<'
         ready_elsewhere,
         auth_required,
         installed_silent,
+        // Nothing more is asked of an agent that answered and is too old: "Checking" would stand for good.
+        too_old: agents.iter().find(|f| f.installed && f.status == locust_core::agents::Probe::Unsupported)
+            .filter(|_| agents.iter().all(|f| !f.installed || f.status == locust_core::agents::Probe::Unsupported))
+            .map(|f| f.display_name.as_str()),
         checking: installed && !gave_up,
         nothing_installed: s.nothing_installed,
     })

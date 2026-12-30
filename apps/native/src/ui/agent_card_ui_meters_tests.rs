@@ -167,3 +167,21 @@ fn the_model_button_is_quiet_with_room_left_and_wears_its_amber_dot_from_80_and_
     assert!(drawn(80).1, "80% itself wears it");
     assert!(!drawn(79).1);
 }
+
+/// After an update the card went on naming the version found at the start.
+#[test]
+fn the_chip_card_names_the_version_found_last() {
+    let mut s = State::default();
+    s.chip_hover = true;
+    s.usage_readings.insert("codex".into(), READING.into());
+    let mut found = locust_core::agents::pending_found("codex", "Codex CLI");
+    found.version = Some("0.181.0".into());
+    s.settings_panel.agents = Some(vec![found]);
+    let mut rt = Runtime::new(s, |s, _| {
+        let l = crate::look::controls::Look::new(true);
+        col().child(el().key("model-chip").absolute(300.0, 260.0).size(40.0, 20.0)).children(chip_card(s, &l, "codex", None))
+    }, (400.0, 300.0), Env::new(true, 1.0));
+    for _ in 0..8 { rt.frame(0.05); }
+    let words: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(words.iter().any(|w| w.contains("0.181.0")), "{words:?}");
+}

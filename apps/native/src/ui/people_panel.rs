@@ -338,6 +338,7 @@ fn poll_form(s: &mut State) -> bool {
                 return true;
             }
             edit(s, asked.teammate.as_deref());
+            crate::connectors_section::request_first(s);
             s.people_panel.removing = None;
             if asked.home { s.people_panel.home_form_visit = Some(asked.visit); }
             request_profile(s);

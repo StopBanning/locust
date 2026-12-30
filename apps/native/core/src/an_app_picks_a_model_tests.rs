@@ -152,3 +152,14 @@ fn takes_the_same_choice_when_a_conversation_goes_on() {
     assert_eq!((asked.model.as_deref(), asked.effort.as_deref()), (Some("gpt-6.1-sol"), Some("high")));
     assert_eq!(asked.mode, Mode::Ask);
 }
+
+/// RoutePicker.tsx:236: the person's own picker has the models they added; an app is told only what the agents offer.
+#[test]
+fn a_model_the_person_added_is_in_their_own_picker_and_never_offered_to_an_app() {
+    let tools = fixture();
+    for teammate in [None, Some("Wren")] {
+        assert!(tools.list_picker_models(teammate).text.contains("own_local"), "{teammate:?}");
+        assert!(!tools.list_models(teammate).text.contains("own_local"), "{teammate:?}");
+        assert!(!tools.list_picker_models(teammate).text.contains("gpt-5.6"), "an older version has its own fold");
+    }
+}

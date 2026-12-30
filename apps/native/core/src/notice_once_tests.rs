@@ -165,3 +165,13 @@ fn never_reaches_a_turn_not_even_the_first() {
     assert!(late.items.iter().any(|i| matches!(i, Item::Note { text, .. } if text == REMARK)), "the control: a remark after work is a line");
     assert!(!late.items.iter().any(|i| matches!(i, Item::Note { text, .. } if crate::setup_notes::is_setup_note(text))));
 }
+
+/// Codex names its reset as a clock time, which says nothing about the day; the moment itself is beside the words.
+#[test]
+fn a_spent_plan_is_said_with_the_moment_it_resets() {
+    let mut records = answer("t1", None, "quota-exhausted", "weekly limit reached, resets 3:05 PM");
+    records[2]["event"]["payload"]["resetsAt"] = json!("2026-11-20T20:05:00.000Z");
+    let said = limits(&read(&[records]));
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].1.ends_with("resets 2026-11-20T20:05:00.000Z"), "{said:?}");
+}

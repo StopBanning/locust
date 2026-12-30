@@ -1028,3 +1028,15 @@ fn a_stop_that_was_not_the_plan_keeps_its_own_words() {
         assert!(drawn_key(&rt, "carry-on-choose-another"));
     }
 }
+
+/// Codex, Antigravity and Muse give their limit in words of their own: the card lost which one it was, and when it ends.
+#[test]
+fn a_limit_said_without_percentages_still_says_which_and_when_it_resets() {
+    let now = chrono::DateTime::parse_from_rfc3339("2026-11-25T12:00:00Z").unwrap().to_utc();
+    let at = "2026-11-26T01:30:00.000Z";
+    let when = locust_core::usage_words::usage_window_label(at, now);
+    let said = |agent, words: &str| crate::failed_turn_cards::limit_sentence(agent, words, now);
+    assert_eq!(said("Codex", &format!("5-hour limit reached, resets {at}")), format!("Codex reached its 5-hour limit \u{b7} resets {when}"));
+    assert_eq!(said("Antigravity", &format!("Antigravity's quota is used up \u{b7} resets {at}")), format!("Antigravity reached its usage limit \u{b7} resets {when}"));
+    assert_eq!(said("Codex", "You've hit your usage limit."), "Codex reached its usage limit");
+}

@@ -711,7 +711,8 @@ impl<L: Locust> Tools<L> {
     }
 
     /// The window needs each model's levels even without a teammate. Keep the
-    /// MCP discovery reply unchanged (locust-mcp-tools.ts:478–484).
+    /// MCP discovery reply unchanged (locust-mcp-tools.ts:478–484). The models
+    /// a person added are theirs to pick (RoutePicker.tsx:236), so they are here.
     pub(crate) fn list_picker_models(&self, teammate: Option<&str>) -> ToolResult {
         self.list_models_for_surface(teammate, true)
     }
@@ -719,7 +720,7 @@ impl<L: Locust> Tools<L> {
     fn list_models_for_surface(&self, teammate: Option<&str>, picker: bool) -> ToolResult {
         let all = self.offered_models();
         let Some(who) = teammate else {
-            let current: Vec<&Value> = all.iter().filter(|m| m["own"] != true && m["older"] != true).collect();
+            let current: Vec<&Value> = all.iter().filter(|m| (picker || m["own"] != true) && m["older"] != true).collect();
             let mut runtimes: Vec<&str> = Vec::new();
             for m in &current {
                 if let Some(r) = m["runtime"].as_str()
@@ -757,10 +758,10 @@ impl<L: Locust> Tools<L> {
         let Some(runtime) = mate.runtime.clone() else {
             return ToolResult::refused("That teammate has no AI agent set up yet. Choose one for it in Locust first.");
         };
-        let models: Vec<Value> = self
-            .models_for(&runtime)
+        // An app is told what the agent itself offers; the person's own picker has the models they added too.
+        let models: Vec<Value> = all
             .iter()
-            .filter(|m| m["older"] != true)
+            .filter(|m| m["runtime"] == runtime.as_str() && (picker || m["own"] != true) && m["older"] != true)
             .map(|m| {
                 let mut row = json!({"id": m["id"], "name": m["displayName"], "efforts": efforts(m)});
                 if let Some(d) = m.get("defaultEffort") {
