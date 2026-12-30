@@ -68,6 +68,7 @@ pub(crate) fn pill_chips(
             boxes.iter().filter(|b| b.id & 1 == 0).map(|b| (((b.id & !PILL_BOX) >> 1) as usize, Some(b))).collect();
         let text = line.text_range();
         for (i, p) in pills.iter().enumerate() {
+            step(1);
             let inside = (p.start as usize) < text.start && text.start < p.end as usize;
             if inside && !starts.iter().any(|s| s.0 == i) {
                 starts.push((i, None));
