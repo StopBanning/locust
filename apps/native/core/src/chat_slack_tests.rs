@@ -103,6 +103,7 @@ const STRANGER_CHANNEL: &str = "D0MAL00001";
 
 #[derive(Clone, Debug)]
 struct SentSlackMsg {
+    used_bot_token: bool,
     ts: String,
     channel: String,
     text: String,
@@ -266,6 +267,7 @@ impl HttpClient for FakeSlackServer {
                     .and_then(|s| serde_json::from_str::<Vec<Value>>(s).ok())
                     .unwrap_or_default();
                 self.sent.lock().unwrap().push(SentSlackMsg {
+                    used_bot_token: auth == format!("Bearer {}", self.bot_token),
                     ts: ts.clone(),
                     channel: form.get("channel").cloned().unwrap_or_default(),
                     text: form.get("text").cloned().unwrap_or_default(),
@@ -554,6 +556,12 @@ fn checks_both_tokens_with_slack_keeps_them_encrypted_and_says_which_one_is_wron
     assert!(!file.contains(&bot));
     assert!(!file.contains(&app));
     assert!(!file.contains("xox"));
+    let saved: Value = serde_json::from_str(&file).unwrap();
+    let sealed = saved["token"].as_str().expect("saved tokens");
+    let opened = ElectronSecretBox.open(sealed).and_then(|text| {
+        serde_json::from_str::<Value>(&text).map_err(|_| "bad saved tokens".to_owned())
+    });
+    assert!(matches!(opened, Ok(tokens) if tokens == json!({"bot": bot, "app": app})));
     wait_until(|| h.link.settings().connected, "connected");
 }
 
@@ -591,6 +599,7 @@ fn takes_ada_to_ada_answers_in_the_chat_and_carries_a_conversation_on_in_its_thr
     wait_until(|| h.sl.reactions.lock().unwrap().iter().any(|r| r.ts == asked && r.name == "eyes" && r.on), "eyes reaction");
     h.end("mission_1", "**Three** commits:\n\n- `fix: tides`\n- docs <b>\n\n```ts\nconst a = 1 < 2\n```", "completed");
     let answer = h.sl.sent.lock().unwrap().last().unwrap().clone();
+    assert!(answer.used_bot_token, "posting a reply requires the Slack bot token");
     assert!(answer.thread_ts.is_none());
     assert!(answer.text.starts_with("*Ada*\n\n*Three* commits:\n\n\u{2022} `fix: tides`\n\u{2022} docs &lt;b&gt;"), "{}", answer.text);
     assert!(answer.text.contains("```\nconst a = 1 &lt; 2\n```"));
@@ -749,6 +758,8 @@ fn splits_a_long_answer_into_messages_slack_takes_all_in_the_thread_it_was_asked
         assert!(part.text.chars().count() <= 4_000);
         assert_eq!(part.thread_ts.as_deref(), Some(root.as_str()));
     }
+    let letters_sent: usize = parts.iter().map(|p| p.text.matches('g').count()).sum();
+    assert_eq!(letters_sent, long.matches('g').count());
 }
 
 // case: moves to a new connection when Slack refreshes it, and stops when Socket Mode is turned off

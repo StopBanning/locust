@@ -135,9 +135,13 @@ fn invalid_or_replaced_saved_session_never_creates_a_checkout() {
 #[test]
 fn a_failed_add_does_not_open_or_remove_the_earlier_copy() {
     let w = World::new();
+    let earlier = PathBuf::from(w.target());
+    fs::create_dir_all(&earlier).unwrap();
+    fs::write(earlier.join("notes.txt"), "earlier copy").unwrap();
     assert!(matches!(w.cloud(SESSION, true, false).continue_in_terminal(ID, w.folder(), SESSION), CloudSendResult::Err { .. }));
     assert!(w.seen_windows.borrow().is_empty());
     assert!(!w.seen_git.borrow().iter().any(|args| args.contains(&"remove".to_owned())));
+    assert_eq!(fs::read_to_string(earlier.join("notes.txt")).unwrap(), "earlier copy");
 }
 
 // case: A terminal launch failure removes only the newly created clean worktree without force.

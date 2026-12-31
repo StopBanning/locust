@@ -111,6 +111,7 @@ struct FakeTelegram {
     actions: Mutex<Vec<Value>>,
     answers: Mutex<Vec<Value>>,
     polls: AtomicU64,
+    last_offset: AtomicI64,
     reject_html_once: AtomicBool,
     next_msg_id: AtomicI64,
     next_update_id: AtomicI64,
@@ -128,6 +129,7 @@ impl FakeTelegram {
             actions: Mutex::new(Vec::new()),
             answers: Mutex::new(Vec::new()),
             polls: AtomicU64::new(0),
+            last_offset: AtomicI64::new(0),
             reject_html_once: AtomicBool::new(false),
             next_msg_id: AtomicI64::new(500),
             next_update_id: AtomicI64::new(1),
@@ -193,6 +195,7 @@ impl HttpClient for FakeTelegram {
             "getUpdates" => {
                 self.polls.fetch_add(1, Ordering::SeqCst);
                 let offset = body["offset"].as_i64().unwrap_or(0);
+                self.last_offset.store(offset, Ordering::SeqCst);
                 let mut q = self.updates.lock().unwrap();
                 let mut batch = Vec::new();
                 while let Some(u) = q.pop_front() {
@@ -454,6 +457,9 @@ fn checks_a_token_with_telegram_keeps_it_encrypted_and_refuses_one_it_does_not_k
     let file = std::fs::read_to_string(h.dir.join(TELEGRAM_FILE)).unwrap();
     assert!(!file.contains(&h.tg.token));
     assert!(!file.contains(h.tg.token.split(':').nth(1).unwrap()));
+    let saved: Value = serde_json::from_str(&file).unwrap();
+    let sealed = saved["token"].as_str().expect("saved token");
+    assert!(matches!(ElectronSecretBox::new().open(sealed), Ok(token) if token == h.tg.token));
     wait_until(|| h.link.settings().connected, "connected");
 
     let hooked = Harness::new(vec![ada(), wren()], Some("https://example.com/hook"));
@@ -800,6 +806,8 @@ fn starts_nothing_from_a_message_that_waited_while_locust_was_closed_and_acts_on
     again.load();
     let polls_before = h.tg.polls.load(Ordering::SeqCst);
     wait_until(|| h.tg.polls.load(Ordering::SeqCst) > polls_before + 2, "polling again");
+    // Pairing, the stale message and the delivered message were updates 1 through 3.
+    assert_eq!(h.tg.last_offset.load(Ordering::SeqCst), 4);
     assert_eq!(h.started.lock().unwrap().len(), 1);
     assert!(h.tg.sent_list().last().unwrap()["text"].as_str().unwrap().contains("could not be read"));
     again.dispose();
@@ -835,6 +843,7 @@ fn sends_only_markup_telegram_takes_and_the_plain_words_when_it_refuses_some() {
     // First part fell back to plain text after Telegram returned 400 parse error.
     assert!(parts[0].get("parse_mode").is_none());
     assert!(parts[0]["text"].as_str().unwrap().starts_with("Ada"));
+    assert!(parts[0]["text"].as_str().unwrap().contains("A long line of findings."));
     assert!(parts.last().unwrap()["text"].as_str().unwrap().contains("<pre>| a | b |\n| 1 | 2 |</pre>"));
 }
 

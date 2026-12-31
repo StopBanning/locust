@@ -28,6 +28,13 @@ fn counts_two_edits_to_the_same_path_once() {
 #[test]
 fn still_counts_two_edits_to_two_paths_as_two() {
     assert_eq!(files(&[edit("notes.ts", Some("notes.ts"), false), edit("other.ts", Some("other.ts"), false)]).as_deref(), Some("2 files"));
+    assert_eq!(
+        files(&[
+            edit("client/config.toml", Some("client/config.toml"), false),
+            edit("server/config.toml", Some("server/config.toml"), false),
+        ]).as_deref(),
+        Some("2 files"),
+    );
 }
 #[test]
 fn does_not_count_a_refused_write_as_a_changed_file() {

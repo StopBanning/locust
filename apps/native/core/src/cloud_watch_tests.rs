@@ -104,6 +104,22 @@ fn watch_resets_its_unchanged_count_when_a_reply_or_change_arrives() {
     assert!(row.stopped.is_empty());
     row.advance(90_000, &mut check);
     assert_eq!(row.stopped, vec![WatchStop::Unchanged]);
+
+    let mut row = Row::new(Some(first()));
+    let mut reads = 0;
+    let mut check = |_: u64| {
+        reads += 1;
+        let mut next = first();
+        if reads > 1 && let ClaudeCloudReading::Ok { diff, .. } = &mut next {
+            *diff = Some("+README update".into());
+        }
+        Check::Now(Some(next))
+    };
+    row.advance(90_000 * 3, &mut check);
+    assert_eq!(row.checks, 3);
+    assert!(row.stopped.is_empty());
+    row.advance(90_000, &mut check);
+    assert_eq!(row.stopped, vec![WatchStop::Unchanged]);
 }
 
 #[test]
