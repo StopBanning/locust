@@ -564,6 +564,7 @@ fn claude_interactive_allow_and_deny_and_after_end() {
                     .append(&e.kind, e.payload, e.thread.as_deref())
                     .unwrap();
                 if done {
+                    assert_eq!(e.kind, "run.completed");
                     break;
                 }
             }
@@ -634,6 +635,7 @@ fn claude_interactive_allow_and_deny_and_after_end() {
                     .append(&e.kind, e.payload, e.thread.as_deref())
                     .unwrap();
                 if done {
+                    assert_eq!(e.kind, "run.completed");
                     break;
                 }
             }
@@ -722,6 +724,7 @@ fn codex_interactive_allow_writes_approval() {
                 .append(&e.kind, e.payload, e.thread.as_deref())
                 .unwrap();
             if done {
+                assert_eq!(e.kind, "run.completed");
                 break;
             }
         }
