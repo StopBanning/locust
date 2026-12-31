@@ -147,9 +147,10 @@ fn a_folder_that_stays_quiet_is_looked_at_less_often_until_it_changes() {
     let looks2 = std::cell::Cell::new(0u32);
     let t_slow_start = std::cell::Cell::new(None);
     let t_slow_end = std::cell::Cell::new(None);
+    let every = Duration::from_millis(25);
     // The shortest pause after the change: a busy computer makes pauses longer, never shorter.
     let (last_look, fastest) = (std::cell::Cell::new(None::<std::time::Instant>), std::cell::Cell::new(Duration::MAX));
-    watch_loop(seen2, Duration::from_millis(4), || {
+    watch_loop(seen2, every, || {
         let n = looks2.get() + 1;
         looks2.set(n);
         if n == QUIET_LOOKS {
@@ -166,7 +167,7 @@ fn a_folder_that_stays_quiet_is_looked_at_less_often_until_it_changes() {
         Some(dir2.clone())
     }, || {}, || looks2.get() >= QUIET_LOOKS + 20);
     let slow_span = t_slow_end.get().unwrap().duration_since(t_slow_start.get().unwrap());
-    assert!(slow_span >= Duration::from_millis(100), "expected quiet backoff (>=100ms), got {slow_span:?}");
-    assert!(fastest.get() < Duration::from_millis(16), "expected speedup after change: the shortest pause was {:?}", fastest.get());
+    assert!(slow_span >= every * 28, "expected quiet backoff, got {slow_span:?}");
+    assert!(fastest.get() < every * 4, "expected speedup after change: the shortest pause was {:?}", fastest.get());
     std::fs::remove_dir_all(dir2).unwrap();
 }
