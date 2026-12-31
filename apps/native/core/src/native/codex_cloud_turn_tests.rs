@@ -542,6 +542,20 @@ fn a_task_that_could_not_be_gone_back_to_is_not_shown_at_work() {
     assert!(followed(&rig.store()).unwrap().is_empty() && unreached(&rig.store()).is_empty());
 }
 
+/// One Locust could not go back to, and that is not here any more at the next start, leaves nothing behind: its id kept
+/// as unreached would grow the list for good.
+#[test]
+fn a_task_no_longer_followed_is_not_kept_as_unreached() {
+    let rig = Rig::new();
+    let store = rig.store();
+    let two = |gone: &str, kept: &str| (vec![gone.to_owned(), kept.to_owned()], vec![gone.to_owned(), kept.to_owned()]);
+    change_both(&store, |held, lost| (*held, *lost) = two("mission_gone", "mission_kept")).unwrap();
+    assert_eq!(unreached(&store), ["mission_gone", "mission_kept"]);
+    change_followed(&store, |held| held.retain(|id| id != "mission_gone")).unwrap();
+    assert_eq!(followed(&store).unwrap(), ["mission_kept"]);
+    assert_eq!(unreached(&store), ["mission_kept"]);
+}
+
 /// What another app sent into a chat at work waits for its turn to end, a cloud task's too.
 #[test]
 fn what_an_app_queued_goes_on_when_a_cloud_task_ends() {
