@@ -1044,6 +1044,12 @@ const UI = `
   }
   function waitingCard(item) {
     var card = el('div', { class: 'card', 'data-waiting': true });
+    if (item.answerOnComputer === true) {
+      card.append(el('div', { class: 'who', text: (item.name ? item.name + ' asks' : 'An agent asks') + ' · ' + when(item.requestedAt) }),
+        el('div', { class: 'what', text: item.summary }),
+        el('div', { class: 'note', text: 'Answer this one in Locust on your computer.' }));
+      return card;
+    }
     var buttons = [
       el('button', { class: 'act yes', type: 'button', text: 'Allow once' }),
       el('button', { class: 'act no', type: 'button', text: 'Deny' })
@@ -1052,7 +1058,7 @@ const UI = `
       button.addEventListener('click', function () {
         buttons.forEach(function (b) { b.disabled = true; });
         transport.api('/api/decide', { approvalId: item.approvalId, approve: index === 0 }).then(function (r) {
-          toast(r.ok ? (index === 0 ? 'Allowed once.' : 'Denied.') : 'That card was already answered.');
+          toast(r.ok ? (index === 0 ? 'Allowed once.' : 'Denied.') : r.message === 'Answer this one in Locust on your computer.' ? r.message : 'That card was already answered.');
           refresh();
         }).catch(function (e) { buttons.forEach(function (b) { b.disabled = false; }); if (e.message !== 'unpaired') toast(e.message); });
       });
@@ -1134,7 +1140,7 @@ const UI = `
       : receipt && receipt.phase === 'sending' ? 'Sending…'
       : one.held === 'old' ? 'Your computer was off for a long time, so Locust did not send this by itself. Send it now, or discard it.'
       : one.held === 'gone' ? 'Locust could not send this: that conversation is not in Locust any more.'
-      : one.held === 'failed' ? 'Locust could not send this. Send it again, or discard it.'
+      : one.held === 'failed' ? 'This may not have been sent. Look in the conversation before you send it again, or discard it.'
       : 'Waiting for your computer. Locust sends it when your computer is back.';
     card.append(el('div', { class: 'snippet', text: words }));
     var row = el('div', { class: 'row' });
@@ -1173,7 +1179,7 @@ const UI = `
       return card;
     }
     if (!receipt && (one.held === 'old' || one.held === 'failed')) {
-      row.append(el('button', { class: 'act yes', type: 'button', text: 'Send now', on: { click: function () {
+      row.append(el('button', { class: 'act yes', type: 'button', text: one.held === 'failed' ? 'Send again' : 'Send now', on: { click: function () {
         if (!currentCard() || noteSendReceipts.has(one.note)) return;
         var sent = { phase: 'sending', removing: false, pairing: pairingVisit };
         noteSendReceipts.set(one.note, sent);

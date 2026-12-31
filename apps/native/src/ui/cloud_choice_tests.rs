@@ -1280,6 +1280,7 @@ fn a_new_cloud_chat_is_no_edit_of_the_conversation_on_screen() {
         let (_world, mut rt) = window("codex", false, false, Some("tip"));
         rt.update(|s, tx| {
             s.engine = Some(crate::Kind::Native);
+            crate::composer_wiring::sync_draft_key(s);
             s.edit.editing = Some(crate::edit_message::Editing {
                 conversation: "older".into(), tip: "tip".into(), turn: "tip".into(), before: None, set_aside: vec!["tip".into()],
                 folder: None, offer: None, put_back: true, key: crate::composer_wiring::conversation_draft_key(s), kept: ("A draft of my own".into(), Vec::new()),

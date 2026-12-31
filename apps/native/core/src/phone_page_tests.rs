@@ -328,19 +328,6 @@ fn first_difference(ours: &str, electrons: &str) -> Option<String> {
     }
 }
 
-/// F501: Colin approved precisely this difference from Electron: questions
-/// remain on the desktop. Keep comparing every byte of every other page,
-/// and of these pages after applying the two exact edits to the referee.
-fn phone_question_difference(page: &str) -> String {
-    let button = "    var buttons = [\n      el('button', { class: 'act yes', type: 'button', text: 'Allow once' }),";
-    let extra = "    if (item.answerOnComputer === true) {\n      card.append(el('div', { class: 'who', text: (item.name ? item.name + ' asks' : 'An agent asks') + ' · ' + when(item.requestedAt) }),\n        el('div', { class: 'what', text: item.summary }),\n        el('div', { class: 'note', text: 'Answer this one in Locust on your computer.' }));\n      return card;\n    }\n";
-    let toast = "toast(r.ok ? (index === 0 ? 'Allowed once.' : 'Denied.') : 'That card was already answered.');";
-    let question_toast = "toast(r.ok ? (index === 0 ? 'Allowed once.' : 'Denied.') : r.message === 'Answer this one in Locust on your computer.' ? r.message : 'That card was already answered.');";
-    assert_eq!(page.matches(button).count(), 1, "the exact approval row");
-    assert_eq!(page.matches(toast).count(), 1, "the exact approval toast");
-    page.replacen(button, &format!("{extra}{button}"), 1).replacen(toast, question_toast, 1)
-}
-
 #[test]
 fn each_page_is_the_same_text_as_electrons() {
     use crate::desk_page::{DeskNoteLink, desk_note_page, desk_page};
@@ -362,13 +349,7 @@ fn each_page_is_the_same_text_as_electrons() {
     let differ: Vec<String> = ours
         .iter()
         .filter_map(|(name, page)| {
-            let raw = electrons[*name].as_str().expect(name);
-            let adjusted;
-            let expected = if matches!(*name, "the home Wi-Fi page" | "the relay page" | "the relay page with the alerts key" | "the relay page with a key that is not one") {
-                adjusted = phone_question_difference(raw);
-                adjusted.as_str()
-            } else { raw };
-            first_difference(page, expected).map(|at| format!("{name}, {at}"))
+            first_difference(page, electrons[*name].as_str().expect(name)).map(|at| format!("{name}, {at}"))
         })
         .collect();
     assert!(differ.is_empty(), "not the same text as apps/desktop/src/main/phone-page.ts and desk-page.ts:\n{}", differ.join("\n"));
