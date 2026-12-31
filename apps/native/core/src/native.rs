@@ -1287,8 +1287,12 @@ fn list(limit: usize, native_engine: bool, first: bool) -> Option<Listed> {
     });
     // A native turn whose process is gone (Locust quit or crashed before its last record) is not running, whatever the
     // file's age says.
-    for summary in all.iter_mut().filter(|s| s.running) {
-        if orphaned(&summary.mission_id) {
+    // One in Codex Cloud works on without it, however long ago it last said something.
+    let in_the_cloud = codex_cloud_turn::followed_now();
+    for summary in &mut all {
+        if summary.run_end.is_none() && in_the_cloud.contains(&summary.mission_id) {
+            summary.running = true;
+        } else if summary.running && orphaned(&summary.mission_id) {
             summary.running = false;
         }
     }

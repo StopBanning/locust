@@ -388,6 +388,33 @@ fn a_turn_gone_back_to_is_running_and_can_be_stopped() {
     assert!(!rig.root.join("args").exists(), "nothing was sent");
 }
 
+/// The window is another process than the engine: all it has is the record, whose id names a process that is gone, and
+/// the list of what is followed. It once said such a task had finished, with the engine still following it.
+#[test]
+fn the_window_shows_a_followed_task_at_work_after_a_restart_however_quiet_it_is() {
+    let rig = Rig::new();
+    let id = left_by_another(&rig, Some(THREAD), None, "Look at it");
+    let shown = || {
+        let listed = list_recent(10, true).unwrap().summaries.into_iter().find(|s| s.mission_id == id).unwrap().running;
+        let mut open = session(rig.store().electron().join("mission-ledger"), id.clone());
+        (listed, open.poll().unwrap().running)
+    };
+    assert_eq!(shown(), (true, true), "the engine has not come to it yet");
+    let hours_ago = std::time::SystemTime::now() - Duration::from_secs(3 * 3600);
+    let record = find_ledger(&id).unwrap();
+    fs::OpenOptions::new().write(true).open(&record).unwrap().set_modified(hours_ago).unwrap();
+    assert_eq!(shown(), (true, true), "a task may say nothing for hours");
+    // Followed no more, it is a record without an end whose process is gone, like any other.
+    change_followed(&rig.store(), |held| held.clear()).unwrap();
+    assert_eq!(shown(), (false, false));
+    // And one that ended is over, though the list still names it for a moment.
+    change_followed(&rig.store(), |held| held.push(id.clone())).unwrap();
+    let mut w = LedgerWriter::reopen(&rig.store(), &id).unwrap();
+    w.append("run.completed", json!({}), None).unwrap();
+    drop(w);
+    assert_eq!(shown(), (false, false));
+}
+
 /// Closed before Codex answered for a follow-up: its task is known from the turn before, so the answer is read there.
 #[test]
 fn a_follow_up_cut_off_before_codex_answered_is_read_in_its_task() {

@@ -109,6 +109,13 @@ fn followed(store: &Store) -> Result<Vec<String>, String> {
         .unwrap_or_default())
 }
 
+/// The cloud tasks Locust follows, as the window asks: a turn among these goes on, though the process its id names is
+/// gone and nothing was heard of it for long. Codex Cloud tells no steps, and a restarted engine takes a task up again
+/// under the id it had.
+pub(crate) fn followed_now() -> Vec<String> {
+    super::store().and_then(|store| followed(&store).ok()).unwrap_or_default()
+}
+
 /// One writer at a time: up to eight turns begin and end by themselves.
 fn change_followed(store: &Store, change: impl FnOnce(&mut Vec<String>)) -> Result<(), String> {
     static WRITING: Mutex<()> = Mutex::new(());
