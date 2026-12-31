@@ -670,6 +670,9 @@ fn checks_a_token_with_discord_keeps_it_encrypted_and_reads_only_direct_messages
     let file = std::fs::read_to_string(h.dir.join(DISCORD_FILE)).unwrap();
     assert!(!file.contains(&h.dc.token));
     assert!(!file.contains(h.dc.token.split('.').nth(2).unwrap()));
+    let saved: Value = serde_json::from_str(&file).unwrap();
+    let sealed = saved["token"].as_str().expect("saved token");
+    assert!(matches!(ElectronSecretBox.open(sealed), Ok(token) if token == h.dc.token));
     wait_until(|| h.link.settings().connected, "connected");
     assert_eq!(*h.dc.intents.lock().unwrap(), vec![1 << 12]);
 }
@@ -926,6 +929,8 @@ fn splits_a_long_answer_into_messages_discord_takes_and_a_table_into_a_block_of_
         assert!(part.content.chars().count() <= 2000);
     }
     assert!(parts[1..].iter().all(|p| p.reply_to.is_none()));
+    let letters_sent: usize = parts.iter().map(|p| p.content.matches('g').count()).sum();
+    assert_eq!(letters_sent, long.matches('g').count());
 }
 
 // case: beats as Discord asks, and resumes the same session when the connection drops
@@ -940,6 +945,8 @@ fn beats_as_discord_asks_and_resumes_the_same_session_when_the_connection_drops(
     wait_until(|| h.started.lock().unwrap().len() == 1, "turn after resume");
     h.dc.ask_reconnect();
     wait_until(|| h.dc.resumed.load(Ordering::SeqCst) == 2, "second resume");
+    let resumed: Vec<String> = h.dc.resume_requests.lock().unwrap().iter().map(|(session, _)| session.clone()).collect();
+    assert_eq!(resumed, ["sess_1", "sess_1"]);
     assert_eq!(h.dc.identified.load(Ordering::SeqCst), 1);
 }
 

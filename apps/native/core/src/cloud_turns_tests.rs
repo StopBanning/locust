@@ -86,6 +86,7 @@ struct FakeComputers {
     make_failure: RefCell<Option<CloudComputerError>>,
     settle_failures: std::cell::Cell<usize>,
     carry_refused: std::cell::Cell<bool>,
+    carried_bytes: RefCell<Vec<Vec<u8>>>,
 }
 
 impl FakeComputers {
@@ -103,6 +104,7 @@ impl FakeComputers {
             make_failure: RefCell::new(None),
             settle_failures: std::cell::Cell::new(0),
             carry_refused: std::cell::Cell::new(false),
+            carried_bytes: RefCell::new(Vec::new()),
         }
     }
 }
@@ -219,6 +221,7 @@ impl CloudComputers for FakeComputers {
     }
 
     fn carry(&self, _name: &str, _task_id: &str, files: &[CarriedFile]) -> Result<(), String> {
+        self.carried_bytes.borrow_mut().extend(files.iter().map(|file| file.bytes.clone()));
         let joined = files
             .iter()
             .map(|f| f.path.as_str())
@@ -941,6 +944,7 @@ fn sends_a_messages_own_files_to_the_copy_there_and_nothing_outside_locust_attac
                 .cloned()
                 .collect();
             assert_eq!(carries, vec!["carry:.locust/attachments/shot.png"]);
+            assert_eq!(*computers.carried_bytes.borrow(), [vec![137, 80, 78, 71]]);
         },
     );
 }

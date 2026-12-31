@@ -357,6 +357,13 @@ fn carries_a_session_id_only_when_it_is_one_anything_else_is_never_passed_to_cmd
 // first session the same id as the last run's, and every session was read into one folder.
 fn each_session_gets_an_id_and_a_reading_folder_of_its_own() {
     let (dir, seen) = (TempDir::new(), Seen::default());
+
+    const ID_FILE: &str = "LOCUST_TEST_NEW_CLOUD_ID_FILE";
+    if let Some(file) = std::env::var_os(ID_FILE) {
+        let id = started(cloud(&dir, &seen, Some(CREATED)).start("C:/work/app", "Do it", None, None)).id;
+        std::fs::write(file, id).unwrap();
+        return;
+    }
     let ids: Vec<String> = (0..3)
         .map(|_| started(cloud(&dir, &seen, Some(CREATED)).start("C:/work/app", "Do it", None, None)).id)
         .collect();
@@ -364,4 +371,18 @@ fn each_session_gets_an_id_and_a_reading_folder_of_its_own() {
     assert!(ids.iter().all(|id| form.is_match(id)), "{ids:?}");
     let folders: std::collections::HashSet<String> = ids.iter().map(|id| super::reading_worktree_name(id)).collect();
     assert_eq!(folders.len(), 3, "each is read into its own folder: {ids:?}");
+
+    let start_in_fresh_process = |file: &str| {
+        let file = dir.0.join(file);
+        let run = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "claude_cloud::id_tests::each_session_gets_an_id_and_a_reading_folder_of_its_own"])
+            .env(ID_FILE, &file)
+            .output()
+            .unwrap();
+        assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stdout));
+        std::fs::read_to_string(&file).unwrap()
+    };
+    let first = start_in_fresh_process("first-id");
+    let second = start_in_fresh_process("second-id");
+    assert_ne!(super::reading_worktree_name(&first), super::reading_worktree_name(&second));
 }

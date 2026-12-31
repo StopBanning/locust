@@ -226,13 +226,11 @@ fn teammate(s: &State) -> Option<&Teammate> {
     composer_target(s).map(|target| target.teammate)
 }
 
-/// The agent and model the box would send on: the one picked for this turn, else the teammate's own.
+/// The agent and model the box would send on, as its chip names them, with the level picked for this turn.
 fn route(s: &State) -> Option<(String, String, Option<String>)> {
-    let mate = teammate(s)?;
-    let pick = composer_pick_for(s, &mate.id);
-    let runtime = pick.and_then(|p| p.runtime.clone()).or(mate.runtime.clone())?;
-    let model = pick.map(|p| p.model.clone()).or(mate.model.clone()).unwrap_or_else(|| "account-default".into());
-    Some((runtime, model, pick.and_then(|p| p.effort.clone())))
+    let target = composer_target(s)?;
+    let (runtime, model, ..) = crate::thread_view::route_on_the_chip(s, &target);
+    Some((runtime, model, target.pick(s).and_then(|p| p.effort.clone())))
 }
 
 /// Claude's cloud is what Cloud means while a Claude model is picked (0.538).

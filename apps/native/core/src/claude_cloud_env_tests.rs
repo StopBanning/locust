@@ -75,6 +75,9 @@ fn a_task_carries_an_optional_organization_environment_alongside_the_selected_mo
         ]
     );
     assert_eq!(choice_args(None).unwrap(), Vec::<String>::new());
+    let long_id = format!("ccpool_{}", "x".repeat(80));
+    let longest = CloudChoice { environment: Some(long_id.clone()), ..Default::default() };
+    assert_eq!(choice_args(Some(&longest)).unwrap(), ["--environment".to_owned(), long_id]);
     let line = windows_command_line(
         "fake",
         &[],

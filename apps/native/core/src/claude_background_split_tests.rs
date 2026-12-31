@@ -53,6 +53,17 @@ fn a_look_begins_with_what_to_ask_and_runs_nothing() {
     assert_eq!(ask.folder, dir);
     assert_eq!(ask.accounts, vec![Some("a".to_string()), Some("b".to_string())]);
     assert!(host.asked.borrow().is_empty(), "beginning a look runs no claude");
+    let file = dir.join("claude-background.json");
+    let mut rows: Vec<Value> = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let mut same_account = rows[0].clone();
+    same_account["id"] = json!("0b52a3fe");
+    rows.push(same_account);
+    fs::write(&file, serde_json::to_vec(&rows).unwrap()).unwrap();
+    let mut three = BackgroundRuns::new(file, &host);
+    assert_eq!(three.resume().len(), 3);
+    let PollStart::Ask(ask) = three.begin_poll() else { panic!("all three runs are watched") };
+    assert_eq!(ask.accounts, vec![Some("a".into()), Some("b".into())]);
+    assert!(host.asked.borrow().is_empty());
     let _ = fs::remove_dir_all(&dir);
 }
 

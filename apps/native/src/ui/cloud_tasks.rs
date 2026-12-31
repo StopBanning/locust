@@ -103,6 +103,9 @@ pub(crate) struct CodexCloud {
     pub(crate) applying: Option<String>,
     pub(crate) make: Option<MakeCodex>,
     listed_folder: Option<String>,
+    /// The cloud chat on screen as it was when the tasks were last listed: its newest turn, whether that runs, and how
+    /// much it had said. Its task is noted by the engine, which tells the window nothing of it.
+    listed_chat: Option<(String, bool, usize)>,
     loaded_folder: Option<String>,
     was_open: bool,
     starting: bool,
@@ -116,11 +119,14 @@ pub(crate) struct CodexCloud {
     inbox: Arc<Mutex<Vec<Answer>>>,
 }
 
+/// Who the box on screen sends to. On Home that is nobody, whoever was picked last and whatever is behind it.
 fn teammate(s: &State) -> Option<&Teammate> {
-    match &s.ledger {
-        Some(pane) => Some(&pane.header),
-        None => s.teammates.get(s.selected),
-    }
+    crate::composer_target(s).map(|target| target.teammate)
+}
+
+/// The teammate a task is kept under: none for one sent from Home.
+fn owner(s: &State) -> Option<String> {
+    teammate(s).map(|mate| mate.id.clone()).filter(|id| id != crate::nobody().id.as_str())
 }
 
 fn folder(s: &State) -> Option<String> {
@@ -131,13 +137,7 @@ fn folder(s: &State) -> Option<String> {
 
 /// Whether the composer's picked model is a Codex route (Composer.tsx `cloud.where === 'codex'`, 0.503).
 pub(crate) fn codex_picked(s: &State) -> bool {
-    let Some(mate) = teammate(s) else { return false };
-    let runtime = s
-        .picks
-        .get(&mate.id)
-        .and_then(|p| p.runtime.as_deref())
-        .or(mate.runtime.as_deref());
-    runtime == Some("codex")
+    crate::composer_target(s).is_some_and(|target| crate::thread_view::route_on_the_chip(s, &target).0 == "codex")
 }
 
 /// Why Cloud cannot be picked for Codex here, when Codex CLI is known to be unready (`App.tsx:11032`).
@@ -153,7 +153,8 @@ pub(crate) fn choose(s: &mut State, on: bool) {
         return;
     }
     s.cloud.codex.on_for = teammate(s).map(|mate| mate.id.clone());
-    s.cloud.open = true;
+    // A task that is a chat is followed in the chat; the sidebar's Cloud tasks opens the list.
+    if !can_be_a_chat(s) { s.cloud.open = true; }
     refresh(s);
 }
 
@@ -177,6 +178,7 @@ pub(crate) fn can_be_a_chat(s: &State) -> bool {
 /// What the mode chip says of a chat in Codex Cloud, and why it says no mode.
 pub(crate) const CHIP: &str = "Codex Cloud";
 pub(crate) const CHIP_TIP: &str = "This chat works in Codex Cloud, on your GitHub repository. Codex Cloud decides what it may do, and your files here don't change.";
+pub(crate) const NO_MODEL_HERE: &str = "Codex Cloud keeps the model and effort this chat began with. Start a new cloud chat to use another.";
 pub(crate) const NO_MODE_HERE: &str = "Codex Cloud decides what this chat may do, so there is no mode to pick here.";
 
 /// What is sent from the box goes to Codex Cloud and stays a chat: no mode of Locust's reaches it there.
@@ -187,8 +189,25 @@ pub(crate) fn in_codex_cloud(s: &State) -> bool {
 /// The conversation on screen works in Codex Cloud already, so what is sent there goes on with it. Home and the Board
 /// keep the last conversation behind them, and a send from there is not for it.
 fn on_a_cloud_chat(s: &State) -> bool {
-    crate::page_shown(s) == crate::pages::Page::Conversation && s.ledger.as_ref().and_then(|pane| pane.snapshot.turn_metas.iter().find(|m| m.mission_id == pane.snapshot.tip))
-        .is_some_and(|m| m.codex_cloud)
+    cloud_turn(s).is_some()
+}
+
+/// The newest turn of the conversation on screen, when Codex Cloud ran it.
+fn cloud_turn(s: &State) -> Option<&locust_core::ledger::Metadata> {
+    if crate::page_shown(s) != crate::pages::Page::Conversation { return None; }
+    let pane = s.ledger.as_ref()?;
+    pane.snapshot.turn_metas.iter().find(|m| m.mission_id == pane.snapshot.tip).filter(|m| m.codex_cloud)
+}
+
+/// This pick changes nothing for the chat on screen: it is in Codex Cloud, which keeps a chat's model. Another agent's
+/// model is no such pick: with it the chat is handed to this computer.
+pub(crate) fn keeps_its_model(s: &State, pick: &crate::TurnPick) -> bool {
+    on_a_cloud_chat(s) && pick.runtime.as_deref().is_none_or(|runtime| runtime == "codex")
+}
+
+/// The pick is what the cloud chat on screen runs on already.
+pub(crate) fn began_with(s: &State, pick: &crate::TurnPick) -> bool {
+    cloud_turn(s).is_some_and(|m| m.model == pick.model && (pick.effort.is_none() || pick.effort == m.effort))
 }
 
 /// The box's send starts a conversation of its own, whatever is on screen: Codex Cloud cannot take up one from here.
@@ -212,7 +231,7 @@ pub(crate) fn send(s: &mut State, typed: &str) -> bool {
     let input = CloudStartInput {
         folder: here,
         prompt: typed.to_owned(),
-        teammate_id: teammate(s).map(|mate| mate.id.clone()),
+        teammate_id: owner(s),
     };
     let missing = repo_without_environment(s);
     let make = s.cloud.codex.make.clone();
@@ -570,6 +589,14 @@ pub(crate) fn poll(s: &mut State, now: f64) -> bool {
         changed = true;
     }
     let current_folder = folder(s);
+    let chat = if on_a_cloud_chat(s) {
+        s.ledger.as_ref().map(|pane| (pane.snapshot.tip.clone(), pane.snapshot.running, pane.items.len()))
+    } else { None };
+    if chat.is_some() && s.cloud.codex.listed_chat != chat {
+        s.cloud.codex.listed_chat = chat;
+        list_folder_tasks(s);
+        changed = true;
+    }
     if !s.cloud.open {
         if s.cloud.codex.was_open || s.cloud.codex.open.is_some() {
             s.cloud.codex.was_open = false;
@@ -642,6 +669,8 @@ pub(crate) fn poll(s: &mut State, now: f64) -> bool {
                 s.cloud.codex.place = Some(place);
                 s.cloud.codex.codex_ready = Some(codex_ready);
                 s.cloud.codex.legacy_cloud = Some(legacy_cloud);
+                // An older Codex only starts a task: that one is followed in the list.
+                if legacy_cloud && s.cloud.codex.on { s.cloud.open = true; }
                 s.cloud.codex.environment = environment;
                 s.cloud.codex.folders = Some(folders);
                 s.cloud.panel.codex_tasks = s.cloud.codex.tasks.len();
@@ -654,7 +683,7 @@ pub(crate) fn poll(s: &mut State, now: f64) -> bool {
                 }
                 s.cloud.codex.starting = false;
                 let same_folder = folder(s).as_deref() == Some(input.folder.as_str());
-                let same_teammate = teammate(s).map(|mate| &mate.id) == input.teammate_id.as_ref();
+                let same_teammate = owner(s) == input.teammate_id;
                 let current = crate::composer_wiring::conversation_draft_key(s);
                 let owner = target.as_ref().map(|target| s.drafts.resolved(target));
                 let same_box = owner.is_some() && owner == current && same_folder && same_teammate;

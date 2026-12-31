@@ -114,6 +114,9 @@ fn keep_the_last_good_reading_when_a_read_fails_or_cannot_run() {
     clock.fetch_add(1_000, Ordering::SeqCst);
     r.refresh();
     assert_eq!(r.names(), ["claude.ai Robinhood"], "a read that could not run emptied the list");
+    clock.fetch_add(1_000, Ordering::SeqCst);
+    r.refresh();
+    assert_eq!(r.names(), ["claude.ai Robinhood"], "a read that printed no usable listing emptied the list");
 }
 
 #[test]
@@ -254,6 +257,8 @@ fn the_report_has_names_states_timings_and_hosts_and_nothing_else() {
         assert!(text.contains(&c.name), "{text}");
     }
     assert!(text.contains("Last check took 2.3 s.") && text.contains("alpha.example"), "{text}");
+    assert!(text.contains("- alpha (alpha.example): Connected. Last connected 5 min ago."), "{text}");
+    assert!(text.contains("- delta (delta.example): Did not answer. Last connected 3 h ago."), "{text}");
     for secret in ["SECRET", "token=", "/mcp/v1", "node ", "gamma.js", "--api-key", "API_TOKEN", "C:\\srv"] {
         assert!(!text.contains(secret), "{secret} in {text}");
     }

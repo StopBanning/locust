@@ -24,6 +24,9 @@ fn never_says_a_block_must_be_the_last_thing_in_the_reply() {
     for file in SOURCES {
         assert!(!read(file).to_lowercase().contains("nothing after it"), "{file}");
     }
+    for words in rendered_block_instructions() {
+        assert!(words.contains("put them one after another, in any order"), "{words}");
+    }
 }
 
 #[test]
@@ -37,4 +40,23 @@ fn is_used_by_every_briefing_that_asks_for_a_block() {
     for file in ["briefing.rs", "people.rs", "room_task.rs"] {
         assert!(read(file).contains("BLOCK_PLACEMENT"), "{file}");
     }
+    for words in rendered_block_instructions() {
+        assert!(words.contains(BLOCK_PLACEMENT), "{words}");
+    }
+}
+
+fn rendered_block_instructions() -> [String; 4] {
+    use crate::{briefing, people, room_task};
+
+    [
+        briefing::ask_section(),
+        briefing::files_section(),
+        people::memory_section(None, None, &[], false, false, chrono::Utc::now(), None, None),
+        room_task::task_section(&room_task::TaskSectionInput {
+            room_name: "Shipping",
+            self_name: "Wren",
+            member_names: &["Wren", "Atlas"],
+            tasks: &[],
+        }),
+    ]
 }

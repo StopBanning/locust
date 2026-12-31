@@ -38,6 +38,7 @@ fn shows_this_run_when_this_run_reported_one() {
     let this_run = mission_cost_from_events(&turn(500, 20));
     let tail = cost_line(this_run.as_ref()).unwrap();
     assert!(tail.contains("500"));
+    assert_eq!(tail, "500 in · 20 out");
 }
 
 #[test]

@@ -604,11 +604,11 @@ fn marks_an_outrun_message_final() {
 // case: does not rewrite the text when it closes the item
 #[test]
 fn closing_an_outrun_message_adds_no_text() {
-    for e in finals(&outrun()) {
-        if e.payload["operation"] == "append" {
-            assert_eq!(e.payload["text"], "");
-        }
-    }
+    let events = outrun();
+    let done = finals(&events);
+    assert_eq!(done.len(), 1);
+    assert_eq!(done[0].payload["operation"], "append");
+    assert_eq!(done[0].payload["text"], "");
 }
 
 // --- Cursor's plan

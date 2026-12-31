@@ -639,16 +639,16 @@ fn connector_waits_for_exactly_one_explicit_allow() {
 // case: is a Deny on Deny, when nobody answers in time, and when the call ends
 #[test]
 fn refusal_timeout_and_end_all_decline_the_connector() {
-    let (fake, mut voice) = setup("", |_| {});
-    voice.times.ask = Duration::from_secs(1);
-    let window = voice
-        .start(CallOptions {
-            connectors: true,
-            ..options(&fake.0)
-        })
-        .unwrap();
-    ready(&window);
     for id in [51, 52, 53] {
+        let (fake, mut voice) = setup("", |_| {});
+        voice.times.ask = if id == 52 { Duration::from_secs(1) } else { WAIT * 2 };
+        let window = voice
+            .start(CallOptions {
+                connectors: true,
+                ..options(&fake.0)
+            })
+            .unwrap();
+        ready(&window);
         fake.ask(id, "robinhood", "mcp_tool_call", "form");
         let (question, _, _) = question(&window);
         match id {
@@ -657,16 +657,19 @@ fn refusal_timeout_and_end_all_decline_the_connector() {
             _ => {}
         }
         assert_eq!(
-            event(&window),
+            window.events.recv_timeout(Duration::from_secs(10)).expect("connector decision"),
             CallEvent::Asked {
                 id: question,
                 allowed: false
             }
         );
-    }
-    done(&window);
-    for id in 51..=53 {
+        until("connector declined", || !fake.reply(id).is_null());
         assert_eq!(fake.reply(id), json!({"action":"decline"}));
+        if id == 53 {
+            done(&window);
+        } else {
+            stop(&voice, &window, &fake);
+        }
     }
 }
 

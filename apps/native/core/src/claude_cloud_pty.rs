@@ -90,7 +90,7 @@ pub fn run_in_wide_terminal(run: &PseudoTerminalRun, cols: u16) -> PseudoTermina
         }
         // A file the program writes, there and no longer growing: what was waited for is done.
         if let Some(watch) = run.stop_when_written.as_deref().filter(|_| tick % 10 == 9) {
-            let now = newest_length(Path::new(watch), began);
+            let now = written_length(Path::new(watch), began);
             if now > 0 && now == seen {
                 break;
             }
@@ -137,8 +137,9 @@ fn exited_within(child: &mut (dyn portable_pty::Child + Send + Sync), wait: Dura
     }
 }
 
-/// The length of the longest `.jsonl` in `folder` written since `began`; -1 when there is none.
-fn newest_length(folder: &Path, began: SystemTime) -> i64 {
+/// How much is in the `.jsonl` files of `folder` written since `began`; -1 when there is none. All of them: one that is
+/// still growing may be shorter than one that is done.
+pub(super) fn written_length(folder: &Path, began: SystemTime) -> i64 {
     let Ok(entries) = std::fs::read_dir(folder) else {
         return -1;
     };
@@ -147,7 +148,5 @@ fn newest_length(folder: &Path, began: SystemTime) -> i64 {
         .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "jsonl"))
         .filter_map(|entry| entry.metadata().ok())
         .filter(|meta| meta.is_file() && meta.modified().is_ok_and(|at| at >= began))
-        .map(|meta| meta.len() as i64)
-        .max()
-        .unwrap_or(-1)
+        .fold(-1, |all, meta| all.max(0) + meta.len() as i64)
 }

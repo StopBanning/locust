@@ -47,6 +47,8 @@ fn only_what_the_turn_posted_is_handed_out_each_ask_its_own_line() {
     assert_eq!(handed[1].mission_id.as_deref(), Some("mis_fix"));
     assert_eq!(handed[2].mission_id, None);
     assert_eq!(handed[2].task, GONE);
+    assert_eq!(handed[0].task, "Fix the login test.");
+    assert_eq!(handed[1].task, "Also check the signed-out case");
     assert_eq!(handed_out_label(&handed).as_deref(), Some("Handed out \u{b7} 3 to-dos"));
     assert_eq!(handed_out_label(&handed[..1]).as_deref(), Some("Handed out \u{b7} 1 to-do"));
     assert_eq!(handed_out_label(&[]), None);

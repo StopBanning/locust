@@ -1303,7 +1303,8 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
                     .or_else(|| teammate.and_then(|t| t.runtime.as_deref())).unwrap_or("");
                 let folder = meta.and_then(|m| m.cwd.as_deref())
                     .or_else(|| teammate.and_then(|t| t.folder.as_deref()));
-                let summary = locust_core::cancellation::summary(&items[from..index], runtime, folder);
+                let mut summary = locust_core::cancellation::summary(&items[from..index], runtime, folder);
+                summary.in_codex_cloud = meta.is_some_and(|m| m.codex_cloud);
                 let last_stop = !items[index + 1..].iter().any(|i| matches!(i, ledger::Item::Note { text, .. } if text == "Stopped"));
                 let by_person = middle && last_stop && snapshot.is_some_and(|snap| s.stopped_by_you.contains(&snap.tip));
                 // A continued route can hide the intervening User item. Use

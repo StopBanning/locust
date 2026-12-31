@@ -59,6 +59,7 @@ fn discord_shows_a_block_of_code_that_a_fence_in_the_command_cannot_close_early(
     assert!(cut.encode_utf16().count() <= DISCORD_MESSAGE_MAX - 200, "{cut}");
     let said = regex::Regex::new(r"\n```\n\*\x{2026}\d+ more characters are in Locust on your computer\.\*$").unwrap();
     assert!(said.is_match(&cut), "{cut}");
+    assert_eq!(discord_whole(&"x".repeat(100), 80), format!("```\n{}\n```\n*…82 more characters are in Locust on your computer.*", "x".repeat(18)));
 }
 
 // case: Slack: a block of code with Slack’s three marks escaped, within one section block
@@ -69,4 +70,5 @@ fn slack_shows_a_block_of_code_with_its_three_marks_escaped_within_one_section_b
     assert!(cut.encode_utf16().count() <= SLACK_CARD_MAX - 200, "{cut}");
     let said = regex::Regex::new(r"\n```\n_\x{2026}\d+ more characters are in Locust on your computer\._$").unwrap();
     assert!(said.is_match(&cut), "{cut}");
+    assert_eq!(slack_whole(&"x".repeat(100), 80), format!("```\n{}\n```\n_…82 more characters are in Locust on your computer._", "x".repeat(18)));
 }

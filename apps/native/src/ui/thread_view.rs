@@ -77,7 +77,8 @@ fn composer_route<'a>(s: &'a State, target: &ComposerTarget<'a>) -> ComposerRout
     let pane = target.ledger;
     let tip = pane.and_then(|pane| pane.snapshot.turn_metas.iter().find(|m| m.mission_id == pane.snapshot.tip));
     let running = pane.is_some_and(|pane| pane.snapshot.running);
-    let picked = (!running).then(|| target.pick(s)).flatten();
+    // A chat in Codex Cloud keeps the model it began with; another agent picked there is a hand-off to this computer.
+    let picked = (!running).then(|| target.pick(s)).flatten().filter(|pick| !crate::cloud_tasks::keeps_its_model(s, pick));
     let agents = s.models.get(&id);
     // Composer.tsx names the running route, the next pick, or the opened conversation’s route.
     let runtime = picked.and_then(|p| p.runtime.as_deref())

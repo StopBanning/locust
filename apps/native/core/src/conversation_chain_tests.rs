@@ -68,6 +68,7 @@ fn does_not_loop_on_a_cycle_and_does_not_walk_forever() {
     let deep: Vec<(&str, Option<&str>)> = names.iter().map(|(a, b)| (a.as_str(), Some(b.as_str()))).collect();
     let deep = ledger(&deep);
     assert_eq!(keys_before(&deep.1, Some("m0")).len(), MAX_CHAIN_HOPS);
+    assert_eq!(keys_before(&deep.1, Some("m0")).last().map(String::as_str), Some("m511"));
 }
 
 // A long turn in Chinese, Japanese or Cyrillic: the part that is read ends inside a letter more often than not.

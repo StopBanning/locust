@@ -310,43 +310,48 @@ fn looks_under_both_spellings_of_the_install_folder() {
 #[test]
 fn picks_the_listening_port_that_speaks_the_rpc_not_the_one_that_drops_the_connection() {
     let asked: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-    let asked_ref = asked.clone();
-    let probe = AntigravityHostProbe::new(AntigravityProbeOptions {
-        platform: "win32".into(),
-        local_app_data: "C:\\lad".into(),
-        home: HOME.into(),
-        list_processes: Arc::new(|| {
-            vec![ProcessEntry {
-                pid: 5344,
-                command_line: SERVER_CMD.into(),
-            }]
-        }),
-        listening_ports: Arc::new(|_| vec![49838, 49839]),
-        run: Arc::new(move |_, _, env| {
-            let addr = env.get("ANTIGRAVITY_LS_ADDRESS").cloned().unwrap_or_default();
-            crate::invariants::lock(&asked_ref).push(addr.clone());
-            if addr == "localhost:49838" {
-                CliRunResult {
-                    stdout: r#"{"error":"rpc error: connection error: wsarecv: An established connection was aborted"}"#.into(),
-                    stderr: String::new(),
-                    code: Some(0),
+    let make_probe = |installed| {
+        let asked_ref = asked.clone();
+        AntigravityHostProbe::new(AntigravityProbeOptions {
+            platform: "win32".into(),
+            local_app_data: "C:\\lad".into(),
+            home: HOME.into(),
+            list_processes: Arc::new(|| {
+                vec![ProcessEntry {
+                    pid: 5344,
+                    command_line: SERVER_CMD.into(),
+                }]
+            }),
+            listening_ports: Arc::new(|_| vec![49838, 49839]),
+            run: Arc::new(move |_, _, env| {
+                let addr = env.get("ANTIGRAVITY_LS_ADDRESS").cloned().unwrap_or_default();
+                crate::invariants::lock(&asked_ref).push(addr.clone());
+                if addr == "localhost:49838" {
+                    CliRunResult {
+                        stdout: r#"{"error":"rpc error: connection error: wsarecv: An established connection was aborted"}"#.into(),
+                        stderr: String::new(),
+                        code: Some(0),
+                    }
+                } else {
+                    CliRunResult {
+                        stdout: r#"{"error":"conversation not found"}"#.into(),
+                        stderr: String::new(),
+                        code: Some(0),
+                    }
                 }
-            } else {
-                CliRunResult {
-                    stdout: r#"{"error":"conversation not found"}"#.into(),
-                    stderr: String::new(),
-                    code: Some(0),
-                }
-            }
-        }),
-        exists: None,
-        read_bytes: None,
-    });
-    // The executable check is a real filesystem look; nothing is installed at C:\lad.
-    let record = probe.discovery_record();
+            }),
+            exists: Some(Arc::new(move |_| installed)),
+            read_bytes: Some(Arc::new(|_| None)),
+        })
+    };
+    let record = make_probe(false).discovery_record();
     assert_eq!(record.id, "antigravity");
     assert_eq!(record.availability, "unavailable");
     assert!(crate::invariants::lock(&asked).is_empty());
+
+    let host = make_probe(true).probe().expect("the second port speaks the RPC");
+    assert_eq!(host.address, "localhost:49839");
+    assert_eq!(*crate::invariants::lock(&asked), ["localhost:49838", "localhost:49839"]);
 }
 
 // case: maps any model to a tier, defaulting to flash
@@ -689,6 +694,11 @@ fn stopping_stops_the_watch_and_says_the_agent_may_still_be_working() {
                 .is_some_and(|ev| ev["type"] == "run.cancelled")
     });
     assert!(!h.service.cancel(&mission.run_id));
+    let emitted = crate::invariants::lock(&h.emitted);
+    assert_eq!(
+        emitted.last().unwrap()["payload"]["process"]["stderr"],
+        "Stopped watching. Antigravity's agent may still be working inside Antigravity.",
+    );
 }
 
 // case: one live mission per teammate
@@ -797,7 +807,7 @@ fn ends_the_run_and_says_so_instead_of_polling_on_with_nobody_recording() {
         refuse_append: true,
         ..Default::default()
     });
-    h.service
+    let mission = h.service
         .start("Write hello.txt", None, MissionRoute::default())
         .expect("start");
     wait_until(|| {
@@ -805,6 +815,7 @@ fn ends_the_run_and_says_so_instead_of_polling_on_with_nobody_recording() {
             .iter()
             .any(|u| u.kind == "persistence-error")
     });
+    assert!(!h.service.has(&mission.run_id), "the failed run no longer occupies a slot");
 }
 
 // case: says the run ended, as every other end does
@@ -1080,6 +1091,12 @@ fn reads_the_transcript_only_when_its_size_or_time_has_moved() {
     wait_until(|| crate::invariants::lock(&h.reads).len() == after_first + 1);
     settle(30);
     assert_eq!(crate::invariants::lock(&h.reads).len(), after_first + 1);
+    // A same-size rewrite can move just the modification time.
+    crate::invariants::lock(&stat).mtime_ms = 3;
+    wait_until(|| crate::invariants::lock(&h.reads).len() == after_first + 2);
+    // An append can preserve the timestamp on a coarse filesystem.
+    crate::invariants::lock(&stat).size = 14;
+    wait_until(|| crate::invariants::lock(&h.reads).len() == after_first + 3);
     h.service.dispose();
 }
 

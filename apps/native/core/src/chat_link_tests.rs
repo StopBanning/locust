@@ -430,6 +430,7 @@ fn chat_answer_reads_final_message_failure_stop_empty_and_truncates() {
     let ans = chat_answer(&long, "Ada");
     assert_eq!(ans.chars().count(), MAX_ANSWER + 1);
     assert!(ans.ends_with('…'));
+    assert_eq!(ans, format!("{}…", "x".repeat(15_000)));
 }
 
 // case: keeps every line, the second one too
@@ -875,8 +876,10 @@ fn a_linked_chat_card_posting_at_the_turn_end_is_closed_when_it_lands() {
         link.on_run_ended("m_1");
     }));
     h.waiting.lock().unwrap().push((req.clone(), Some("t_ada".into())));
+    let message_id = (100 + h.app.transport.sent.lock().unwrap().len() as u64).to_string();
     h.link.card_raised(&req, Some("Ada"));
     assert_eq!(h.app.transport.edited.lock().unwrap().iter().filter(|m| m.text.contains("The turn ended before this was answered.")).count(), 1);
+    assert_eq!(h.app.transport.edited.lock().unwrap().last().unwrap().message_id, message_id);
     // A re-delivered end or stale alert must not edit or post the same card twice.
     h.link.on_run_ended("m_1");
     h.link.set_alerts(true);

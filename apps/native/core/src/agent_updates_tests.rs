@@ -466,6 +466,13 @@ fn does_not_go_to_the_network_when_the_last_look_is_recent_and_reads_no_processe
     let (u, f) = run(Setup { saved: Some(due), in_use: true, ..setup() });
     u.tick();
     assert_eq!(f.calls.lock().unwrap().latest, 1);
+
+    for (age, requests) in [(6 * HOUR - 1, 0), (6 * HOUR, 1)] {
+        let saved = Saved { checked_at: Some(now() - age), ..nothing_saved() };
+        let (u, f) = run(Setup { saved: Some(saved), in_use: true, ..setup() });
+        u.tick();
+        assert_eq!(f.calls.lock().unwrap().latest, requests, "cache age {age} ms");
+    }
 }
 
 #[test]

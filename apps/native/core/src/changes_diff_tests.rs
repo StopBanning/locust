@@ -169,6 +169,13 @@ fn pairs_a_removed_line_with_the_added_line_that_replaced_it_positionally() {
     assert_eq!(unpaired.len(), 2);
     assert!(unpaired.iter().all(|&i| spans[i].is_none()));
     assert!(rows.iter().enumerate().filter(|(_, r)| r.kind == ' ').all(|(i, _)| spans[i].is_none()));
+
+    let two = parse("--- a/limits\n+++ b/limits\n@@ -1,2 +1,2 @@\n-rows = 1\n-cols = 2\n+rows = 3\n+cols = 4\n");
+    let paired = paired_spans(&two[0].hunks[0].rows);
+    let changed: Vec<_> = paired.iter().map(|line| {
+        line.as_ref().unwrap().iter().filter(|span| span.changed).map(|span| span.text.as_str()).collect::<String>()
+    }).collect();
+    assert_eq!(changed, ["1", "2", "3", "4"]);
 }
 
 // ---- a line inside a hunk that looks like a header ----

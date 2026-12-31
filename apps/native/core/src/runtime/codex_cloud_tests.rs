@@ -180,8 +180,23 @@ fn a_task_stopped_in_codex_is_stopped_here() {
 #[test]
 fn the_words_are_never_read_as_an_option_or_a_file() {
     assert_eq!(exec_args(None, Some("account-default"), None, "-"), ["exec", "--cloud", "--json", "--", "-\n"]);
+    assert_eq!(exec_args(None, Some("gpt-synthetic"), Some("high"), "--help"),
+        ["exec", "--cloud", "--json", "--model", "gpt-synthetic", "--effort", "high", "--", "--help"]);
+    // Codex 0.180.0 refuses a follow-up with either: "Cloud resume uses the thread's saved environment and model".
     assert_eq!(exec_args(Some(THREAD), Some("gpt-synthetic"), Some("high"), "--help"),
-        ["exec", "resume", "--cloud", "--json", "--model", "gpt-synthetic", "--effort", "high", "--", THREAD, "--help"]);
+        ["exec", "resume", "--cloud", "--json", "--", THREAD, "--help"]);
+}
+
+/// A follow-up Codex could not vouch for, and that its task never shows, once went on "working" until someone pressed Stop.
+#[test]
+fn a_follow_up_nobody_can_find_ends_and_says_so() {
+    for taken in [false, true] {
+        let mut runtime = back(None, Vec::new());
+        runtime.taken = taken;
+        for _ in 0..3 { runtime.looked(None); }
+        let failed = runtime.queued.iter().filter(|e| e.kind == "run.failed").map(|e| e.payload["message"].clone()).collect::<Vec<_>>();
+        assert_eq!(failed, if taken { vec![] } else { vec![json!(FOLLOW_UP_UNCERTAIN)] }, "taken: {taken}");
+    }
 }
 
 /// A follow-up is told where it goes once: a thread named later on the same line is not where the answer belongs.
@@ -214,4 +229,60 @@ fn what_codex_thought_in_the_cloud_is_kept_as_thinking() {
         (e.payload["itemId"].as_str().unwrap().to_owned(), e.payload["message"].as_str().unwrap().to_owned())
     }).collect();
     assert_eq!(got, [("cloud_thought_0".into(), "First thought".into()), ("cloud_thought_1".into(), "Second\n\nthought".into())]);
+}
+
+const WORKING: &str = "\u{1b}]7501;state=working:app=codex\u{1b}\\";
+const DONE: &str = "\u{1b}]7501;state=done:app=codex\u{1b}\\";
+
+/// Drawn by a real view opened while its task worked: it began in the middle of a sentence, and when the task ended it
+/// had the last message alone. Taken as the answer, everything in between was lost.
+#[test]
+fn a_view_opened_while_the_task_works_is_read_again_after_the_end() {
+    let half = format!("{WORKING}\r\n› Look at it\r\n\r\n• of a sentence.\r\n");
+    let seen = view::read(&half, "Look at it").unwrap();
+    assert_eq!(seen.standing, Standing::Working);
+    let ended = view::read(&format!("{half}\r\n› Look at it\r\n\r\n• All done.\r\n\r\n  Worked for 9s\r\n{DONE}"), "Look at it").unwrap();
+    assert_eq!(ended.standing, Standing::JustEnded);
+
+    for said in [Vec::new(), vec!["First words".to_owned()]] {
+        let mut runtime = back(None, said.clone());
+        runtime.looked(Some(seen.clone()));
+        runtime.looked(Some(ended.clone()));
+        assert!(runtime.queued.is_empty(), "nothing said and no warning: {:?}", runtime.queued.iter().map(|e| &e.kind).collect::<Vec<_>>());
+        assert!(!runtime.ended);
+        assert!(runtime.next_look.is_some_and(|at| at <= Instant::now() + FIRST_LOOK), "it is read again at once");
+        runtime.looked(Some(Seen { messages: vec!["First words".into(), "Second words".into(), "All done.".into()], standing: Standing::Done }));
+        let got = events(&mut runtime);
+        assert_eq!(texts(&got), ["First words", "Second words", "All done."][said.len()..]);
+        assert_eq!(got.last().unwrap().kind, "run.completed");
+        assert!(!got.iter().any(|e| e.kind == "adapter.diagnostic"), "no warning");
+    }
+}
+
+/// When the task is over and the two still do not meet, the person is told.
+#[test]
+fn an_answer_that_fits_nowhere_is_said_once_the_task_is_over() {
+    let mut runtime = back(None, vec!["Words from somewhere else".into()]);
+    runtime.looked(Some(Seen { messages: vec!["First words".into()], standing: Standing::Done }));
+    let got = events(&mut runtime);
+    assert_eq!(got[0].payload["message"], NO_PLACE);
+    assert_eq!(got.last().unwrap().kind, "run.completed");
+}
+
+/// Someone going on in Codex while an older answer is read: that answer is over, whatever the newer one does.
+#[test]
+fn an_older_answer_is_whole_while_a_newer_one_works() {
+    let drawn = format!("{WORKING}\r\n› Look at it\r\n\r\n• First words\r\n\r\n› And then?\r\n");
+    assert_eq!(view::read(&drawn, "Look at it"), Some(Seen { messages: vec!["First words".into()], standing: Standing::Done }));
+}
+
+#[test]
+fn a_table_is_read_back_as_a_table() {
+    let read = |drawn: &str| view::read(&format!("\r\n› Look at it\r\n\r\n• Here:\r\n{drawn}"), "Look at it").unwrap().messages.remove(0);
+    let table = "   Stop          Found\r\n  ━━━━━━━━━━━━  ━━━━━━━━━\r\n   1. The team   a | b\r\n  ────────────  ─────────\r\n   2. The phone  c\r\n";
+    assert_eq!(read(table), "Here:\n\n| Stop | Found |\n| --- | --- |\n| 1. The team | a \\| b |\n| 2. The phone | c |");
+    assert!(read(&format!("{table}\r\n  After it.\r\n")).ends_with("| 2. The phone | c |\n\nAfter it."));
+    // An empty cell cannot be told from the space between two: left as drawn, with nothing lost.
+    let gap = read(&table.replace("  c\r\n", "\r\n"));
+    assert!(gap.contains('━') && gap.contains("2. The phone"), "{gap}");
 }
