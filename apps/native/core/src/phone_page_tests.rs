@@ -390,6 +390,12 @@ fn phone_ui_case(name: &str) {
     node(&script);
 }
 
+/// The computer says one word both for a note it could not send and for one whose start it never heard about.
+#[test]
+fn a_note_that_may_have_been_sent_is_not_offered_as_if_it_was_not() {
+    phone_ui_case("noteThatMayHaveBeenSentSaysSo");
+}
+
 #[test]
 fn job255_f2304_periodic_reads_do_not_replace_the_focused_message_box() {
     phone_ui_case("typingSurvivesRefresh");

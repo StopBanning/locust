@@ -1122,7 +1122,7 @@ const UI: &str = r####"
       : receipt && receipt.phase === 'sending' ? 'Sending…'
       : one.held === 'old' ? 'Your computer was off for a long time, so Locust did not send this by itself. Send it now, or discard it.'
       : one.held === 'gone' ? 'Locust could not send this: that conversation is not in Locust any more.'
-      : one.held === 'failed' ? 'Locust could not send this. Send it again, or discard it.'
+      : one.held === 'failed' ? 'This may not have been sent. Look in the conversation before you send it again, or discard it.'
       : 'Waiting for your computer. Locust sends it when your computer is back.';
     card.append(el('div', { class: 'snippet', text: words }));
     var row = el('div', { class: 'row' });
@@ -1161,7 +1161,7 @@ const UI: &str = r####"
       return card;
     }
     if (!receipt && (one.held === 'old' || one.held === 'failed')) {
-      row.append(el('button', { class: 'act yes', type: 'button', text: 'Send now', on: { click: function () {
+      row.append(el('button', { class: 'act yes', type: 'button', text: one.held === 'failed' ? 'Send again' : 'Send now', on: { click: function () {
         if (!currentCard() || noteSendReceipts.has(one.note)) return;
         var sent = { phase: 'sending', removing: false, pairing: pairingVisit };
         noteSendReceipts.set(one.note, sent);

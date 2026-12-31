@@ -280,3 +280,21 @@ fn a_row_with_a_claim_and_no_hold_is_read_as_held() {
     assert!(q.take("c1").unwrap().is_none(), "a message that may have gone is never sent again on its own");
     let _ = std::fs::remove_dir_all(root);
 }
+
+/// A row this Locust cannot read takes its place in the file too. Not counted, a message was said to be queued that then
+/// could not be sent: its claim did not fit.
+#[test]
+fn a_message_is_only_queued_when_it_can_also_be_sent_beside_rows_that_cannot_be_read() {
+    let (q, root) = queue("beside-unread");
+    std::fs::create_dir_all(&root).unwrap();
+    let newer = |len: usize| json!({"schemaVersion": 1, "rows": [{"from": "a newer Locust", "words": "x".repeat(len)}]}).to_string();
+    for spare in [DISPATCH_SPACE, 3 * DISPATCH_SPACE] {
+        let text = newer(MAX_BYTES as usize - newer(0).len() - spare);
+        std::fs::write(root.join("app-queued-messages.json"), text).unwrap();
+        let queued = q.add("c1", "Hello", "m1", "t").is_ok();
+        assert_eq!(queued, spare > 2 * DISPATCH_SPACE, "{spare} bytes left");
+        let sent = q.take("c1");
+        assert!(sent.as_ref().is_ok_and(|claim| claim.is_some() == queued), "{:?}", sent.err());
+    }
+    let _ = std::fs::remove_dir_all(root);
+}

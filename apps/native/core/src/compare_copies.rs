@@ -788,11 +788,14 @@ pub fn bring_in_compare_worktree(folder: &Path, compare_id: &str, slot: CompareS
     // Already as the copy has it: an earlier Keep wrote it, and Locust ended before it could record that it had.
     // Two names that differ only in their capitals are one file to such a disk, so there the names are read as they are
     // written. Git cannot bring that change in on it, and says so: nothing is marked kept, and the copy stays.
+    // Git's names are from the repository's top, and the folder may be one inside it. From there too: from a folder
+    // inside, `git apply` skips every file outside that folder and says it is done.
+    let top = PathBuf::from(run_git_text(&["rev-parse", "--show-toplevel"], folder)?.trim_end_matches(['\r', '\n']));
     let mut names = std::collections::HashMap::<String, usize>::new();
     for path in &files { *names.entry(path.to_lowercase()).or_default() += 1; }
     let (there, coming): (Vec<&String>, Vec<&String>) = files.iter().partition(|path| {
-        matches!((in_folder(folder, path), in_folder(&target, path)), (Ok(mine), Ok(theirs))
-            if (names[&path.to_lowercase()] == 1 || spelled_so(folder, path) == spelled_so(&target, path)) && same_file(&mine, &theirs))
+        matches!((in_folder(&top, path), in_folder(&target, path)), (Ok(mine), Ok(theirs))
+            if (names[&path.to_lowercase()] == 1 || spelled_so(&top, path) == spelled_so(&target, path)) && same_file(&mine, &theirs))
     });
     if coming.is_empty() {
         return Ok(BringIn::Brought(files));
@@ -811,8 +814,6 @@ pub fn bring_in_compare_worktree(folder: &Path, compare_id: &str, slot: CompareS
     let patch_str=crate::child_paths::text(&patch).map_err(|e|e.to_string())?;
     let output = format!("--output={patch_str}");
     let left_out: Vec<String> = there.iter().map(|path| format!(":(top,exclude,literal){path}")).collect();
-    // From the repository's top: from a folder inside it, `git apply` skips every file outside that folder and says it is done.
-    let top = PathBuf::from(run_git_text(&["rev-parse", "--show-toplevel"], folder)?.trim_end_matches(['\r', '\n']));
     let result = (|| -> Result<(), NotBrought> {
         let mut diff = vec!["diff"];
         diff.extend_from_slice(&PLAIN_DIFF);
@@ -1199,6 +1200,21 @@ mod worktree_keep_tests {
         fs::write(a.join("notes.md"), "summed items\n").unwrap();
         fs::write(b.join("README.md"), "rewritten\n").unwrap();
         Two { root, folder, copies, base, a }
+    }
+
+    /// Read from the folder, a file at the repository's top was in neither place, so its removal counted as made.
+    #[test]
+    fn a_column_of_a_folder_inside_a_repository_brings_in_what_it_removed_at_the_top() {
+        let t = two_columns();
+        let inside = t.folder.join("inside");
+        fs::create_dir(&inside).unwrap();
+        fs::remove_file(t.a.join("README.md")).unwrap();
+        let brought = bring_in_compare_worktree(&inside, "cmp_1", CompareSlotId::A, &t.copies, Some(&t.base)).unwrap();
+        assert!(matches!(&brought, BringIn::Brought(files) if files.len() == 3), "{brought:?}");
+        assert!(!t.folder.join("README.md").exists());
+        assert_eq!(fs::read_to_string(t.folder.join("notes.md")).unwrap(), "summed items\n");
+        // Asked again after Locust ended there, it is already in.
+        assert_eq!(bring_in_compare_worktree(&inside, "cmp_1", CompareSlotId::A, &t.copies, Some(&t.base)).unwrap(), brought);
     }
 
     fn status(folder: &Path) -> Vec<String> {

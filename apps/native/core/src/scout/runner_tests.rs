@@ -135,6 +135,7 @@ struct MockState {
     folder_busy: bool,
     mark: Option<String>,
     check: Option<FolderCheckResult>,
+    workspace: Option<String>,
     checks: usize,
     has_check_support: bool,
     answer_wait_ms: u64,
@@ -273,6 +274,9 @@ impl ScoutDeps for MockDeps {
     fn folder_mark(&self) -> Option<String> {
         self.0.lock().unwrap().mark.clone()
     }
+    fn workspace_id(&self) -> Option<String> {
+        self.0.lock().unwrap().workspace.clone()
+    }
     fn run_check(&self) -> Option<FolderCheckResult> {
         let hook = self.0.lock().unwrap().run_check_hook.take();
         if let Some(mut h) = hook {
@@ -334,6 +338,7 @@ impl Harness {
             folder_busy: false,
             mark: Some("mark_1".into()),
             check: Some(red_check()),
+            workspace: None,
             checks: 0,
             has_check_support: true,
             answer_wait_ms: super::ANSWER_WAIT_MS,
@@ -1571,4 +1576,28 @@ fn reopening_a_look_the_window_stopped_never_asks_a_fallback() {
     assert!(reopened.state().cards.iter().all(|c| !c.reading));
     assert_eq!(h.models(), vec![None], "a deliberately stopped look must not be sent again");
     assert_eq!(h.stopped(), vec!["run_1"], "the stop was already asked by the closing window");
+}
+
+/// A project opened while Scout was looking had its check run, and the failure was filed under the one before it.
+#[test]
+fn a_check_that_ran_as_another_project_was_opened_is_not_said_of_this_one() {
+    let h = Harness::new("check-other-project", local_dt(2026, 10, 22, 14, 0, 0));
+    h.st.lock().unwrap().workspace = Some("project-a".into());
+    let st = h.st.clone();
+    h.st.lock().unwrap().run_check_hook = Some(Box::new(move || {
+        st.lock().unwrap().workspace = Some("project-b".into());
+        Some(red_check())
+    }));
+    h.scout.turn_on(Some(&route()));
+    h.scout.set(&ScoutChange {
+        watches: Some(ScoutWatchesPatch { github: Some(true), teammates: Some(true), check: Some(true), comments: None }),
+        ..Default::default()
+    });
+    h.scout.look();
+    assert_eq!(h.checks(), 1);
+    assert!(!h.scout.state().cards.iter().any(|card| card.fact.key.starts_with("check:")));
+    // Looked at on its own, the project that is open has its own failure said.
+    h.scout.look();
+    assert_eq!(h.checks(), 2);
+    assert!(h.scout.state().cards.iter().any(|card| card.fact.key.starts_with("check:")));
 }

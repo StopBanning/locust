@@ -226,11 +226,16 @@ impl AppQueue {
     }
 
     fn change<T>(&self, edit: impl FnOnce(&mut Vec<Entry>) -> (bool, T)) -> Result<T, String> {
+        self.change_beside(|rows, _| edit(rows))
+    }
+
+    /// `change`, for one that has to know how much the rows this Locust cannot read take up.
+    fn change_beside<T>(&self, edit: impl FnOnce(&mut Vec<Entry>, &[Value]) -> (bool, T)) -> Result<T, String> {
         let _one = crate::invariants::gate(&WRITING);
         // The engine takes a row while the window discards one: two programs, one file.
         let _alone = crate::shared_write::hold(self.path.parent().ok_or("no folder")?, FILE)?;
         let (mut rows, unread) = self.read_all()?;
-        let (changed, answer) = edit(&mut rows);
+        let (changed, answer) = edit(&mut rows, &unread);
         if changed {
             self.write(&rows, &unread)?;
         }
@@ -274,7 +279,7 @@ impl AppQueue {
                 .position(|r| r.id == id)
                 .map_or(0, |p| p + 1)
         };
-        self.change(|rows| {
+        self.change_beside(|rows, unread| {
             if let Some(existing) = rows
                 .iter()
                 .map(|entry| &entry.row)
@@ -304,7 +309,7 @@ impl AppQueue {
             };
             rows.push(Entry { row, claim_id: None });
             let reserving = rows.iter().filter(|entry| entry.row.held.is_none() || entry.claim_id.is_some()).count();
-            if encode(rows, &[]).len() + reserving * DISPATCH_SPACE > MAX_BYTES as usize {
+            if encode(rows, unread).len() + reserving * DISPATCH_SPACE > MAX_BYTES as usize {
                 return (false, Err("The app queue is too large.".into()));
             }
             (true, Ok((place(rows, &id), true)))

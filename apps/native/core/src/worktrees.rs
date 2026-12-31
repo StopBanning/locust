@@ -211,7 +211,8 @@ pub fn changed_paths_of(porcelain: &str) -> Vec<String> {
 }
 
 /// A name as git prints it outside `-z`: one in double quotes is C-quoted (`\"`, `\\`, `\n`, `\t`, octal bytes), and
-/// is read back to the file's own name. Any other is the name itself.
+/// is read back to the file's own name. Any other is the name itself. One that is not text stays as git printed it: written
+/// with a mark in place of the odd byte, two files would be one name, and a yes to one would be taken for the other.
 fn git_unquoted(name: &str) -> String {
     let Some(inner) = name.strip_prefix('"').and_then(|q| q.strip_suffix('"')) else { return name.to_string() };
     let bytes = inner.as_bytes();
@@ -242,7 +243,7 @@ fn git_unquoted(name: &str) -> String {
         });
         i += 2;
     }
-    String::from_utf8_lossy(&out).into_owned()
+    String::from_utf8(out).unwrap_or_else(|_| name.to_string())
 }
 
 /// Folders of made or fetched files, and a system's own: a copy is removed without naming them.

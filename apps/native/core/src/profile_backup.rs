@@ -435,10 +435,13 @@ fn write_backup_with_copy(
     }
     let name = backup_folder_name(now);
     let folder = parent.join(&name);
-    if folder.exists() {
-        return Err(format!(
-            "A backup named \"{name}\" is already there. Try again in a minute."
-        ));
+    // Made, not only looked for: of two backups begun in one minute, the one that fails takes its folder away again.
+    match fs::create_dir(&folder) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            return Err(format!("A backup named \"{name}\" is already there. Try again in a minute."));
+        }
+        Err(e) => return Err(format!("The backup could not be written: {e}")),
     }
 
     let result: io::Result<BackupWritten> = (|| {
@@ -485,7 +488,6 @@ fn write_backup_with_copy(
             })).collect::<Vec<_>>(),
             "leftOut": left_out,
         });
-        fs::create_dir_all(&folder)?;
         // Last: a folder with no manifest is a backup that did not finish, and the reader says so.
         let body = format!("{}\n", serde_json::to_string_pretty(&manifest).map_err(io::Error::other)?);
         fs::write(folder.join(BACKUP_MANIFEST), body)?;
@@ -955,9 +957,12 @@ where
                     }
                 }
             }
-            if copying {
-                // As in `undo_cut_off_restore`: what is put back from here is not the copy's.
-                let _ = note_restoring(profile, &aside, false);
+            // As in `undo_cut_off_restore`: what is put back from here is not the copy's, and while the note cannot say so
+            // nothing is. The next start would take it for the copy's and remove it; as it is, that start puts it all back.
+            if copying && note_restoring(profile, &aside, false).is_err() {
+                let outcome = not_all_back(folder_str, at_iso, &aside);
+                write_last_restore(profile, &outcome);
+                return Some(outcome);
             }
             let mut left = false;
             for &name in &moved {
@@ -1913,6 +1918,52 @@ mod tests {
         let _ = fs::remove_dir_all(&here);
         let _ = fs::remove_dir_all(folder.parent().unwrap());
         let _ = fs::remove_dir_all(folder2.parent().unwrap());
+    }
+
+    #[test]
+    fn a_failed_restore_whose_note_cannot_be_written_waits_for_the_next_start() {
+        let folder = do_backup(&make_profile(&["Wren", "Atlas"]));
+        let here = make_profile(&["Juno"]);
+        let before = fs::read_to_string(here.join("teammates.json")).unwrap();
+        request_restore(&folder, &here, "0.614.0", 0, Utc::now()).unwrap();
+        let in_the_way = here.join(RESTORING_FILE).with_extension("json.tmp");
+        let outcome = apply_pending_restore_with_copy(&here, "0.614.0", at(), |_, _| {
+            fs::create_dir(&in_the_way)?;
+            Err(io::Error::other("the disk is full"))
+        })
+        .unwrap();
+        let aside = PathBuf::from(outcome.aside.as_deref().expect("said where it is"));
+        assert!(!outcome.ok);
+        assert_eq!(fs::read_to_string(aside.join("teammates.json")).unwrap(), before, "still set aside, all of it");
+        fs::remove_dir(&in_the_way).unwrap();
+        let next = apply_pending_restore(&here, "0.614.0", at()).unwrap();
+        assert!(!next.ok && next.aside.is_none());
+        assert_eq!(fs::read_to_string(here.join("teammates.json")).unwrap(), before);
+        assert!(!aside.exists() && !here.join(RESTORING_FILE).exists());
+        let _ = fs::remove_dir_all(&here);
+        let _ = fs::remove_dir_all(folder.parent().unwrap());
+    }
+
+    /// Two that both looked and found no folder wrote into one, and the one that then failed took the other's away.
+    #[test]
+    fn of_backups_begun_together_in_one_minute_one_is_written_and_stays() {
+        let root = make_profile(&["Wren", "Atlas"]);
+        for _ in 0..10 {
+            let parent = temp_dir("locust-backup-together");
+            let together = std::sync::Barrier::new(8);
+            let made: Vec<_> = std::thread::scope(|scope| {
+                let each: Vec<_> = (0..8).map(|_| scope.spawn(|| {
+                    together.wait();
+                    write_backup(&root, &parent, "0.614.0", at())
+                })).collect();
+                each.into_iter().map(|one| one.join().unwrap()).collect()
+            });
+            assert_eq!(made.iter().filter(|one| one.is_ok()).count(), 1);
+            assert!(made.iter().filter_map(|one| one.as_ref().err()).all(|why| why.contains("is already there")));
+            assert!(read_backup(&parent.join(backup_folder_name(at())), "0.614.0").is_ok());
+            let _ = fs::remove_dir_all(&parent);
+        }
+        let _ = fs::remove_dir_all(&root);
     }
 
     // case: says what a restore did after the restart, or that it changed nothing
