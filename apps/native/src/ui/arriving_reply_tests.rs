@@ -16,6 +16,19 @@ struct Pair {
     _hook:native::hooks::Guard,
 }
 
+fn settled(rt:&mut rune::Runtime<State>) {
+    let until=std::time::Instant::now()+std::time::Duration::from_secs(30);
+    loop {
+        for _ in 0..40 { rt.frame(TICK); }
+        if !rt.state.recents.is_pending() { return; }
+        while rt.state.recents.is_pending() {
+            assert!(std::time::Instant::now()<until,"the list did not come");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        rt.woken();
+    }
+}
+
 impl Pair {
     fn open(turns:usize)->Pair {
         static NEXT:std::sync::atomic::AtomicUsize=std::sync::atomic::AtomicUsize::new(0);
@@ -34,6 +47,7 @@ impl Pair {
             rt.poll=Some(crate::poll);
             rt.window_focus(true);
             for _ in 0..30 { rt.frame(TICK); }
+            settled(&mut rt);
             rt
         };
         let (kept,cold)=(window(false),window(true));
@@ -88,7 +102,9 @@ impl Pair {
     }
 
     /// What a big change leaves for the next frames (places told to the state, rows coming in) is over.
-    fn settle(&mut self) { self.both(|rt|for _ in 0..40 { rt.frame(TICK); }); }
+    /// Each window also reads the conversation list on a thread of its own. Where that lands is up to the machine, and it
+    /// can put the faces above the list in another order: it is waited for in both, and so is the move it starts.
+    fn settle(&mut self) { self.both(settled); }
 
     fn both(&mut self,act:impl Fn(&mut rune::Runtime<State>)) { act(&mut self.kept); act(&mut self.cold); }
 
