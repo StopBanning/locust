@@ -48,8 +48,8 @@ const STOP_WAIT: Duration = Duration::from_secs(10);
 const INTERRUPTED: &str = "Conversation interrupted";
 
 const FIRST_LOOK: Duration = Duration::from_secs(2);
-/// Between looks, longer each time nothing new was said.
-const LOOKS: [Duration; 4] = [Duration::from_secs(20), Duration::from_secs(40), Duration::from_secs(90), Duration::from_secs(180)];
+/// Between looks, longer each time nothing new was said. The last is how late an ending can be told.
+const LOOKS: [Duration; 4] = [Duration::from_secs(20), Duration::from_secs(40), Duration::from_secs(60), Duration::from_secs(90)];
 
 /// The words that start a task, or go on with one. A bare dash is a file to Codex even after `--`. A task that is there
 /// keeps the model and the level it began with: Codex refuses a follow-up that names one (0.180.0).
@@ -354,7 +354,9 @@ impl CodexCloud {
             Some(seen) => {
                 self.unread = 0;
                 self.taken = true;
-                match view::missing(&self.said, &seen.messages) {
+                // A task at work is drawn in part, so nothing can be placed yet and nothing is wrong.
+                let whole = !matches!(seen.standing, Standing::Working | Standing::JustEnded);
+                match view::missing(&self.said, if whole { &seen.messages } else { &[] }) {
                     Some(new) => {
                         news = !new.is_empty();
                         for words in new {
@@ -370,6 +372,10 @@ impl CodexCloud {
                     Standing::Failed(why) => return self.fail(&why),
                     // Twice, since the view says idle before it has drawn a conversation that is still going.
                     Standing::Quiet if self.quiet >= 2 => return self.fail(ENDED_WITHOUT_WORD),
+                    Standing::JustEnded => {
+                        self.next_look = Some(Instant::now() + FIRST_LOOK);
+                        return;
+                    }
                     Standing::Quiet | Standing::Working => {}
                 }
             }

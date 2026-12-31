@@ -2,6 +2,9 @@
 //! nothing afterwards: Codex's own view (`codex resume --cloud`) is the one place that shows what was said while no one
 //! was listening. It is opened in a terminal nobody sees, so wide that Codex never folds a line, read, and closed.
 //! Nothing is typed into it.
+//!
+//! While a task works, its view leaves out what the answer said before the view was opened, and draws what is being said
+//! from the middle of a sentence. It has the whole answer only when opened after the end (0.180.0).
 
 /// Wider than any paragraph Codex writes, so a line of the view is a line of the answer.
 pub(crate) const COLUMNS: u16 = 4_000;
@@ -11,6 +14,8 @@ pub(crate) const SECONDS: u64 = 12;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Standing {
     Working,
+    /// It ended while the view was open, which then shows the end of the answer without the rest: to be read again.
+    JustEnded,
     Done,
     Failed(String),
     /// Idle, with neither an ending nor a failure drawn.
@@ -19,7 +24,7 @@ pub(crate) enum Standing {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Seen {
-    /// What Codex said to the message asked about, oldest first.
+    /// What Codex said to the message asked about, oldest first. Whole only once the task is over.
     pub(crate) messages: Vec<String>,
     pub(crate) standing: Standing,
 }
@@ -37,13 +42,13 @@ fn same(a: &str, b: &str) -> bool {
     !a.is_empty() && a_start == b_start
 }
 
-/// The view's lines in the order Codex wrote them, without colours, and the last state it announced. What it paints
+/// The view's lines in the order Codex wrote them, without colours, and the states it announced. What it paints
 /// at a place of its own (the message box, the footer) is not the conversation.
-fn lines(drawn: &str) -> (Vec<String>, Option<String>) {
+fn lines(drawn: &str) -> (Vec<String>, Vec<String>) {
     let mut out = Vec::new();
     let mut line = String::new();
     let mut painted = true;
-    let mut state = None;
+    let mut states = Vec::new();
     let mut chars = drawn.chars().peekable();
     let mut end = |line: &mut String, painted: bool| {
         let said = std::mem::take(line);
@@ -67,7 +72,7 @@ fn lines(drawn: &str) -> (Vec<String>, Option<String>) {
                         words.push(c);
                     }
                     if let Some(said) = words.strip_prefix("7501;") {
-                        state = said.split(':').find_map(|part| part.strip_prefix("state=")).map(str::to_owned);
+                        states.extend(said.split(':').find_map(|part| part.strip_prefix("state=")).map(str::to_owned));
                     }
                 }
                 Some('[') => {
@@ -92,7 +97,7 @@ fn lines(drawn: &str) -> (Vec<String>, Option<String>) {
         }
     }
     end(&mut line, painted);
-    (out, state)
+    (out, states)
 }
 
 enum Block {
@@ -126,9 +131,42 @@ fn blocks(lines: &[String]) -> Vec<Block> {
     out
 }
 
+/// A table as it was written: the view draws it with lines between the rows. One whose cells cannot be told apart (an
+/// empty one) stays as drawn.
+fn tables(words: &str) -> String {
+    let drawn_with = |line: &str, c: char| line.contains(c) && line.chars().all(|one| one == c || one == ' ');
+    let cells = |line: &str| -> Vec<String> {
+        line.trim().split("  ").map(str::trim).filter(|cell| !cell.is_empty()).map(|cell| cell.replace('|', "\\|")).collect()
+    };
+    let row = |cells: &[String]| format!("| {} |", cells.join(" | "));
+    let lines: Vec<&str> = words.lines().collect();
+    let mut out: Vec<String> = Vec::new();
+    let mut at = 0;
+    while at < lines.len() {
+        let columns = lines.get(at + 1).filter(|line| drawn_with(line, '━')).map_or(0, |line| line.split_whitespace().count());
+        let end = at + 2 + lines.iter().skip(at + 2).take_while(|line| !line.trim().is_empty()).count();
+        let rows: Vec<Vec<String>> = if columns < 2 { Vec::new() } else {
+            std::iter::once(lines[at]).chain(lines[at + 2..end].iter().copied().filter(|line| !drawn_with(line, '─'))).map(cells).collect()
+        };
+        if rows.is_empty() || rows.iter().any(|cells| cells.len() != columns) {
+            out.push(lines[at].to_owned());
+            at += 1;
+            continue;
+        }
+        if out.last().is_some_and(|line| !line.trim().is_empty()) {
+            out.push(String::new());
+        }
+        out.push(row(&rows[0]));
+        out.push(format!("|{}", " --- |".repeat(columns)));
+        out.extend(rows[1..].iter().map(|cells| row(cells)));
+        at = end;
+    }
+    out.join("\n")
+}
+
 /// What the view shows of the answer to `prompt`. None when it drew no conversation: a question, a sign-in, an error.
 pub(crate) fn read(drawn: &str, prompt: &str) -> Option<Seen> {
-    let (lines, state) = lines(drawn);
+    let (lines, states) = lines(drawn);
     let blocks = blocks(&lines);
     let asked = |block: &Block| matches!(block, Block::Person(words) if same(words, prompt));
     // The newest message with these words; the same words may have been sent before.
@@ -142,15 +180,18 @@ pub(crate) fn read(drawn: &str, prompt: &str) -> Option<Seen> {
         match block {
             // A step Codex took, drawn with its result under a corner: not something it said.
             Block::Codex(words) if words.lines().skip(1).any(|line| line.trim_start().starts_with('└')) => {}
-            Block::Codex(words) => messages.push(words.trim().to_owned()),
+            Block::Codex(words) => messages.push(tables(words.trim())),
             Block::Trouble(words) => standing = Some(Standing::Failed(words.split_whitespace().collect::<Vec<_>>().join(" "))),
             Block::Ended => standing = Some(Standing::Done),
             Block::Person(_) => {}
         }
     }
-    let standing = match (standing, until, state.as_deref()) {
+    let worked = states.iter().any(|state| state == "working");
+    let standing = match (standing, until, states.last().map(String::as_str)) {
         // Someone went on from here in another app: this answer is over.
         (None, Some(_), _) => Standing::Done,
+        (_, None, Some("working")) => Standing::Working,
+        (_, None, _) if worked => Standing::JustEnded,
         (Some(standing), _, _) => standing,
         (None, None, Some("idle")) => Standing::Quiet,
         (None, None, _) => Standing::Working,
