@@ -1206,4 +1206,178 @@ mod tests {
         assert_eq!(*crate::invariants::lock(&events.heard), [("first".to_owned(), 43), ("second".to_owned(), 44)]);
         assert_eq!(events.offset(), Some(44), "the third is read again when Locust opens");
     }
+
+    // Observe the actual transport's handover boundary, including its saved
+    // offset and terminal refusal. The transport runs its real poll_loop with
+    // a synchronous fake response; no network or provider account.
+    struct PollWitness {
+        offset: std::sync::atomic::AtomicI64,
+        heard: Mutex<Vec<String>>,
+        problems: Mutex<Vec<(String, bool)>>,
+        polls: AtomicU64,
+        offset_writes: Mutex<Vec<i64>>,
+        requested_offsets: Mutex<Vec<Value>>,
+        interrupted_on_refusal: AtomicBool,
+    }
+    impl PollWitness {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                offset: std::sync::atomic::AtomicI64::new(42),
+                heard: Mutex::new(Vec::new()),
+                problems: Mutex::new(Vec::new()),
+                polls: AtomicU64::new(0),
+                offset_writes: Mutex::new(Vec::new()),
+                requested_offsets: Mutex::new(Vec::new()),
+                interrupted_on_refusal: AtomicBool::new(false),
+            })
+        }
+    }
+    impl ChatEvents for PollWitness {
+        fn message(&self, message: ChatIncoming) {
+            self.heard.lock().unwrap().push(message.text.unwrap());
+        }
+        fn press(&self, _: ChatPress) {}
+        fn connected(&self) {}
+        fn trouble(&self, words: &str, stopped: bool) {
+            self.problems.lock().unwrap().push((words.to_owned(), stopped));
+        }
+        fn problem(&self, _: &str) {}
+        fn note(&self, _: &str) {}
+        fn offset(&self) -> Option<i64> { Some(self.offset.load(Ordering::SeqCst)) }
+        fn set_offset(&self, at: i64) {
+            self.offset_writes.lock().unwrap().push(at);
+            self.offset.store(at, Ordering::SeqCst);
+        }
+    }
+    fn witness_transport(events: Arc<PollWitness>) -> TelegramTransport {
+        TelegramTransport {
+            token: "fixture".into(),
+            options: TelegramOptions { http: FakeTelegramHttp::new(None), api: None, poll_seconds: Some(25) },
+            events,
+            stop_flag: Arc::new(AtomicBool::new(false)),
+            poll_state: Mutex::new(PollState::default()),
+            stop_wake: Condvar::new(),
+            sleep: Mutex::new(SleepCheck::start()),
+            wait_wakes: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+    fn fixture_update(id: i64, text: &str) -> Value {
+        json!({"update_id":id,"message":{"message_id":id,"from":{"id":1},
+            "chat":{"id":1,"type":"private"},"date":1,"text":text}})
+    }
+    fn update_reply(updates: Value) -> HttpResponse {
+        HttpResponse { status:200, headers:vec![], body:json!({"ok":true,"result":updates}).to_string().into_bytes() }
+    }
+
+    // M22: deliver a definite provider refusal while the original poll is being
+    // interrupted by the real sleep handler. A mutant may try just one extra
+    // poll, which the fake explicitly closes; neither path can hang.
+    #[test]
+    fn a_definite_token_refusal_received_while_interrupting_stops_the_link() {
+        for code in [401,404] {
+            let events = PollWitness::new();
+            let transport = witness_transport(events.clone());
+            transport.poll_loop(|_, poll| {
+                let n = events.polls.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    // The previous wake grace has already elapsed by the time
+                    // this held HTTP response is delivered; no timed sleep.
+                    transport.after_sleep(Instant::now() - TELEGRAM_GRACE, crate::chat_sleep::test_gap());
+                    events.interrupted_on_refusal.store(crate::invariants::lock(&poll.result).interrupted, Ordering::SeqCst);
+                    Ok(HttpResponse { status:code, headers:vec![], body:vec![] })
+                } else {
+                    transport.stop();
+                    Err("end of fixture".into())
+                }
+            });
+            assert!(events.interrupted_on_refusal.load(Ordering::SeqCst));
+            assert_eq!(events.problems.lock().unwrap().as_slice(), &[(
+                "Telegram no longer takes this bot’s token. Paste a new one from @BotFather.".to_owned(), true)],
+                "a certain refusal still reaches the person when the poll was interrupted");
+            assert_eq!(events.polls.load(Ordering::SeqCst),1);
+            assert!(transport.next_poll().is_none());
+        }
+    }
+
+    // M23: the provider repeats an update older than the offset this transport
+    // actually asked for, alongside a new update. Only the new one may be
+    // handed to the application. The application's in-memory duplicate list
+    // is not a durable offset and is intentionally not substituted here.
+    #[test]
+    fn a_batch_returned_after_reopening_cannot_hand_over_an_update_before_its_saved_offset() {
+        let events = PollWitness::new();
+        let transport = witness_transport(events.clone());
+        transport.poll_loop(|req, _| {
+            let body: Value = serde_json::from_slice(&req.body.unwrap()).unwrap();
+            if events.polls.fetch_add(1, Ordering::SeqCst)==0 {
+                events.requested_offsets.lock().unwrap().push(body["offset"].clone());
+                Ok(update_reply(json!([fixture_update(41,"already read"),fixture_update(42,"new message")])))
+            } else {
+                transport.stop();
+                Err("end of fixture".into())
+            }
+        });
+        assert_eq!(events.requested_offsets.lock().unwrap().as_slice(), &[json!(42)]);
+        assert_eq!(events.heard.lock().unwrap().as_slice(), &["new message".to_owned()],
+            "an update older than the saved place is never handed over again");
+        assert_eq!(events.offset(),Some(43));
+    }
+
+    // M24 conditional: only use this test if its exact original mutant survives.
+    // The real adapter persists the offset during handover. Do not manufacture
+    // a second advancing transport: only one current Telegram transport writes
+    // the offset. This witness instead measures the reachable redundant save.
+    // chat_link.rs:664-675 calls persist_snapshot even if the value was equal.
+    #[test]
+    fn a_receive_offset_already_saved_during_handover_is_not_written_twice() {
+        let events = PollWitness::new();
+        let transport = witness_transport(events.clone());
+        transport.poll_loop(|req, _| {
+            let body: Value = serde_json::from_slice(&req.body.unwrap()).unwrap();
+            if events.polls.fetch_add(1, Ordering::SeqCst)==0 {
+                events.requested_offsets.lock().unwrap().push(body["offset"].clone());
+                Ok(update_reply(json!([fixture_update(42,"one message")])))
+            } else {
+                transport.stop();
+                Err("end of fixture".into())
+            }
+        });
+        assert_eq!(events.heard.lock().unwrap().as_slice(), &["one message".to_owned()]);
+        assert_eq!(events.offset(),Some(43));
+        assert_eq!(events.offset_writes.lock().unwrap().as_slice(), &[43], "the already recorded receive offset requires no second save");
+    }
+
+    // M25 conditional: the real scheduler's service backoff must survive a
+    // sleep. Hold a future service deadline and an elapsed wake grace. The
+    // next_poll's own wait_wakes counter is the positive receipt of its decision;
+    // the same mutex rules out observing it halfway through that decision.
+    #[test]
+    fn waking_does_not_start_another_poll_before_the_services_own_backoff() {
+        let events = PollWitness::new();
+        let transport = Arc::new(witness_transport(events.clone()));
+        transport.back_off(60_000,true);
+        transport.after_sleep(Instant::now() - TELEGRAM_GRACE, crate::chat_sleep::test_gap());
+        let worker = {
+            let transport = transport.clone();
+            std::thread::spawn(move || transport.poll_loop(|_, _| {
+                events.polls.fetch_add(1, Ordering::SeqCst);
+                transport.stop();
+                Err("end of fixture".into())
+            }))
+        };
+        let until = Instant::now()+Duration::from_secs(5);
+        while transport.wait_wakes.load(Ordering::Relaxed)==0 && Instant::now()<until {
+            std::thread::yield_now();
+        }
+        let (looked, held, active) = {
+            let state=crate::invariants::lock(&transport.poll_state);
+            (transport.wait_wakes.load(Ordering::Relaxed)>0,
+                state.retry.as_ref().is_some_and(|r|r.service_wait),
+                state.active.is_some())
+        };
+        transport.stop();
+        worker.join().unwrap();
+        assert!(looked,"the real poll worker reached its scheduler");
+        assert!(held && !active,"the service-requested backoff, not the wake grace, decides the next poll");
+    }
 }
