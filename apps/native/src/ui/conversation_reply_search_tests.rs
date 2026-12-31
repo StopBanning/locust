@@ -505,3 +505,23 @@ fn a_reply_that_ended_by_saying_itself_again_is_searched_as_finished() {
     assert_eq!(said, "The heron is home.");
     assert!(look("half a tho").is_none(), "what never finished is still left out");
 }
+
+#[test]
+fn only_the_persons_steering_is_a_person_message_search_hit() {
+    let mut f = Fixture::new();
+    f.row("m_app_words", "First turn", "", 20);
+    f.row("m_person_words", "Second turn", "", 10);
+    event(&mut ledger(&f.root, "m_app_words", "Check this"), 1, "adapter.diagnostic",
+        json!({"code":"host.steered","from":"app","said":"Look for the kestrel"}));
+    event(&mut ledger(&f.root, "m_person_words", "Check this"), 1, "adapter.diagnostic",
+        json!({"code":"host.steered","from":"person","said":"Look for the kestrel"}));
+    let (mut rt, wake) = f.window();
+    let (x, y) = rt.find("sidebar-search").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.key(rune::Key::Text("kestrel".into()).into());
+    rt.frame(0.016);
+    rt.update_if(|s, _| poll(s, true));
+    finish(&mut rt, &wake);
+    assert_eq!(rows(&rt), ["m_person_words"], "an app's steering is not the person's own message");
+}
