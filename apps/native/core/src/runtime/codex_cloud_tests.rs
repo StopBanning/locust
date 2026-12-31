@@ -259,6 +259,14 @@ fn a_view_opened_while_the_task_works_is_read_again_after_the_end() {
     }
 }
 
+/// The end that is drawn may be of an earlier stretch: while Codex says that it works, the answer is not over.
+#[test]
+fn an_end_that_is_drawn_while_the_task_works_on_is_not_the_end() {
+    let drawn = |state: &str| format!("\r\n› Look at it\r\n\r\n• First words\r\n\r\n  Worked for 9s\r\n{state}");
+    assert_eq!(view::read(&drawn(WORKING), "Look at it").unwrap().standing, Standing::Working);
+    assert_eq!(view::read(&drawn(DONE), "Look at it").unwrap().standing, Standing::Done);
+}
+
 /// When the task is over and the two still do not meet, the person is told.
 #[test]
 fn an_answer_that_fits_nowhere_is_said_once_the_task_is_over() {

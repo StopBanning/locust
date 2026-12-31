@@ -1435,6 +1435,26 @@ fn a_chat_in_codex_cloud_keeps_its_model() {
     assert_eq!(on_the_chip(&rt), route("codex", "another"));
 }
 
+/// A model picked in another conversation of the same teammate waits for that one: a follow-up in a cloud chat, which
+/// keeps its own, once used the pick up. A conversation that works here takes it.
+#[test]
+fn a_follow_up_in_a_cloud_chat_leaves_a_pick_made_elsewhere_for_its_own_conversation() {
+    for in_the_cloud in [true, false] {
+        let (_world, mut rt) = window("codex", false, false, Some("tip"));
+        rt.update(|s, tx| {
+            s.engine = Some(crate::Kind::Native);
+            crate::composer_wiring::sync_draft_key(s);
+            let id = s.teammates[0].id.clone();
+            s.ledger.as_mut().unwrap().snapshot.turn_metas[0].codex_cloud = in_the_cloud;
+            s.picks.insert(id.clone(), crate::TurnPick { runtime: Some("codex".into()), model: "another".into(), effort: None, account: None });
+            s.draft.replace_text("And then?");
+            crate::submit_composer(s, tx, false);
+            assert!(s.sending.is_pending(), "{:?}", s.composer_note);
+            assert_eq!(s.picks.contains_key(&id), in_the_cloud, "in the cloud: {in_the_cloud}");
+        });
+    }
+}
+
 /// The engine notes a chat's task on its own: the sidebar's Cloud tasks once showed it only after a restart.
 #[test]
 fn the_sidebar_counts_a_cloud_chats_task_while_it_works() {

@@ -57,6 +57,12 @@ impl Drawn {
 /// The thread of one stopped turn on `runtime`, in the folder `root`; `pressed` when the person pressed its Stop here;
 /// `last_at` the turn's last event. Only the card's own words, top to bottom.
 fn stopped_thread(items: Vec<ledger::Item>, runtime: &str, root: Option<&str>, pressed: bool, last_at: Option<String>) -> Drawn {
+    stopped_thread_of(items, runtime, root, pressed, last_at, Vec::new())
+}
+
+/// The same with what is kept of the turn itself.
+fn stopped_thread_of(items: Vec<ledger::Item>, runtime: &str, root: Option<&str>, pressed: bool, last_at: Option<String>,
+    turn_metas: Vec<ledger::Metadata>) -> Drawn {
     let mut s = State::default();
     s.ledger = Some(LedgerPane {
         cold_tip: None,
@@ -67,6 +73,7 @@ fn stopped_thread(items: Vec<ledger::Item>, runtime: &str, root: Option<&str>, p
         snapshot: ledger::Snapshot {
             tip: "m1".into(),
             timings: vec![TurnTiming { before_item: 0, first_at: last_at.clone(), last_at }],
+            turn_metas,
             ..Default::default()
         },
         due: 0.0, loading: false, after_tip: None, after_tip_deadline: None, backoff: 0.0,
@@ -107,6 +114,17 @@ fn does_not_for_a_run_stopped_by_anything_else() {
     let card = stopped_thread(turn_items(&tool_ran("r", "README.md")), "codex", None, false, Some(five_past_eight_pm()));
     assert!(card.words.iter().any(|w| w == "This run was stopped at 5:08 PM"), "{:?}", card.words);
     assert!(!card.all().contains("You stopped"), "{:?}", card.words);
+}
+
+/// The card reads from the turn's own record that it worked in Codex Cloud, which tells no steps.
+#[test]
+fn a_stopped_cloud_turn_says_what_is_not_known() {
+    for codex_cloud in [true, false] {
+        let turn = ledger::Metadata { mission_id: "m1".into(), runtime: "codex".into(), codex_cloud, ..Default::default() };
+        let card = stopped_thread_of(turn_items(&[]), "codex", None, true, None, vec![turn]);
+        assert_eq!(card.count(locust_core::cancellation::IN_CODEX_CLOUD), usize::from(codex_cloud), "{:?}", card.words);
+        assert_eq!(card.count(locust_core::cancellation::BEFORE_ANY_TOOL), usize::from(!codex_cloud), "{:?}", card.words);
+    }
 }
 
 #[test]
