@@ -449,6 +449,8 @@ fn a_turn_stopped_before_it_was_sent_starts_nothing() {
     let events = rig.events(&id);
     assert!(events.iter().any(|e| e["type"] == "run.cancelled") && !events.iter().any(|e| e["type"] == "run.failed"), "{events:?}");
     assert!(!rig.root.join("args").exists());
+    // One that was started and ended at once can leave no words behind, but then its record says it may have begun.
+    assert!(!events.iter().any(|e| e["type"] == "adapter.diagnostic"), "{events:?}");
 }
 
 /// A record the disk would not give as Locust started once took its task off the list for good.
