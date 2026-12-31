@@ -136,8 +136,11 @@ fn a_stopped_agent_that_ends_as_it_is_closed_leaves_nothing_of(job: &str) {
     let left: u32 = said.trim().parse().unwrap();
     let control = Control::default();
     control.cancel_at(Instant::now() + Duration::from_secs(600));
-    control.interrupt(&child);
     let pid = child.id();
+    if job.contains("setpgrp") {
+        crate::load_waits::wait_for("the job to be in a group of its own", || unsafe { libc::getpgid(left as i32) } == left as i32);
+    }
+    control.interrupt(&child);
     AFTER_THE_LOOK.with(|slot| {
         *slot.borrow_mut() = Some(Box::new(move || {
             unsafe { libc::kill(pid as i32, libc::SIGKILL) };
@@ -165,7 +168,10 @@ fn a_stopped_agent_that_ends_as_it_is_closed_leaves_nothing_running() {
 #[cfg(unix)]
 #[test]
 fn a_stopped_agent_that_ends_as_it_is_closed_leaves_nothing_in_a_group_of_its_own() {
-    a_stopped_agent_that_ends_as_it_is_closed_leaves_nothing_of("set -m; sleep 60 </dev/null >/dev/null 2>&1 & set +m;");
+    a_stopped_agent_that_ends_as_it_is_closed_leaves_nothing_of(
+        // Not `set -m`: without a terminal, Linux's sh leaves the job in the agent's own group.
+        "perl -e 'setpgrp(0, 0); exec \"sleep\", \"60\"' </dev/null >/dev/null 2>&1 &",
+    );
 }
 
 #[test]
