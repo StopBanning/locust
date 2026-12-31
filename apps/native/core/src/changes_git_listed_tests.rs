@@ -212,3 +212,20 @@ fn a_repository_with_no_commit_yet_shows_what_is_staged_and_a_failed_read_is_sai
     assert!(why.starts_with("The changes in this folder could not be read."), "{why}");
     fs::remove_dir_all(&dir).unwrap();
 }
+
+/// A new file too large to be shown is listed by its name alone, and that name can hold anything a name may.
+#[cfg(unix)]
+#[test]
+fn a_new_file_too_large_to_show_is_listed_whatever_its_name() {
+    let repo = Repo::new("git-large-names", &[]);
+    let names = ["big \"one\".txt", "big\nand two lines.txt"];
+    for name in names {
+        repo.write(name, &vec![b'x'; 512 * 1024 + 1]);
+    }
+    let folder = changes::read(&repo.0, None).unwrap();
+    let mut files = listed(&folder.files);
+    files.sort();
+    let mut wanted = names.map(|name| row(name, "ADDED", 0));
+    wanted.sort();
+    assert_eq!(files, wanted, "{}", folder.raw);
+}
