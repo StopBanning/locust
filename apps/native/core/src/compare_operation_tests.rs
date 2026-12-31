@@ -452,7 +452,9 @@ fn room_for_one_more_is_never_made_from_the_one_run_again_or_from_undecided_chan
     for _ in 3..MAX_COMPARES {make(false,None);}
     let rerun=make(false,Some(origin.clone()));
     let there=|id:&str|store.get(id).unwrap().is_some();
-    assert_eq!(store.list().unwrap().len(),MAX_COMPARES);
+    let count = store.list().unwrap().len();
+    assert_eq!(count, MAX_COMPARES);
+    assert_eq!(count, 200);
     assert!(there(&origin)&&there(&waiting)&&there(&rerun));
     assert!(!there(&next),"the oldest finished one makes way");
     store.add_rerun(&origin,&rerun).unwrap();

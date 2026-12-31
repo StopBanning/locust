@@ -377,6 +377,17 @@ fn a_folder_that_is_not_a_git_checkout_is_told_so_and_nothing_runs() {
 // case: knows the long-paths failure and offers the fix in words, never setting it
 fn knows_the_long_paths_failure_and_offers_the_fix_in_words_never_setting_it() {
     assert_eq!(read_teleport("error: unable to create file x/y/z: Filename too long").problem, Some(ReadingProblem::LongPaths));
+
+    let w = World::new();
+    let runs = RefCell::new(Vec::new());
+    let options = Teleport {
+        drawn: Some("error: unable to create file x/y/z: Filename too long"),
+        worktree: false,
+        ..TELEPORT
+    };
+    let message = read_err(cloud(&w, teleporting(&w, &runs, options)).check(ID));
+    assert!(message.contains("git config core.longpaths true"), "{message}");
+    assert!(!git(&w.repo.0, &["config", "--local", "--list"]).contains("core.longpaths="));
 }
 
 #[test]

@@ -80,6 +80,7 @@ fn bounds_how_many_arguments_it_keeps() {
     let kept = recordable_args(&many, "p");
     assert_eq!(kept.len(), 65);
     assert_eq!(kept.last().map(String::as_str), Some("… 6 more"));
+    assert_eq!(kept[..64], many[..64]);
     assert_eq!(recordable_args(&many[..64], "p").len(), 64, "64 says nothing more");
 }
 

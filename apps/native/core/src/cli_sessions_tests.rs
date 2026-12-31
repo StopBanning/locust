@@ -425,6 +425,19 @@ fn only_message_text_is_streamed_and_read_output_is_freed() {
     assert_eq!(second["turn"]["phase"], "completed");
     assert!(f.call("cli/poll", f.with(&session, json!({"after": 0}))).unwrap_err().contains("cursor"), "read output cannot be read again");
     assert!(f.call("cli/poll", f.with(&session, json!({"after": 99}))).unwrap_err().contains("cursor"));
+
+    let live = fixture(|_| {});
+    let session = live.open();
+    live.prompt(&session, "one", "Hello").unwrap();
+    live.running(&session);
+    live.emit("message.delta", json!({"itemId": "a", "operation": "append", "text": "Hello"}));
+    let cursor = live.poll(&session, 0)["cursor"].as_u64().unwrap();
+    assert_eq!(live.poll(&session, cursor)["events"], json!([]));
+    live.emit("message.delta", json!({"itemId": "b", "operation": "append", "text": "x".repeat(2 * 1024 * 1024)}));
+    let after = live.poll(&session, cursor);
+    assert_eq!(after["turn"]["phase"], "running", "acknowledging output frees its bytes");
+    assert_eq!(after["events"][0]["text"].as_str().unwrap().len(), 2 * 1024 * 1024);
+    assert!(live.cancels().is_empty());
 }
 
 // case: reports a startup refusal and permits a later explicit attempt
