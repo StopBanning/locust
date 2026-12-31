@@ -660,3 +660,47 @@ fn the_review_says_how_many_turns_are_saved_and_names_the_files_not_saved_yet() 
     assert!(words.contains("Not saved on the branch yet (2): draft.md, notes.txt."),
         "files edited but not saved on the branch are named: {words}");
 }
+
+/// Under the list of turns the panel says why it shows no whole change (too large to read at once) or why that change
+/// shows no text (only file modes or binary files), and says neither over a change it can show. Asked to resolve a
+/// conflict while a turn of the teammate is still being sent, it sends nothing and says so.
+#[test]
+fn the_review_says_when_the_change_is_too_large_or_only_modes_and_never_asks_over_a_turn_being_sent() {
+    const TOO_LARGE: &str = "The whole change is too large to show at once. Pick a turn to see it turn by turn.";
+    const ONLY_MODES: &str = "No difference in text: the change is only to file modes or binary files.";
+    let said = |rt: &Runtime<State>| rt.elements().into_iter().filter_map(|e| e.text).collect::<Vec<_>>().join("\n");
+    let with_diff = |diff: Option<&str>| {
+        let (dir, mut s) = fixture(false, None);
+        s.review.as_mut().unwrap().review.as_mut().unwrap().diff = diff.map(Into::into);
+        (dir, said(&rendered(s)))
+    };
+
+    // The fixture's whole change has no text in it.
+    let (_dir, words) = with_diff(Some(""));
+    assert!(words.contains(ONLY_MODES), "a change of modes or binary files says why it shows no text: {words}");
+    assert!(!words.contains(TOO_LARGE), "a change that was read is not called too large: {words}");
+
+    let (_dir, words) = with_diff(Some("diff --git a/notes.txt b/notes.txt\n--- a/notes.txt\n+++ b/notes.txt\n@@ -1 +1 @@\n-old\n+new\n"));
+    assert!(!words.contains(ONLY_MODES), "a change with text is not called modes only: {words}");
+    assert!(!words.contains(TOO_LARGE), "a change that was read is not called too large: {words}");
+
+    let (_dir, words) = with_diff(None);
+    assert!(words.contains(TOO_LARGE), "a change too large to read whole says to pick a turn: {words}");
+    assert!(!words.contains(ONLY_MODES), "a change not read is not called modes only: {words}");
+
+    let (_dir, mut s) = fixture(false, Some(LandBlock::Merging));
+    s.demo = true;
+    s.flight = Some(Flight {
+        teammate_id: "tm_codec".into(), conversation_id: Some("m_running".into()),
+        header: None, after_tip: None, message: None,
+    });
+    s.draft.replace_text("My half-written words");
+    s.review.as_mut().unwrap().working = true;
+    s.review_job.request(Answer::Resolve(Ok(vec!["notes.txt".into()])), |answer| answer);
+    answered(&s);
+    poll(&mut s, 0.0, &mut Tx::default());
+    let r = s.review.as_ref().unwrap();
+    assert_eq!(r.note, None, "nothing is said to have been asked while a turn is being sent");
+    assert_eq!(r.problem.as_deref(), Some("Codec could not be asked just now, so nothing was sent. Ask again to resolve notes.txt."));
+    assert_eq!(s.draft.text, "My half-written words");
+}
