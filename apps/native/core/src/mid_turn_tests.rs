@@ -65,15 +65,17 @@ fn a_message_the_loop_never_reached_is_taken_back() {
 fn a_run_that_ends_answers_what_waits_no() {
     let m = mission("ended");
     run_began(&m, true);
-    let ender = {
-        let m = m.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(50));
-            run_ended(&m);
-        })
-    };
-    assert_eq!(steer_message(&m, "Hello", "app", "id1"), Given::Refused);
-    ender.join().unwrap();
+    let started = std::time::Instant::now();
+    assert_eq!(
+        steer_message_after_offer(&m, "Hello", "app", "id1", || run_ended(&m)),
+        Given::Refused
+    );
+    assert!(
+        started.elapsed() < Duration::from_millis(2_500),
+        "run_ended should wake waiting offers promptly rather than waiting for REACH_WAIT ({:?})",
+        started.elapsed()
+    );
+    assert!(take_for(&m).0.is_empty());
 }
 
 // case: the records say who sent what, under the id

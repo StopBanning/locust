@@ -313,6 +313,11 @@ fn desk_host_enforces_commit_routine_teammate_and_scout_access_rules() {
                 channel: "worktrees:remove".into(),
                 args: desk_encode_args(&[DeskValue::Json(json!("tm_one"))]),
             },
+            DeskAsk::Call {
+                id: "routine-open-refused".into(),
+                channel: "routines:settle".into(),
+                args: desk_encode_args(&[DeskValue::Json(json!({ "decision": "open" }))]),
+            },
         ],
     );
     host.flush();
@@ -328,6 +333,7 @@ fn desk_host_enforces_commit_routine_teammate_and_scout_access_rules() {
         "spend-refused",
         "scout-fixes-refused",
         "remove-refused",
+        "routine-open-refused",
     ] {
         assert!(
             replies.contains(&DeskTell::ResErr {

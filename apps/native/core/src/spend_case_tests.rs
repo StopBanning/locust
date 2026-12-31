@@ -84,12 +84,32 @@ fn spending_adds_up_unit_by_unit_and_is_nothing_without_money() {
 // case: is the machine's own month, not UTC's
 #[test]
 fn a_run_counts_in_the_machines_own_month() {
+    #[cfg(unix)]
+    if let Ok(mode) = std::env::var("LOCUST_MONTH_TZ_CHILD") {
+        if mode == "west" {
+            assert_eq!(month_of("2026-10-01T02:00:00Z").as_deref(), Some("2026-09"));
+        } else if mode == "east" {
+            assert_eq!(month_of("2026-09-30T16:00:00Z").as_deref(), Some("2026-10"));
+        }
+        return;
+    }
     // Local noon on the 30th is the 30th everywhere a person lives.
     let noon = chrono::Local.with_ymd_and_hms(2026, 9, 30, 12, 0, 0).unwrap();
     assert_eq!(month_of(&noon.to_rfc3339()).as_deref(), Some("2026-09"));
     let just_after = chrono::Local.with_ymd_and_hms(2026, 10, 1, 0, 5, 0).unwrap();
     assert_eq!(month_of(&just_after.with_timezone(&chrono::Utc).to_rfc3339()).as_deref(), Some("2026-10"));
     assert_eq!(month_of("not a date"), None);
+    #[cfg(unix)]
+    for (mode, tz) in [("west", "UTC+7"), ("east", "UTC-9")] {
+        let ran = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "spend::spend_case_tests::a_run_counts_in_the_machines_own_month"])
+            .env("LOCUST_MONTH_TZ_CHILD", mode)
+            .env("TZ", tz)
+            .output()
+            .unwrap();
+        let out = String::from_utf8_lossy(&ran.stdout);
+        assert!(ran.status.success() && out.contains("1 passed"), "{mode} ({tz}): {out}\n{}", String::from_utf8_lossy(&ran.stderr));
+    }
 }
 
 // case: starts again on the first of the next month, said as a person says it

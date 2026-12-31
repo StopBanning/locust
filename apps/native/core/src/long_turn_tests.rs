@@ -122,7 +122,9 @@ fn trace_text(t: &Transcript) -> String {
 
 #[test]
 fn is_longer_than_the_old_window_held_as_colins_run_was() {
-    assert!(Run::colins().events.len() > 500);
+    let run = Run::colins();
+    assert!(run.events.len() > 500);
+    assert!(held(&run.events).events_in_view().count() > 500);
 }
 
 #[test]

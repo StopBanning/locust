@@ -248,4 +248,5 @@ fn the_computers_speech_is_given_up_when_it_hangs_or_is_no_longer_wanted() {
     assert!(run("exec sleep 600", Duration::ZERO, true).is_err());
     assert!(run("exec sleep 600", SAY, false).is_err());
     assert!(began.elapsed() < Duration::from_secs(300), "both were ended, not waited for");
+    assert!(began.elapsed() < SAY, "cancellation must stop before the {SAY:?} timeout");
 }

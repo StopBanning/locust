@@ -40,6 +40,9 @@ fn does_not_treat_a_free_model_as_a_free_model_of_another_runtime() {
     // Native's catalogue arrives grouped by runtime, and the free route reads only OpenCode's group (thread_view.rs,
     // scout_cards.rs): another runtime's "-free" model never reaches it.
     let groups = parse_models(r#"[{"runtime":"cursor","models":[{"id":"cursor/grok-free"}]}]"#).unwrap();
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].runtime, "cursor");
+    assert_eq!(pick("cursor", &groups[0].models), None);
     let opencode: Vec<Model> = groups.into_iter().filter(|g| g.runtime == "opencode").flat_map(|g| g.models).collect();
     assert_eq!(pick("opencode", &opencode), None);
 }

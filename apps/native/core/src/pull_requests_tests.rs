@@ -496,9 +496,13 @@ fn job223_two_watched_folders_share_one_look_and_end_only_their_own_watch() {
     b.url="https://github.com/acme/other/pull/4".into();
     b.number=4;
     let reads=Arc::new(Mutex::new(vec![a.clone(),b.clone()]));
+    let look_calls=Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let saw=Arc::new(Mutex::new(vec![]));
     let watch=PullRequestWatch::new_many({
-        let reads=reads.clone(); move || lock(&reads).clone()
+        let reads=reads.clone(); let look_calls=look_calls.clone(); move || {
+            look_calls.fetch_add(1,std::sync::atomic::Ordering::SeqCst);
+            lock(&reads).clone()
+        }
     },{
         let saw=saw.clone();move |news| lock(&saw).push(news)
     });
@@ -506,9 +510,11 @@ fn job223_two_watched_folders_share_one_look_and_end_only_their_own_watch() {
     let _=watch.set_watching(&b.url,true);
     assert!(watch.timer_armed());
     watch.look();
+    assert_eq!(look_calls.load(std::sync::atomic::Ordering::SeqCst),1,"two watched URLs share one look");
     a.state=PullRequestState::Merged;
     *lock(&reads)=vec![b.clone(),a.clone()];
     watch.look();
+    assert_eq!(look_calls.load(std::sync::atomic::Ordering::SeqCst),2,"second look is also shared");
     assert_eq!(lock(&saw).len(),1);
     assert_eq!(lock(&saw)[0].url,a.url);
     assert!(!watch.watching(&a.url));

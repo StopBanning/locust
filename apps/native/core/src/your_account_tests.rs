@@ -611,15 +611,19 @@ fn a_code_that_does_not_open_the_copy_changes_nothing() {
 #[test]
 // case: a code copied wrong is caught before the relay is asked
 fn a_code_copied_wrong_is_caught_before_the_relay_is_asked() {
-    let (_relay, code, _mac_profile, mac, _restores) = two_computers("bad-code");
+    let (relay, code, _mac_profile, mac, _restores) = two_computers("bad-code");
     let ch = if &code[2..3] == "0" { "1" } else { "0" };
     let bad = format!("{}{ch}{}", &code[..2], &code[3..]);
+    let listed_before = relay.listed.load(Ordering::SeqCst);
+    let gets_before = relay.gets.lock().unwrap().len();
     assert_eq!(
         mac.account.bring_here(&bad),
         BringHereResult::Err {
             reason: "That code does not read right. It is 55 letters and digits in groups of five; check each group.".into()
         }
     );
+    assert_eq!(relay.listed.load(Ordering::SeqCst), listed_before, "relay copies must not be queried on a malformed code");
+    assert_eq!(relay.gets.lock().unwrap().len(), gets_before, "relay objects must not be fetched on a malformed code");
 }
 
 #[test]

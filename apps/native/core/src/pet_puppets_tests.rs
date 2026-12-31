@@ -489,5 +489,6 @@ mod buddy {
             t += 1.0 / 30.0;
         }
         assert!(settled_at.is_some());
+        assert!(settled_at.unwrap() > 3.0, "must wait for the last pose to settle instead of resting immediately at t=3.0");
     }
 }

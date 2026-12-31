@@ -118,14 +118,25 @@ fn a_variable_that_is_not_text_does_not_stop_a_run() {
     const ODD: &str = "LOCUST_ODD_VARIABLE_CHILD";
     if std::env::var_os(ODD).is_some() {
         assert!(!unicode_vars(std::env::vars_os()).contains_key(ODD));
+        let f = fixture();
+        put(&f.cwd.join("opencode.json"), r#"{"skills":{"paths":["/project"]}}"#);
+        assert_eq!(for_this_process(&f.cwd).unwrap(), vec!["/project"]);
         return;
     }
+    let home = fixture();
     let ran = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "opencode_skill_paths::tests::a_variable_that_is_not_text_does_not_stop_a_run"])
         .env(ODD, std::ffi::OsStr::from_bytes(b"\xff\xfe"))
+        .env("HOME", &home.home)
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("OPENCODE_CONFIG")
+        .env_remove("OPENCODE_CONFIG_DIR")
+        .env_remove("OPENCODE_CONFIG_CONTENT")
+        .env_remove("OPENCODE_DISABLE_PROJECT_CONFIG")
         .output()
         .unwrap();
-    assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stdout));
+    let out = String::from_utf8_lossy(&ran.stdout);
+    assert!(ran.status.success() && out.contains("1 passed"), "{out}\n{}", String::from_utf8_lossy(&ran.stderr));
 }
 
 

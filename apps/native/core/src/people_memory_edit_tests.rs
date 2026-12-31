@@ -32,6 +32,7 @@ fn an_edit_past_three_hundred_characters_says_it_was_cut() {
     change_memory(&store, &id, "edit", Some(&"word ".repeat(80))).unwrap();
     let text = memories(&store).unwrap()["memories"][0]["text"].as_str().unwrap().to_owned();
     assert_eq!(text, memory_text(&"word ".repeat(80)));
+    assert!(text.encode_utf16().count() <= 300, "len={}: {text}", text.encode_utf16().count());
     assert!(text.ends_with('…'), "{text}");
 }
 

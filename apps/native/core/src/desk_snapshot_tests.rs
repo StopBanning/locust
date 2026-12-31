@@ -98,6 +98,10 @@ fn says_when_it_is_from_with_the_day_when_it_was_not_today() {
         .single()
         .unwrap()
         .timestamp_millis();
-    assert!(!snapshot_when(same_day, now).contains(" on "));
-    assert!(snapshot_when(earlier_day, now).contains(" on "));
+    let today = snapshot_when(same_day, now);
+    let earlier = snapshot_when(earlier_day, now);
+    assert!(!today.contains(" on "));
+    assert!(earlier.contains(" on "));
+    assert_eq!(today, "10:32 AM");
+    assert_eq!(earlier, "10:32 AM on Thursday, Oct 22");
 }

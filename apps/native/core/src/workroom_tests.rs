@@ -252,6 +252,16 @@ fn a_file_changed_by_another_writer_between_reading_and_appending_is_refused_not
     std::os::unix::fs::symlink(&elsewhere, s.0.join(FILE_NAME)).unwrap();
     assert!(post_from_atlas(&w, "through a link", "mission_a1").is_err());
     assert_eq!(std::fs::read_to_string(&elsewhere).unwrap().lines().count(), 1);
+
+    let s2 = scratch();
+    let w2 = workroom_at(&s2.0);
+    post_from_atlas(&w2, "kept", "mission_a1").unwrap();
+    let changed = w2.append(|parsed| {
+        append_raw(&s2.0, "outside\n");
+        Ok(vec![json!({"schemaVersion": WORKROOM_SCHEMA_VERSION, "recordType": "workroom.message", "sequence": parsed.next_sequence, "occurredAt": NOW, "message": {}})])
+    });
+    assert_eq!(changed.err().as_deref(), Some("Workroom changed outside the active writer"));
+    assert_eq!(std::fs::read_to_string(s2.0.join(FILE_NAME)).unwrap().lines().count(), 2);
 }
 
 // Every run opens the workroom for itself: two that finish together must not cost either its message.

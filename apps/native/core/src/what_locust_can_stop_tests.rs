@@ -101,10 +101,16 @@ fn opencode_in_approve_each_action_its_server_asks_about_commands_changes_web_pa
 #[test]
 fn copilot_asks_over_its_own_acp_in_approve_each_action_and_its_mcp_servers_are_turned_off_in_ask() {
     let folder = std::env::temp_dir();
-    let each = crate::runtime::copilot::command(&folder, "hi", Mode::ApproveEach, None, None, None, None, &[], None);
-    if let Ok(c) = each {
-        assert!(c.get_args().any(|a| a == "--acp"));
+    struct ResetFakeLauncher;
+    impl Drop for ResetFakeLauncher {
+        fn drop(&mut self) {
+            crate::runtime::copilot::FAKE_LAUNCHER.with(|f| *f.borrow_mut() = None);
+        }
     }
+    crate::runtime::copilot::FAKE_LAUNCHER.with(|f| *f.borrow_mut() = Some(std::path::PathBuf::from("copilot")));
+    let _reset = ResetFakeLauncher;
+    let each = crate::runtime::copilot::command(&folder, "hi", Mode::ApproveEach, None, None, None, None, &[], None).unwrap();
+    assert!(each.get_args().any(|a| a == "--acp"));
     let ask = crate::runtime::copilot::prompt_args("hi", Mode::Ask, None, None, None, None, &[], None);
     assert!(ask.contains(&"--deny-tool=write,shell".into()));
     let home_dir = std::env::temp_dir().join(format!("locust-copilot-mcp-{}", std::process::id()));

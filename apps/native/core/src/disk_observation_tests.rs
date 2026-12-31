@@ -162,6 +162,22 @@ mod electron_disk_observation {
     fn looks_at_the_folder_itself_when_git_cannot_answer_and_is_nothing_when_that_cannot_be_read_either() {
         let host = FakeHost::default();
         assert!(snapshot_workspace(Path::new("/no-such-folder-0365"), &host).is_none());
+
+        let folder = Path::new("/non-git-folder-0365");
+        let fallback_host = FakeHost {
+            list: Box::new(|dir| {
+                if dir == folder {
+                    Ok(vec![FolderEntry { name: "notes.md".into(), kind: EntryKind::File }])
+                } else {
+                    Ok(Vec::new())
+                }
+            }),
+            stat: Box::new(|_| Some(FileStat { size: 5, mtime_ms: 1_000, ctime_ms: None })),
+            ..Default::default()
+        };
+        let snap = snapshot_workspace(folder, &fallback_host)
+            .expect("falls back to reading the folder when git cannot answer");
+        assert!(snap.entries.contains_key("notes.md"), "expected notes.md in {:?}", snap.entries);
     }
 
     #[test]

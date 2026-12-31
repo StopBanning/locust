@@ -309,6 +309,11 @@ fn a_teammate_is_judged_against_the_runtime_its_own_mission_is_on() {
     let claude = RuntimeFacts { id: "claude".into(), ..runtime() };
     let said = view(StatusInputs { own_runtime: Some(&claude), reach: usable_only(true), running: true, role_label: "Code & Migrations", ..Default::default() });
     assert_eq!(said.status, TeammateStatus::Working);
+
+    let unsigned_claude = RuntimeFacts { id: "claude".into(), ..with(Probe::AuthRequired, false, true) };
+    let blocked = view(StatusInputs { own_runtime: Some(&unsigned_claude), reach: usable_only(true), running: true, role_label: "Code & Migrations", ..Default::default() });
+    assert_eq!(blocked.status, TeammateStatus::Blocked);
+    assert_eq!(blocked.label, "Sign-in needed");
 }
 
 // --- the-bare-machine.test.ts: a teammate on a machine with no CLI is not asked to sign in ---
@@ -346,7 +351,10 @@ fn is_still_blocked_and_still_red_either_way_because_neither_can_run() {
 
 #[test]
 fn does_not_reach_for_either_sentence_when_a_runtime_is_fine() {
-    assert!(!view(StatusInputs { reach: known(true, true), role_label: BARE_ROLE, ..Default::default() }).label.contains("sign in"));
+    let said = view(StatusInputs { reach: known(true, true), role_label: BARE_ROLE, ..Default::default() });
+    assert!(!said.label.contains("sign in"));
+    assert_eq!(said.status, TeammateStatus::Idle);
+    assert_eq!(said.label, format!("{BARE_ROLE} \u{b7} idle"));
 }
 
 // --- a-teammate-is-not-stuck-while-agents-are-still-being-found.test.ts ---
