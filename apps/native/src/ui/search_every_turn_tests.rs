@@ -122,6 +122,12 @@ fn lists_conversations_found_by_every_turn_and_the_teammate_the_only_search_in_t
     s.palette_query.replace_text("atlas");
     let at = palette_matches(&s.palette_actions, &s.palette_query.text).iter().position(|a| a.id == "conv:mission_crm").expect("listed");
     assert_eq!(palette_matches(&s.palette_actions, &s.palette_query.text)[at].group, "Conversations");
+    let id = palette_matches(&s.palette_actions, &s.palette_query.text)[at].id.clone();
+    run_palette_action(&mut s, &id, &mut Tx::default());
+    assert!(!s.palette_open, "pressing a found conversation closes the palette");
+    assert!(crate::pages::is(&s, crate::pages::Page::Conversation), "and the conversation is in front");
+    assert_eq!(s.ledger.as_ref().and_then(|pane| pane.conversation.conversation_id.as_deref()), Some("mission_crm"),
+        "the conversation pressed is the one opened");
 }
 
 /// Seven conversations, one turn each, the newest last.
