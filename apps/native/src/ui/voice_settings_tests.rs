@@ -275,7 +275,10 @@ fn talk_voice_closes_to_its_full_choice_and_says_when_it_could_not_be_read() {
     press(&mut rt, "settings-talk-voice-sol");
     assert_eq!(keyed(&rt, "settings-talk-voice").unwrap().expanded, Some(false));
     assert!(said(&rt).iter().any(|v| v == "Sol — Savvy and relaxed"));
+    // TalkVoice.tsx:36–39: the picked voice is kept, and nothing says it could not be.
+    assert!(!said(&rt).iter().any(|v| v.contains("could not be kept")), "{:?}", said(&rt));
     let saved_path = rt.state.data.as_ref().unwrap().root().join("voice-call.json");
+    assert!(std::fs::read_to_string(&saved_path).unwrap().contains("\"sol\""), "the pick is saved");
     std::fs::remove_file(&saved_path).unwrap();
     std::fs::create_dir(&saved_path).unwrap(); // Same read path with a file the computer cannot read.
     rt.update(|s, _| read(s));
