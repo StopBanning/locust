@@ -139,7 +139,7 @@ fn exited_within(child: &mut (dyn portable_pty::Child + Send + Sync), wait: Dura
 
 /// How much is in the `.jsonl` files of `folder` written since `began`; -1 when there is none. All of them: one that is
 /// still growing may be shorter than one that is done.
-fn written_length(folder: &Path, began: SystemTime) -> i64 {
+pub(super) fn written_length(folder: &Path, began: SystemTime) -> i64 {
     let Ok(entries) = std::fs::read_dir(folder) else {
         return -1;
     };

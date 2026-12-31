@@ -158,13 +158,13 @@ fn a_program_that_never_exits_and_ignores_hangups_is_ended_with_everything_it_st
 fn a_short_transcript_still_growing_beside_a_long_one_counts() {
     let place = Temp::new("two-written");
     let began = std::time::SystemTime::now() - Duration::from_secs(60);
-    assert_eq!(super::written_length(&place.0, began), -1, "none yet");
+    assert_eq!(super::pty::written_length(&place.0, began), -1, "none yet");
     std::fs::write(place.0.join("long.jsonl"), "{}\n".repeat(100)).unwrap();
     std::fs::write(place.0.join("short.jsonl"), "").unwrap();
     std::fs::write(place.0.join("notes.txt"), "not one").unwrap();
-    let before = super::written_length(&place.0, began);
+    let before = super::pty::written_length(&place.0, began);
     std::fs::write(place.0.join("short.jsonl"), "{}\n").unwrap();
-    assert_eq!(super::written_length(&place.0, began), before + 3);
+    assert_eq!(super::pty::written_length(&place.0, began), before + 3);
 }
 
 #[test]
