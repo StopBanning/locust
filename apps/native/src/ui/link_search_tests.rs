@@ -37,3 +37,27 @@ fn the_same_words_are_searched_once_and_new_words_again() {
     look(&mut s);
     assert!(found(&s).is_empty(), "another page has none of them");
 }
+
+#[test]
+fn a_same_length_reply_replacement_refreshes_the_link() {
+    let mut s = State::default();
+    crate::scenes::carry_on_scene(&mut s);
+    s.pr.commits = Arc::new(FolderCommits::new(Box::new(Nobody)));
+    s.pr.link_reader = Arc::new(PullLinkReader::new(Arc::new(Nobody)));
+    s.ledger.as_mut().unwrap().items.push(ledger::Item::Assistant {
+        item_id: "live-link".into(),
+        text: PULL.into(),
+        r#final: false,
+    });
+    poll(&mut s, &mut Tx::default());
+
+    let Some(ledger::Item::Assistant { text, .. }) =
+        s.ledger.as_mut().unwrap().items.last_mut() else { panic!("missing reply") };
+    let address = text.as_ptr();
+    text.clone_from(&PULL.replace("/12", "/13"));
+    assert_eq!(text.as_ptr(), address);
+
+    poll(&mut s, &mut Tx::default());
+    let pulls = &s.pr.links_found.as_ref().unwrap().1;
+    assert_eq!(pulls.iter().map(|pull| pull.number).collect::<Vec<_>>(), [13]);
+}

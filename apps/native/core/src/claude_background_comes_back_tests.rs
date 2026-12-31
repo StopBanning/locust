@@ -170,3 +170,20 @@ fn a_turn_that_is_not_in_the_record_is_said_not_to_be() {
     let BringInOutcome::Refused(why) = desk.runs.host.bring_in(&run) else { panic!("nothing was written") };
     assert_eq!(why, "Its turn was not found in Claude Code's record of the conversation.");
 }
+
+/// Two requests in the same words within a minute: the first one's answer once came back for both, and the second one's
+/// own was never looked for.
+#[test]
+fn the_same_words_asked_twice_are_not_both_answered_by_the_first_answer() {
+    let desk = Desk::new();
+    desk.earlier_turn("claude-account:default");
+    transcript(&desk.home(), FIRST);
+    let first = BackgroundRun { session_id: Some(FIRST.into()), conversation: Some("mission_first".into()), ..desk.run() };
+    let mission = desk.back(&first);
+    let saved = BackgroundRun { brought_in: Some(mission.clone()), ..first.clone() };
+    fs::write(crate::native::background_runs_path(&desk.store), json!([saved.to_json()]).to_string()).unwrap();
+    let second = BackgroundRun { id: "be40960b".into(), started_at: "2026-10-07T10:00:30.000Z".into(), ..first.clone() };
+    let BringInOutcome::Refused(why) = desk.runs.host.bring_in(&second) else { panic!("it was given the first one's answer") };
+    assert_eq!(why, "Its turn was not found in Claude Code's record of the conversation.");
+    assert_eq!(desk.back(&first), mission, "the first one still finds its own");
+}

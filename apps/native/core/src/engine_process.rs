@@ -1243,6 +1243,8 @@ struct Inner {
     #[cfg(unix)]
     last_restart: std::sync::Mutex<Option<std::time::Instant>>,
     restarted: AtomicBool,
+    /// The window had the engine open the door for other apps: one started in its place is asked to as well.
+    door_opened: AtomicBool,
     /// Connections that answered a read whole, kept for the next. Taken out while used, so a long call never holds up
     /// another caller.
     #[cfg(unix)]
@@ -1303,6 +1305,7 @@ impl Client {
                 #[cfg(unix)]
                 last_restart: std::sync::Mutex::new(None),
                 restarted: AtomicBool::new(false),
+                door_opened: AtomicBool::new(false),
                 #[cfg(unix)]
                 kept: std::sync::Mutex::new(Vec::new()),
                 reads: std::sync::Mutex::new(None),
@@ -1451,6 +1454,13 @@ impl Inner {
         restart()?;
         let stream = UnixStream::connect(&self.socket).map_err(|_| gone())?;
         self.restarted.store(true, Ordering::Relaxed);
+        if self.door_opened.load(Ordering::Relaxed) {
+            let socket = self.socket.clone();
+            std::thread::spawn(move || {
+                let open = json!({"op": "door", "door": door_change_json(DoorChange::Load)});
+                let _ = UnixStream::connect(&socket).map_err(|e| e.to_string()).and_then(Line::open).and_then(|mut line| line.exchange(&open));
+            });
+        }
         Ok(stream)
     }
 
@@ -1945,7 +1955,11 @@ impl EngineApi for Client {
         self.inner.shutting.wait(REPLY_WAIT)
     }
     fn door(&self, change: DoorChange) -> Result<crate::door::State, String> {
-        self.call(json!({"op": "door", "door": door_change_json(change)})).map(|v| door_state_from(&v))
+        let state = self.call(json!({"op": "door", "door": door_change_json(change)})).map(|v| door_state_from(&v))?;
+        if matches!(change, DoorChange::Load) {
+            self.inner.door_opened.store(true, Ordering::Relaxed);
+        }
+        Ok(state)
     }
     fn notice(&self) -> Option<String> {
         self.inner.restarted.swap(false, Ordering::Relaxed).then(|| {

@@ -486,3 +486,22 @@ fn a_change_in_an_earlier_turn_is_found_too() {
     finish(&mut rt, &wake);
     assert_eq!(rows(&rt), ["m_tip"]);
 }
+
+/// An old Cursor ended each reply by saying all of it again, under the id the next reply then used too. Read as one, the
+/// finished reply was never searched once the turn failed.
+#[test]
+fn a_reply_that_ended_by_saying_itself_again_is_searched_as_finished() {
+    let mut f = Fixture::new();
+    f.row("m_restated", "Old one", "Question", 1);
+    let mut file = ledger(&f.root, "m_restated", "Question");
+    event(&mut file, 1, "run.started", json!({}));
+    for (seq, text) in [(2, "The heron "), (3, "is home."), (4, "The heron is home."), (5, "Half a tho")] {
+        fragment(&mut file, seq, "answer", text, "append", false);
+    }
+    event(&mut file, 6, "run.failed", json!({}));
+    drop(file);
+    let look = |needle: &str| locust_core::ledger::search_file(&f.root.join("m_restated.jsonl"), "m_restated", needle, || false);
+    let Some(locust_core::ledger::SearchHit::Reply(said)) = look("heron") else { panic!("the finished reply was not found") };
+    assert_eq!(said, "The heron is home.");
+    assert!(look("half a tho").is_none(), "what never finished is still left out");
+}

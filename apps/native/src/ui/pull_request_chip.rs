@@ -462,6 +462,10 @@ fn shown_words(s: &State) -> u64 {
             if let ledger::Item::User(body) | ledger::Item::Assistant { text: body, .. } = item {
                 (body.as_ptr() as usize, body.len()).hash(&mut words);
             }
+            // A reply still being written can be corrected where it stands, at the same place and length.
+            if let ledger::Item::Assistant { text, r#final: false, .. } = item {
+                text.hash(&mut words);
+            }
         }
     }
     words.finish()

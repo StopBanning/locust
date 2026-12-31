@@ -47,6 +47,21 @@ fn closing_a_previously_reaped_child_does_not_signal_its_group() {
     assert!(crate::invariants::lock(&control.state).closed);
 }
 
+/// Asked to stop, a child is reaped only once it is seen to have ended. One that is no child of ours any more has to be
+/// said to be so, or a stopped turn would wait for it for ever.
+#[test]
+fn a_stopped_child_reaped_by_somebody_else_is_not_waited_for() {
+    let mut child = spawn(Command::new("sh").args(["-c", "read -r _ || :"]), Stdio::piped(), Stdio::null()).unwrap();
+    let control = Control::default();
+    control.cancel_at(Instant::now() + Duration::from_secs(600));
+    assert!(control.try_wait(&mut child).unwrap().is_none(), "it still runs");
+    drop(child.stdin.take());
+    let mut status = 0;
+    assert_eq!(unsafe { libc::waitpid(child.id() as i32, &mut status, 0) }, child.id() as i32);
+    assert!(control.try_wait(&mut child).is_err());
+    assert!(crate::invariants::lock(&control.state).closed);
+}
+
 /// A Stop as the drivers make it: the watchdog on, the grace time set, the polite signal, then the poll that reaps.
 /// `job` is how the shell starts the command it leaves behind; the shell itself obeys the signal at once.
 fn a_stop_leaves_nothing_of(job: &str) {

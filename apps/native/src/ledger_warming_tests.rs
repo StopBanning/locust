@@ -705,3 +705,29 @@ fn job248_a_finished_warm_receipt_saves_the_next_open_without_rebuilding_the_win
     assert!(rt.elements().iter().filter_map(|e|e.text.as_deref()).any(|words|words.contains(ANSWER)));
     assert!(!rt.state.ledger.as_ref().unwrap().loading);
 }
+
+/// A turn that says nothing for a quarter of an hour looks over from the age of its record. The engine still runs it, so
+/// the list says so too.
+#[test]
+fn a_quiet_turn_the_engine_still_runs_is_listed_at_work() {
+    if !in_test_process("a_quiet_turn_the_engine_still_runs_is_listed_at_work") { return; }
+    let mut f = Fixture::new();
+    for id in ["m_quiet", "m_ended", "m_over"] { f.write(id); }
+    f.state.engine_presentation_known = true;
+    let mut known = locust_core::engine_api::PresentationReads::default();
+    known.running = vec!["m_quiet".into(), "m_ended".into()];
+    f.state.engine_presentation = Some(Arc::new(known));
+    let (send, listed) = mpsc::channel();
+    f.state.recents.list.set_waker(Arc::new(move || { let _ = send.send(()); }));
+    f.state.recents.request((), |()| {
+        let mut batch = batch(["m_quiet", "m_ended", "m_over"]);
+        batch.summaries.get_mut("m_ended").unwrap().run_end = Some(ledger::RunEnd::Completed);
+        Ok(batch)
+    });
+    listed.recv_timeout(Duration::from_secs(60)).expect("the listing did not finish");
+    history_poll(&mut f.state, 0.0, &mut Tx::default());
+    let state = |id: &str| f.state.recent.iter().find(|row| row.id == id).unwrap().state.clone();
+    assert_eq!(state("m_quiet"), "running");
+    assert_eq!(state("m_ended"), "completed", "its record has its end");
+    assert_eq!(state("m_over"), "completed");
+}

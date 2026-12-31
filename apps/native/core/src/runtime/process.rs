@@ -313,7 +313,13 @@ impl Control {
     pub fn try_wait(&self, child: &mut OwnedChild) -> io::Result<Option<ExitStatus>> {
         let mut state = crate::invariants::lock(&self.state);
         #[cfg(unix)]
-        Self::end_left_behind(&mut state, child.id());
+        {
+            // It may end between this look and the reap below: then what it leaves behind would be out of reach.
+            if !state.closed && state.deadline.is_some() && still_runs(child.id()) {
+                return Ok(None);
+            }
+            Self::end_left_behind(&mut state, child.id());
+        }
         let status = child.try_wait();
         if Self::no_longer_owned(&status) {
             self.close(&mut state);
@@ -1213,12 +1219,24 @@ fn read_descendants_outside_group(root: u32) -> Vec<u32> {
 /// be given to another process before the caller has signaled its group.
 #[cfg(unix)]
 fn ended_unreaped(pid: u32) -> bool {
+    ended_yet(pid) == Some(true)
+}
+
+/// Whether an owned child is certainly running. One somebody else reaped is no child of ours any more: the caller's own
+/// wait has to say so.
+#[cfg(unix)]
+fn still_runs(pid: u32) -> bool {
+    ended_yet(pid) == Some(false)
+}
+
+#[cfg(unix)]
+fn ended_yet(pid: u32) -> Option<bool> {
     // SAFETY: siginfo is a C output struct, zeroed as waitid asks for when nothing has ended.
     let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
     let asked = unsafe {
         libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT)
     };
-    asked == 0 && unsafe { info.si_pid() } != 0
+    (asked == 0).then(|| unsafe { info.si_pid() } != 0)
 }
 
 /// Each of these processes that is still there, with the moment it began in `ps`'s own words.

@@ -220,6 +220,12 @@ pub fn remember_acp_help(path: &Path, help: &str) {
 
 /// `agy acp --help`'s words, stdout and stderr together (agy prints its usage to stderr), within ten seconds.
 fn acp_help(path: &Path) -> Option<String> {
+    acp_help_within(path, Duration::from_secs(10))
+}
+
+/// The time is for all of it: a program can close what it writes to and still not end, and a message waits for this.
+fn acp_help_within(path: &Path, within: Duration) -> Option<String> {
+    let until = Instant::now() + within;
     let mut child = Command::new(path).args(["acp", "--help"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().ok()?;
     let (mut out, mut errs) = (child.stdout.take()?, child.stderr.take()?);
     let (tx, rx) = mpsc::channel();
@@ -229,12 +235,16 @@ fn acp_help(path: &Path) -> Option<String> {
         let _ = errs.read_to_string(&mut b);
         let _ = tx.send(format!("{a}\n{b}"));
     });
-    let said = rx.recv_timeout(Duration::from_secs(10)).ok();
-    if said.is_none() {
-        let _ = child.kill();
+    let said = rx.recv_timeout(within).ok();
+    while said.is_some() && Instant::now() < until {
+        if !matches!(child.try_wait(), Ok(None)) {
+            return said;
+        }
+        std::thread::sleep(Duration::from_millis(5));
     }
+    let _ = child.kill();
     let _ = child.wait();
-    said
+    None
 }
 
 /// Whether this agy runs a turn over `agy acp`: what the last sweep read off this same binary, else asked now.
@@ -795,3 +805,26 @@ mod antigravity_plan_mode_tests;
 #[cfg(test)]
 #[path = "antigravity_plan_paragraph_tests.rs"]
 mod antigravity_plan_paragraph_tests;
+
+#[cfg(all(test, unix))]
+#[test]
+fn acp_help_deadline_also_covers_process_exit() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let path = std::env::temp_dir().join(format!(
+        "locust-agy-help-{}",
+        crate::invariants::unique_nanos()
+    ));
+    std::fs::write(
+        &path,
+        "#!/bin/sh\nprintf '%s\\n' 'Agent Client Protocol'\nexec 1>&- 2>&-\nexec sleep 12\n",
+    ).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    let start = Instant::now();
+    let answer = acp_help_within(&path, Duration::from_secs(1));
+    let elapsed = start.elapsed();
+    std::fs::remove_file(&path).unwrap();
+    assert!(elapsed < Duration::from_secs(8), "help probe took {elapsed:?}");
+    assert!(answer.is_none(), "the probe did not exit within its budget");
+}

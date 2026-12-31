@@ -2360,7 +2360,11 @@ pub fn turn_records(mission: &str) -> Option<TurnRecords> {
     let checkpoints = records.iter().filter(|r| r["recordType"] == "mission.checkpoint").count();
     // An answered approval is a line of its own kind that this reader has no use for. Counted as damage, a turn with one
     // refused every switch to another agent.
-    let damaged = |line: &str| !serde_json::from_str::<Value>(line).is_ok_and(|record| record["recordType"].is_string());
+    // An event the reader cannot place is damage all the same: it may be the only word of a file that was changed.
+    let damaged = |line: &str| !serde_json::from_str::<Value>(line).is_ok_and(|record| match record["recordType"].as_str() {
+        Some("mission.event") => record["event"]["sequence"].is_u64() && record["event"]["type"].is_string(),
+        kind => kind.is_some(),
+    });
     let incomplete = records.len() < lines && text.lines().any(|line| !line.trim().is_empty() && damaged(line));
     Some(TurnRecords { incomplete, path, metadata, events, checkpoints })
 }
@@ -6431,7 +6435,9 @@ impl NativeBackgroundHost {
         let this = meta["startedBy"]["kind"] == "terminal"
             && own.is_none_or(|own| crate::runtime_terminal::session(&rows).as_deref() == Some(own))
             && meta["createdAt"].as_str().and_then(at).is_some_and(|made| since.is_some_and(|since| made >= since))
-            && meta["prompt"].as_str().is_some_and(|prompt| start_of(prompt) == start_of(&run.prompt));
+            && meta["prompt"].as_str().is_some_and(|prompt| start_of(prompt) == start_of(&run.prompt))
+            // The same words asked twice in a minute: that answer is the first one's.
+            && !crate::claude_background::brought_in_by_another(&background_runs_path(&self.store), run, &tip);
         Ok(this.then_some(tip))
     }
 
@@ -6902,4 +6908,31 @@ mod job222_resume_tests{
         assert!(resume_recorded_with(&f.store,request,&|_|false,|_,_,_|panic!("Auto from browser")).is_err());
         assert_eq!(std::fs::read(&path).unwrap(),before);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn a_dropped_event_makes_a_handoff_record_incomplete() {
+    let _store = hooks::no_saved_rules();
+    let store = store().unwrap();
+    let id = "m_dropped_event";
+    let writer = LedgerWriter::create_runtime_with(
+        &store, id, "Update the file", "fixture", "fixture", "codex", &[], None, &json!({}),
+    ).unwrap();
+    drop(writer);
+    let path = find_ledger(id).unwrap();
+    let header: Value = serde_json::from_str(
+        std::fs::read_to_string(&path).unwrap().lines().next().unwrap(),
+    ).unwrap();
+    let broken = json!({
+        "schemaVersion": header["schemaVersion"],
+        "ledgerSequence": 2,
+        "recordType": "mission.event",
+        "event": {"type": "tool.started", "payload": {"itemId": "edit"}},
+    });
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+    writeln!(file, "{broken}").unwrap();
+    let turn = turn_records(id).unwrap();
+    assert!(turn.incomplete, "the reader dropped a tool event from the history");
 }
