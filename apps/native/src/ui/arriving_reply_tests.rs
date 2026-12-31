@@ -16,16 +16,20 @@ struct Pair {
     _hook:native::hooks::Guard,
 }
 
+/// Forty frames in a row with no list on its way. The list comes in two parts, each read on a thread: each is waited for
+/// in the very frame that finds it asked, so it never lands late in the forty and leaves its move unfinished.
 fn settled(rt:&mut rune::Runtime<State>) {
     let until=std::time::Instant::now()+std::time::Duration::from_secs(30);
-    loop {
-        for _ in 0..40 { rt.frame(TICK); }
-        if !rt.state.recents.is_pending() { return; }
+    let mut quiet=0;
+    while quiet<40 {
+        rt.frame(TICK);
+        quiet+=1;
         while rt.state.recents.is_pending() {
             assert!(std::time::Instant::now()<until,"the list did not come");
             std::thread::sleep(std::time::Duration::from_millis(1));
+            quiet=0;
         }
-        rt.woken();
+        if quiet==0 { rt.woken(); }
     }
 }
 
@@ -142,7 +146,9 @@ fn every_element_that_differs_is_named() {
 fn nearly_there(tree:&str)->String {
     static PLACE:std::sync::LazyLock<regex::Regex>=std::sync::LazyLock::new(||
         regex::Regex::new(r"rect: \[([^\]]*)\], target: \[([^\]]*)\]").unwrap());
-    PLACE.replace_all(tree,|found:&regex::Captures| {
+    static MOVING:std::sync::LazyLock<regex::Regex>=std::sync::LazyLock::new(||regex::Regex::new(r"\bmoving: (true|false)").unwrap());
+    // One of the two may be there already, and so no longer be moving.
+    PLACE.replace_all(&MOVING.replace_all(tree,"moving: either"),|found:&regex::Captures| {
         let numbers=|n:usize|found[n].split(',').map(|v|v.trim().parse::<f32>().unwrap()).collect::<Vec<_>>();
         if numbers(1).iter().zip(numbers(2)).all(|(at,to)|(at-to).abs()<1.0) { format!("there: [{}]",&found[2]) } else { found[0].to_owned() }
     }).into_owned()
@@ -151,6 +157,8 @@ fn nearly_there(tree:&str)->String {
 fn only_the_last_pixel_of_a_move_is_waited_for() {
     let at=|x:&str,to:&str|nearly_there(&format!("Element {{ rect: [{x}, 2.0], target: [{to}, 2.0], opacity: 1.0 }}"));
     assert_eq!(at("6.125","6.0"),at("6.0","6.0"));
+    let moving=|x:&str,now:bool|nearly_there(&format!("Element {{ rect: [{x}, 2.0], target: [6.0, 2.0], moving: {now} }}"));
+    assert_eq!(moving("6.125",true),moving("6.0",false),"one is there first");
     assert_ne!(at("8.0","6.0"),at("6.0","6.0"),"still on its way");
     assert_ne!(at("6.0","6.0"),at("6.5","6.5"),"another place");
 }
