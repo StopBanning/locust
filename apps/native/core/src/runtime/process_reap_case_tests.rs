@@ -122,10 +122,11 @@ fn a_stop_ends_a_background_job_in_a_group_of_its_own() {
 
 /// A turn is dropped after a Stop, and the agent ends in the moment between the look at it and the reap.
 #[cfg(unix)]
-#[test]
-fn a_stopped_agent_that_ends_as_it_is_closed_leaves_nothing_running() {
+fn a_stopped_agent_that_ends_as_it_is_closed_leaves_nothing_of(job: &str) {
+    // The agent ignores the polite signal, and so does what it started.
+    let script = format!("trap '' INT; {job} echo $!; exec >&-; while :; do sleep 0.1; done");
     let mut child = spawn(
-        Command::new("/bin/sh").args(["-c", "sleep 60 </dev/null >/dev/null 2>&1 & echo $!; exec >&-; while :; do sleep 0.1; done"]),
+        Command::new("/bin/sh").args(["-c", &script]),
         Stdio::null(),
         Stdio::null(),
     )
@@ -135,6 +136,7 @@ fn a_stopped_agent_that_ends_as_it_is_closed_leaves_nothing_running() {
     let left: u32 = said.trim().parse().unwrap();
     let control = Control::default();
     control.cancel_at(Instant::now() + Duration::from_secs(600));
+    control.interrupt(&child);
     let pid = child.id();
     AFTER_THE_LOOK.with(|slot| {
         *slot.borrow_mut() = Some(Box::new(move || {
@@ -151,7 +153,19 @@ fn a_stopped_agent_that_ends_as_it_is_closed_leaves_nothing_running() {
     if survived {
         unsafe { libc::kill(left as i32, libc::SIGKILL) };
     }
-    assert!(!survived, "what the stopped agent had started went on");
+    assert!(!survived, "what the stopped agent had started went on: {job}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_stopped_agent_that_ends_as_it_is_closed_leaves_nothing_running() {
+    a_stopped_agent_that_ends_as_it_is_closed_leaves_nothing_of("sleep 60 </dev/null >/dev/null 2>&1 &");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_stopped_agent_that_ends_as_it_is_closed_leaves_nothing_in_a_group_of_its_own() {
+    a_stopped_agent_that_ends_as_it_is_closed_leaves_nothing_of("set -m; sleep 60 </dev/null >/dev/null 2>&1 & set +m;");
 }
 
 #[test]

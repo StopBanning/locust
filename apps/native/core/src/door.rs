@@ -359,7 +359,7 @@ pub struct Door {
     /// Sends what apps left waiting: a run's end does it, and that end may have come as the last engine went away.
     send_waiting: Option<Arc<dyn Fn() + Send + Sync>>,
     /// One change of the switches at a time, and whether the saved ones were read.
-    changing: Mutex<bool>,
+    changing: Arc<Mutex<bool>>,
 }
 
 pub(crate) struct VoiceDoor {
@@ -415,7 +415,9 @@ fn save_settings(dir: &Path, settings: &Settings) -> Result<(), String> {
 }
 
 /// noteEditor: an editor opened a session, kept so Settings shows its switch from now on. Not saved means not kept.
-fn note_editor(dir: &Path, settings: &Mutex<Settings>) {
+/// It is one of the door's changes, so it waits for the others: a switch being saved must not put back an older record.
+fn note_editor(dir: &Path, settings: &Mutex<Settings>, changing: &Mutex<bool>) {
+    let _one = changing.lock().unwrap_or_else(|e| e.into_inner());
     let mut held = settings.lock().unwrap_or_else(|e| e.into_inner());
     if held.editor_seen {
         return;
@@ -445,7 +447,8 @@ impl Door {
         }));
         let waiting = Arc::downgrade(&tools);
         let dir = store.root().to_path_buf();
-        let host = Editors { engine: Engine { store, settings: settings.clone(), voice: false }, dir: dir.clone() };
+        let changing = Arc::<Mutex<bool>>::default();
+        let host = Editors { engine: Engine { store, settings: settings.clone(), voice: false }, dir: dir.clone(), changing: changing.clone() };
         let editors = Arc::new(crate::cli_sessions::CliSessions::live(Arc::new(host)));
         let sessions = editors.clone();
         // The editors' `cli/*` names are answered in front of the tools (index.ts), never listed in the bridge.
@@ -453,6 +456,7 @@ impl Door {
             if name.starts_with("cli/") { sessions.call(name, args).to_json() } else { call_live_tools(&tools, name, args).to_json() }
         });
         let mut door = Self::with(dir, exe, settings, call);
+        door.changing = changing;
         door.editors = Some(editors);
         door.send_waiting = Some(Arc::new(move || {
             let Some(tools) = waiting.upgrade() else { return };
@@ -505,7 +509,7 @@ impl Door {
             disposed: AtomicBool::new(false),
             editors: None,
             send_waiting: None,
-            changing: Mutex::new(false),
+            changing: Arc::default(),
         }
     }
 
@@ -756,7 +760,7 @@ impl Door {
 
     /// An editor opened a session here (`noteEditor`).
     pub fn note_editor(&self) -> State {
-        note_editor(&self.dir, &self.settings);
+        note_editor(&self.dir, &self.settings, &self.changing);
         self.state(None)
     }
 
@@ -1335,6 +1339,7 @@ impl Locust for Engine {
 struct Editors {
     engine: Engine,
     dir: PathBuf,
+    changing: Arc<Mutex<bool>>,
 }
 
 /// The turn a run id names.
@@ -1447,7 +1452,7 @@ impl crate::cli_sessions::CliHost for Editors {
     }
 
     fn opened(&self) {
-        note_editor(&self.dir, &self.engine.settings);
+        note_editor(&self.dir, &self.engine.settings, &self.changing);
     }
 
     /// `locust status`: the newest turns in the open folder's records, each with its teammate and whether it runs or

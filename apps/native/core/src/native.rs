@@ -2365,7 +2365,9 @@ pub fn turn_records(mission: &str) -> Option<TurnRecords> {
         Some("mission.event") => crate::ledger::decode_value(record.clone()).is_some(),
         kind => kind.is_some(),
     });
-    let incomplete = records.len() < lines && text.lines().any(|line| !line.trim().is_empty() && damaged(line));
+    // The reader also leaves out a line that is too long for it, and a last one whose end was never written.
+    let incomplete = records.len() < lines && (!text.ends_with('\n')
+        || text.lines().any(|line| !line.trim().is_empty() && (line.len() > ledger::MAX_LINE || damaged(line))));
     Some(TurnRecords { incomplete, path, metadata, events, checkpoints })
 }
 

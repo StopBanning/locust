@@ -336,7 +336,16 @@ impl Control {
             return;
         }
         kill(pid);
+        Self::end_outside(state);
+    }
+
+    /// Ends what Stop saw outside the agent's own group, each only while its number still names the same process.
+    #[cfg(unix)]
+    fn end_outside(state: &mut ControlState) {
         let outside = std::mem::take(&mut state.outside);
+        if outside.is_empty() {
+            return;
+        }
         let numbers: Vec<u32> = outside.iter().map(|(child, _)| *child).collect();
         for left in started_at(&numbers) {
             if outside.contains(&left) {
@@ -416,17 +425,20 @@ impl Control {
         let running = !state.closed && still_runs(child.id());
         #[cfg(not(unix))]
         let running = false;
-        #[cfg(all(test, unix))]
-        if let Some(hook) = AFTER_THE_LOOK.with(|slot| slot.borrow_mut().take()) {
-            hook();
-        }
         #[cfg(unix)]
         if !running {
             Self::end_left_behind(&mut state, child.id());
         }
+        #[cfg(all(test, unix))]
+        if let Some(hook) = AFTER_THE_LOOK.with(|slot| slot.borrow_mut().take()) {
+            hook();
+        }
         // Drop can also be the only reaper. Signal only while the PID still belongs to this child.
         if running || (!state.closed && !Self::no_longer_owned(&child.try_wait())) {
             signal(child);
+            // An agent that has just ended no longer leads to what it started in a group of its own: Stop wrote those down.
+            #[cfg(unix)]
+            Self::end_outside(&mut state);
         }
         self.close(&mut state);
         // No watchdog or foreground signal can now race a potentially blocking wait.

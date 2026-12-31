@@ -97,6 +97,22 @@ fn a_door_turned_off_while_it_is_being_opened_stays_off() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// An editor's first session is written down in the same file as the switches: not while one of them is being changed.
+#[test]
+fn an_editors_first_session_waits_for_a_switch_that_is_being_saved() {
+    let dir = temp("editor-waits");
+    let door = Arc::new(echo_door(&dir));
+    let one = door.changing.lock().unwrap();
+    let opened = door.clone();
+    let (done, noted) = std::sync::mpsc::channel();
+    let opened = std::thread::spawn(move || { let _ = done.send(opened.note_editor().settings.editor_seen); });
+    assert!(noted.recv_timeout(Duration::from_millis(300)).is_err(), "it did not wait");
+    drop(one);
+    assert!(noted.recv_timeout(crate::load_waits::UNDER_LOAD).unwrap());
+    opened.join().unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn a_door_reads_what_was_saved_once_before_its_first_change() {
     let dir = temp("load-once");
