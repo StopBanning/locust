@@ -3752,7 +3752,9 @@ impl Session {
         let mut running = false;
         if let Some(reader) = self.readers.last_mut() {
             running = reader.transcript.running
-                && (self.assume_live || (fresh(reader.tail.modified, SystemTime::now()) && !crate::native::orphaned(&reader.id)));
+                && (self.assume_live || (fresh(reader.tail.modified, SystemTime::now()) && !crate::native::orphaned(&reader.id))
+                    || (reader.transcript.metadata.as_ref().is_some_and(|m| m.codex_cloud)
+                        && crate::native::codex_cloud_turn::followed_now().contains(&reader.id)));
             if running {
                 let label = if crate::start_timing::reading_folder(&reader.tail.path) {
                     Some(crate::start_timing::start_phase_label(Some(crate::start_timing::Phase::ReadingFolder), ""))
