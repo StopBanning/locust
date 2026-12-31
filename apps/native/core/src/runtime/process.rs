@@ -313,7 +313,13 @@ impl Control {
     pub fn try_wait(&self, child: &mut OwnedChild) -> io::Result<Option<ExitStatus>> {
         let mut state = crate::invariants::lock(&self.state);
         #[cfg(unix)]
-        Self::end_left_behind(&mut state, child.id());
+        {
+            // It may end between this look and the reap below: then what it leaves behind would be out of reach.
+            if !state.closed && state.deadline.is_some() && still_runs(child.id()) {
+                return Ok(None);
+            }
+            Self::end_left_behind(&mut state, child.id());
+        }
         let status = child.try_wait();
         if Self::no_longer_owned(&status) {
             self.close(&mut state);
@@ -330,7 +336,16 @@ impl Control {
             return;
         }
         kill(pid);
+        Self::end_outside(state);
+    }
+
+    /// Ends what Stop saw outside the agent's own group, each only while its number still names the same process.
+    #[cfg(unix)]
+    fn end_outside(state: &mut ControlState) {
         let outside = std::mem::take(&mut state.outside);
+        if outside.is_empty() {
+            return;
+        }
         let numbers: Vec<u32> = outside.iter().map(|(child, _)| *child).collect();
         for left in started_at(&numbers) {
             if outside.contains(&left) {
@@ -404,11 +419,26 @@ impl Control {
 
     fn close_and_reap_with(&self, child: &mut OwnedChild, signal: impl FnOnce(&mut OwnedChild)) {
         let mut state = crate::invariants::lock(&self.state);
+        // One look decides. It may end right after it: its number is still its own until it is reaped below, so the signal
+        // reaches what it leaves behind.
         #[cfg(unix)]
-        Self::end_left_behind(&mut state, child.id());
+        let running = !state.closed && still_runs(child.id());
+        #[cfg(not(unix))]
+        let running = false;
+        #[cfg(unix)]
+        if !running {
+            Self::end_left_behind(&mut state, child.id());
+        }
+        #[cfg(all(test, unix))]
+        if let Some(hook) = AFTER_THE_LOOK.with(|slot| slot.borrow_mut().take()) {
+            hook();
+        }
         // Drop can also be the only reaper. Signal only while the PID still belongs to this child.
-        if !state.closed && !Self::no_longer_owned(&child.try_wait()) {
+        if running || (!state.closed && !Self::no_longer_owned(&child.try_wait())) {
             signal(child);
+            // An agent that has just ended no longer leads to what it started in a group of its own: Stop wrote those down.
+            #[cfg(unix)]
+            Self::end_outside(&mut state);
         }
         self.close(&mut state);
         // No watchdog or foreground signal can now race a potentially blocking wait.
@@ -1213,12 +1243,29 @@ fn read_descendants_outside_group(root: u32) -> Vec<u32> {
 /// be given to another process before the caller has signaled its group.
 #[cfg(unix)]
 fn ended_unreaped(pid: u32) -> bool {
+    ended_yet(pid) == Some(true)
+}
+
+/// Whether an owned child is certainly running. One somebody else reaped is no child of ours any more: the caller's own
+/// wait has to say so.
+#[cfg(unix)]
+fn still_runs(pid: u32) -> bool {
+    ended_yet(pid) == Some(false)
+}
+
+#[cfg(all(test, unix))]
+thread_local! {
+    static AFTER_THE_LOOK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(unix)]
+fn ended_yet(pid: u32) -> Option<bool> {
     // SAFETY: siginfo is a C output struct, zeroed as waitid asks for when nothing has ended.
     let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
     let asked = unsafe {
         libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT)
     };
-    asked == 0 && unsafe { info.si_pid() } != 0
+    (asked == 0).then(|| unsafe { info.si_pid() } != 0)
 }
 
 /// Each of these processes that is still there, with the moment it began in `ps`'s own words.

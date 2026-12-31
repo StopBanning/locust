@@ -57,6 +57,12 @@ impl Drawn {
 /// The thread of one stopped turn on `runtime`, in the folder `root`; `pressed` when the person pressed its Stop here;
 /// `last_at` the turn's last event. Only the card's own words, top to bottom.
 fn stopped_thread(items: Vec<ledger::Item>, runtime: &str, root: Option<&str>, pressed: bool, last_at: Option<String>) -> Drawn {
+    stopped_thread_of(items, runtime, root, pressed, last_at, Vec::new())
+}
+
+/// The same with what is kept of the turn itself.
+fn stopped_thread_of(items: Vec<ledger::Item>, runtime: &str, root: Option<&str>, pressed: bool, last_at: Option<String>,
+    turn_metas: Vec<ledger::Metadata>) -> Drawn {
     let mut s = State::default();
     s.ledger = Some(LedgerPane {
         cold_tip: None,
@@ -67,6 +73,7 @@ fn stopped_thread(items: Vec<ledger::Item>, runtime: &str, root: Option<&str>, p
         snapshot: ledger::Snapshot {
             tip: "m1".into(),
             timings: vec![TurnTiming { before_item: 0, first_at: last_at.clone(), last_at }],
+            turn_metas,
             ..Default::default()
         },
         due: 0.0, loading: false, after_tip: None, after_tip_deadline: None, backoff: 0.0,
@@ -109,6 +116,17 @@ fn does_not_for_a_run_stopped_by_anything_else() {
     assert!(!card.all().contains("You stopped"), "{:?}", card.words);
 }
 
+/// The card reads from the turn's own record that it worked in Codex Cloud, which tells no steps.
+#[test]
+fn a_stopped_cloud_turn_says_what_is_not_known() {
+    for codex_cloud in [true, false] {
+        let turn = ledger::Metadata { mission_id: "m1".into(), runtime: "codex".into(), codex_cloud, ..Default::default() };
+        let card = stopped_thread_of(turn_items(&[]), "codex", None, true, None, vec![turn]);
+        assert_eq!(card.count(locust_core::cancellation::IN_CODEX_CLOUD), usize::from(codex_cloud), "{:?}", card.words);
+        assert_eq!(card.count(locust_core::cancellation::BEFORE_ANY_TOOL), usize::from(!codex_cloud), "{:?}", card.words);
+    }
+}
+
 #[test]
 fn a_turn_with_no_recorded_time_says_no_time() {
     let card = stopped_thread(turn_items(&tool_ran("r", "README.md")), "codex", None, true, None);
@@ -128,6 +146,8 @@ fn counts_plan_states_even_when_unrelated_tools_and_disk_observations_settled() 
     rows.extend(tool_ran("disk", "started.txt"));
     let card = stopped_thread(turn_items(&rows), "opencode", Some("C:/work/project"), true, None);
     assert!(card.words.iter().any(|w| w == "1 finished · 1 cut off · 2 never started (4 steps)"), "{:?}", card.words);
+    // CancellationCard.tsx:144: the plan's line counts the steps that never started; no second row says it again.
+    assert!(card.row_of("Never started").is_none(), "{:?}", card.words);
 }
 
 // case: uses the latest plan and never treats extra tool calls as completed plan steps
@@ -157,6 +177,8 @@ fn shows_a_fully_finished_plan_even_without_tool_calls() {
 fn does_not_invent_a_plan_for_a_stopped_command_without_one() {
     let card = stopped_thread(turn_items(&tool_ran("command", "pnpm test")), "opencode", Some("C:/work/project"), true, None);
     assert!(card.row_of("Plan").is_none(), "{:?}", card.words);
+    // Nothing was planned, so no planned step never started (CancellationCard.tsx:144).
+    assert!(card.row_of("Never started").is_none(), "{:?}", card.words);
     assert!(card.row_of("Finished").is_some_and(|r| r.contains("pnpm test")), "{:?}", card.words);
 }
 

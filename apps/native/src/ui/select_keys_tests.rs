@@ -202,6 +202,11 @@ fn draws_a_disabled_control_as_a_disabled_combobox() {
     assert!(!combo.focusable, "a disabled select takes no focus");
     assert!(combo.inert || !combo.focusable);
     assert!(all.iter().any(|e| e.text.as_deref() == Some("4 hours")), "it still says its value");
+    // Taking no focus is not the same as being said to be disabled: a screen reader that reaches it by reading the
+    // window has to hear that it cannot be changed, as Electron's disabled combobox says.
+    let tree = rt.accessibility_tree();
+    let (_, node) = tree.nodes.iter().find(|(_, n)| n.role() == rune::accesskit::Role::ComboBox).expect("the combobox is in the accessibility tree");
+    assert!(node.is_disabled(), "the disabled select is announced as disabled");
 }
 
 // ---- 1-9 in an open menu (menuDigit.test.ts), on the Permission mode menu ---------------------------------------

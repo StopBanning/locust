@@ -881,7 +881,7 @@ pub(crate) fn codex_account_quota_meter(event: &Value) -> bool {
         && event["payload"]["evidence"]["runtimeEventType"] == "account/rateLimits/updated"
 }
 
-fn decode_value(mut value: Value) -> Option<Record> {
+pub(crate) fn decode_value(mut value: Value) -> Option<Record> {
     let version = value.get("schemaVersion")?.as_u64()?;
     if !(1..=28).contains(&version) {
         return None;

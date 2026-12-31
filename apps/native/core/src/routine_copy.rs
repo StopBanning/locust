@@ -254,6 +254,17 @@ fn moved_out_of_sight(copy: &Path, dir: &Path, inside: bool, gone: &std::collect
     Ok(())
 }
 
+/// Whether two spellings find one file.
+fn same_file(one: &Path, other: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        matches!((fs::metadata(one), fs::metadata(other)), (Ok(a), Ok(b)) if (a.dev(), a.ino()) == (b.dev(), b.ino()))
+    }
+    #[cfg(not(unix))]
+    matches!((one.canonicalize(), other.canonicalize()), (Ok(a), Ok(b)) if a == b)
+}
+
 /// Which of a copy's changes the person has since made differently in the folder.
 pub(crate) fn changed_by_the_person(before: &BTreeMap<String, String>, changes: &CopyChanges, copy: &Path, place: &dyn Fn(&str) -> Result<PathBuf, String>) -> Result<Vec<String>, String> {
     let mut yours = Vec::new();
@@ -270,7 +281,13 @@ pub(crate) fn changed_by_the_person(before: &BTreeMap<String, String>, changes: 
         }
         // A new spelling of a file that goes finds that file, on a drive that reads capitals and small letters alike.
         // The old spelling is asked about by itself.
-        let respelled = !before.contains_key(path) && changes.deleted.iter().any(|gone| gone.to_lowercase() == path.to_lowercase());
+        // Where a drive keeps the two apart, what stands under the new spelling is the person's own file.
+        let mut respelled = false;
+        if !before.contains_key(path) {
+            for gone in changes.deleted.iter().filter(|gone| gone.to_lowercase() == path.to_lowercase()) {
+                respelled |= same_file(&place(gone)?, &mine);
+            }
+        }
         if !respelled {
             yours.push(path.clone());
         }
@@ -973,6 +990,22 @@ pub(crate) mod tests {
         fs::write(copy.join("a.md"), "b\n").unwrap();
         assert!(matches!(copies.keep("rt_abc").unwrap(), BringIn::Brought(_)));
         assert!(fs::read_dir(&root.0).unwrap().flatten().any(|e| fs::read_to_string(e.path().join("0")).is_ok_and(|t| t == "the only copy\n")));
+    }
+
+    #[test]
+    fn a_case_only_rename_does_not_overwrite_a_distinct_new_file() {
+        let (folder, _root, copies, copy) = one_file("report.txt", "routine input");
+        if folder.0.join("Report.txt").exists() {
+            return;
+        }
+        fs::rename(copy.join("report.txt"), copy.join("Report.txt")).unwrap();
+        let yours = folder.0.join("Report.txt");
+        fs::write(&yours, "the person's new report").unwrap();
+        let receipt = copies.source_receipt("rt_abc").unwrap();
+        let outcome = copies.keep_staged("rt_abc", &receipt).unwrap();
+        assert_eq!(fs::read_to_string(yours).unwrap(), "the person's new report");
+        assert_eq!(outcome, BringIn::YourChanges(vec!["Report.txt".into()]));
+        assert!(folder.0.join("report.txt").exists());
     }
 
     #[test]

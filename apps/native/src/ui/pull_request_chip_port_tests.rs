@@ -404,3 +404,29 @@ fn job226_expired_browser_watch_backlog_refuses_the_next_real_request_at_16() {
         "the registered action must refuse a full backlog before waking the window");
     assert_eq!(queued,16);
 }
+
+/// Watching a pull request keeps the folder it was watched in, so the next start reads its news there; stopping lets it go.
+#[test]
+fn a_watched_pull_request_keeps_its_folder_across_a_restart_until_it_is_unwatched(){
+    let root=std::env::temp_dir().join(format!("locust-pr-kept-{}",locust_core::invariants::unique_nanos()));
+    let folder=root.join("work");std::fs::create_dir_all(&folder).unwrap();
+    let folder=folder.canonicalize().unwrap();
+    let store=locust_core::store::Store::with_codex(root.join("native"),root.join("electron"),vec![]).unwrap();
+    let restarted=|store:&locust_core::store::Store|{
+        let mut s=Box::new(State::default());
+        s.data=Some(store.clone());
+        load_watched_if_needed(&mut s);
+        s
+    };
+    let mut s=restarted(&store);
+    set_watched(&mut s,&folder,URL,true).unwrap();
+    let again=restarted(&store);
+    assert_eq!(again.pr.watched_urls,[URL]);
+    assert_eq!(again.pr.watch_target.lock().unwrap().folders.get(URL),Some(&folder),"the watch is read in the folder it was watched in");
+    assert!(again.pr.watch.watching(URL));
+    set_watched(&mut s,&folder,URL,false).unwrap();
+    let again=restarted(&store);
+    assert!(again.pr.watched_urls.is_empty(),"an unwatched pull request is not watched after a restart");
+    assert!(again.pr.watch_target.lock().unwrap().folders.get(URL).is_none());
+    let _=std::fs::remove_dir_all(root);
+}

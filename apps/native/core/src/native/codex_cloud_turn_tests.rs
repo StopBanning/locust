@@ -520,3 +520,58 @@ fn a_chat_whose_task_is_not_known_does_not_begin_another() {
     over(&id);
     assert_eq!(said_words(&rig.events(&id)), ["Done"]);
 }
+
+/// A task whose folder was away as Locust started is kept for the next start. Nobody follows it meanwhile, and the chat
+/// once said it was still working for as long as Locust was open.
+#[test]
+fn a_task_that_could_not_be_gone_back_to_is_not_shown_at_work() {
+    let rig = Rig::new();
+    rig.codex("exit 9", "\r\n› Look at it\r\n\r\n• Last words\r\n\r\n  Worked for 1m 2s\r\n");
+    let id = left_by_another(&rig, Some(THREAD), None, "Look at it");
+    assert_eq!(followed_now(), [id.clone()], "the engine has not come to it yet");
+    let (work, away) = (rig.root.join("work"), rig.root.join("away"));
+    fs::rename(&work, &away).unwrap();
+    rejoin_all(&rig.store());
+    assert_eq!(followed(&rig.store()).unwrap(), [id.clone()], "kept for the next start");
+    assert!(followed_now().is_empty());
+    assert!(!list_recent(10, true).unwrap().summaries.into_iter().find(|s| s.mission_id == id).unwrap().running);
+    fs::rename(&away, &work).unwrap();
+    rejoin_all(&rig.store());
+    over(&id);
+    assert_eq!(said_words(&rig.events(&id)), ["Last words"]);
+    assert!(followed(&rig.store()).unwrap().is_empty() && unreached(&rig.store()).is_empty());
+}
+
+/// One Locust could not go back to, and that is not here any more at the next start, leaves nothing behind: its id kept
+/// as unreached would grow the list for good.
+#[test]
+fn a_task_no_longer_followed_is_not_kept_as_unreached() {
+    let rig = Rig::new();
+    let store = rig.store();
+    let two = |gone: &str, kept: &str| (vec![gone.to_owned(), kept.to_owned()], vec![gone.to_owned(), kept.to_owned()]);
+    change_both(&store, |held, lost| (*held, *lost) = two("mission_gone", "mission_kept")).unwrap();
+    assert_eq!(unreached(&store), ["mission_gone", "mission_kept"]);
+    change_followed(&store, |held| held.retain(|id| id != "mission_gone")).unwrap();
+    assert_eq!(followed(&store).unwrap(), ["mission_kept"]);
+    assert_eq!(unreached(&store), ["mission_kept"]);
+}
+
+/// What another app sent into a chat at work waits for its turn to end, a cloud task's too.
+#[test]
+fn what_an_app_queued_goes_on_when_a_cloud_task_ends() {
+    let rig = Rig::new();
+    rig.codex("exit 9", "\r\n› Look at it\r\n\r\n• Last words\r\n\r\n  Worked for 1m 2s\r\n");
+    left(&rig, "mission_queued", Some(THREAD));
+    let (told, heard) = std::sync::mpsc::channel();
+    let told = Mutex::new(told);
+    crate::app_queue::set_drain(Arc::new(move |mission: &str| {
+        let _ = crate::invariants::lock(&told).send((mission.to_owned(), owns(mission)));
+    }));
+    rejoin_all(&rig.store());
+    // Every turn that ends in this process tells it.
+    let at_work = loop {
+        let (mission, at_work) = heard.recv_timeout(crate::load_waits::UNDER_LOAD).expect("the queue was never told");
+        if mission == "mission_queued" { break at_work; }
+    };
+    assert!(!at_work, "told only once the turn has let go of its conversation");
+}

@@ -248,6 +248,36 @@ fn coming_back_to_locust_asks_the_agents_that_were_not_ready_and_only_those() {
     assert_eq!(*asked.lock().unwrap(), vec!["antigravity".to_owned()]);
 }
 
+// The question was put while it was signed out, and answered only after a turn of it had gone through.
+#[test]
+fn an_answer_from_before_an_agents_turn_went_through_does_not_sign_it_out_again() {
+    use std::sync::{Arc, Mutex};
+    let mut rt = window(vec![agent("claude", "Claude Code", Auth::Unauthenticated, Probe::AuthRequired)]);
+    let (wake, woke) = std::sync::mpsc::channel();
+    let (answer, held) = std::sync::mpsc::channel::<()>();
+    let held = Mutex::new(held);
+    rt.update(|s, _| {
+        s.settings_panel.agents_gave_up = true;
+        s.agents_install.set_waker(Arc::new(move || { let _ = wake.send(()); }));
+    });
+    use_ask_alone(Arc::new(move |_, _| {
+        let _ = held.lock().unwrap().recv();
+        Some(agent("claude", "Claude Code", Auth::Unauthenticated, Probe::AuthRequired))
+    }));
+    let now = std::time::Instant::now();
+    rt.update(|s, _| window_focused(s, now));
+    rt.update(|s, _| { completed_turn(s, "claude", "claude", false); });
+    assert!(is_connected(&rt.state, "claude"));
+    answer.send(()).unwrap();
+    land_asked_alone(&mut rt, &woke, 1);
+    assert!(is_connected(&rt.state, "claude"), "{}", words(&rt));
+    // Asked anew, and signed out since: that answer counts.
+    use_ask_alone(Arc::new(|_, _| Some(agent("claude", "Claude Code", Auth::Unauthenticated, Probe::AuthRequired))));
+    rt.update(|s, _| { ask_alone(s, vec!["claude".into()], std::time::Duration::ZERO); });
+    land_asked_alone(&mut rt, &woke, 1);
+    assert!(!is_connected(&rt.state, "claude"));
+}
+
 #[test]
 fn antigravity_signing_in_again_says_the_steps_inside_its_window() {
     let mut rt = window(vec![agent("antigravity", "Antigravity", Auth::Authenticated, Probe::Ready)]);

@@ -162,13 +162,32 @@ impl ScoutDeps for MockDeps {
         Ok(self.0.lock().unwrap().waiting.clone())
     }
     fn failed_turn(&self, mission_id: &str) -> Result<Option<FailedTurn>, String> {
-        if mission_id.starts_with("failed_") {
+        if mission_id.starts_with("failed_own_") {
+            let scout_id = self.0.lock().unwrap().made;
+            Ok(Some(FailedTurn {
+                mission_id: mission_id.to_owned(),
+                teammate_id: Some(format!("tm_scout_{scout_id}")),
+                name: Some("Scout".into()),
+                asked: "Look".into(),
+                why: Some("The model is overloaded.".into()),
+            }))
+        } else if mission_id.starts_with("failed_") {
             Ok(Some(FailedTurn {
                 mission_id: mission_id.to_owned(),
                 teammate_id: Some("tm_wren".into()),
                 name: Some("Wren".into()),
                 asked: "Fix the save".into(),
                 why: Some("The model is overloaded.".into()),
+            }))
+        } else if let Some(AnswerResult::Failed(why)) =
+            self.0.lock().unwrap().answers.get(mission_id)
+        {
+            Ok(Some(FailedTurn {
+                mission_id: mission_id.to_owned(),
+                teammate_id: None,
+                name: Some("Scout".into()),
+                asked: "Look".into(),
+                why: Some(why.clone()),
             }))
         } else {
             Ok(None)
@@ -546,13 +565,15 @@ fn looks_anyway_after_half_an_hour_so_a_long_run_never_silences_it() {
     h.set_github(vec![pr_failing()], vec![]);
     h.set_person(true);
     h.tick_timer();
-    for _ in 0..31 {
-        if !h.asked().is_empty() {
-            break;
-        }
-        assert!(h.asked().is_empty());
+    assert!(h.asked().is_empty());
+    for minute in 1..30 {
         h.tick(60_000);
+        assert!(
+            h.asked().is_empty(),
+            "Scout looked after only {minute} minutes while the person was busy"
+        );
     }
+    h.tick(60_000);
     assert_eq!(h.asked().len(), 1);
     assert_eq!(SCOUT_WAIT_MOST_MS, 30 * 60_000);
 }
@@ -1302,6 +1323,25 @@ fn hears_teammates_failed_turn_and_tells_on_next_look_never_its_own_looks() {
         .map(|c| c.fact.said)
         .collect();
     assert_eq!(saids, vec!["Wren's turn failed: The model is overloaded."]);
+
+    // A failed Scout look (in look_ids) and a failed turn owned by Scout's own teammate_id
+    // must never be raised as failure cards on the next look.
+    h.st.lock().unwrap().answers.insert(
+        "look_1".into(),
+        AnswerResult::Failed("Scout's model did not answer.".into()),
+    );
+    h.scout.on_run_ended("look_1");
+    h.scout.on_run_ended("look_1");
+    h.scout.on_run_ended("failed_own_1");
+    h.scout.look();
+    let saids_after: Vec<_> = h
+        .scout
+        .state()
+        .cards
+        .into_iter()
+        .map(|c| c.fact.said)
+        .collect();
+    assert_eq!(saids_after, vec!["Wren's turn failed: The model is overloaded."]);
 }
 
 // apps/desktop/src/main/scout-keeps-watch.test.ts:221

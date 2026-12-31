@@ -254,6 +254,20 @@ fn chat_type_menu_offers_codex_cloud_and_choosing_it_opens_panel_without_org_env
     assert!(words(&rt).contains("Chat mode: Direct"));
 }
 
+/// A task sent from Home is nobody's: not the teammate's whose conversation was left open behind it.
+#[test]
+fn a_task_sent_from_home_is_not_kept_under_the_conversation_behind_it() {
+    let (_world, mut rt) = window(SendSpec::default());
+    rt.update(|s, _| {
+        s.selected = 0;
+        crate::pages::show_without_draft(s, crate::pages::Page::Conversation);
+        assert_eq!(owner(s).as_deref(), Some("tm_codex"));
+        crate::pages::show_without_draft(s, crate::pages::Page::Home);
+        s.selected = 0;
+        assert_eq!(owner(s), None);
+    });
+}
+
 /// Cloud is picked before Codex has said which version it is, so no list opens. An older one only starts a task: once it
 /// has answered, the list opens, and only while Cloud is still picked.
 #[test]

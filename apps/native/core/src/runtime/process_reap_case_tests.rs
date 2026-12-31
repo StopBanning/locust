@@ -47,6 +47,25 @@ fn closing_a_previously_reaped_child_does_not_signal_its_group() {
     assert!(crate::invariants::lock(&control.state).closed);
 }
 
+/// Asked to stop, a child is reaped only once it is seen to have ended. One that is no child of ours any more has to be
+/// said to be so, or a stopped turn would wait for it for ever.
+#[test]
+fn a_stopped_child_reaped_by_somebody_else_is_not_waited_for() {
+    let mut child = spawn(Command::new("sh").args(["-c", "read -r _ || :"]), Stdio::piped(), Stdio::null()).unwrap();
+    let control = Control::default();
+    control.cancel_at(Instant::now() + Duration::from_secs(600));
+    assert!(control.try_wait(&mut child).unwrap().is_none(), "it still runs");
+    drop(child.stdin.take());
+    let mut status = 0;
+    assert_eq!(unsafe { libc::waitpid(child.id() as i32, &mut status, 0) }, child.id() as i32);
+    assert!(control.try_wait(&mut child).is_err());
+    assert!(crate::invariants::lock(&control.state).closed);
+}
+
+/// A command in a process group of its own. Not `set -m`: without a terminal, Linux's sh leaves the job in the shell's group.
+#[cfg(unix)]
+const OF_ITS_OWN: &str = "perl -e 'setpgrp(0, 0); exec \"sleep\", \"60\"'";
+
 /// A Stop as the drivers make it: the watchdog on, the grace time set, the polite signal, then the poll that reaps.
 /// `job` is how the shell starts the command it leaves behind; the shell itself obeys the signal at once.
 fn a_stop_leaves_nothing_of(job: &str) {
@@ -68,6 +87,9 @@ fn a_stop_leaves_nothing_of(job: &str) {
         left = std::fs::read_to_string(&file).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
         left > 1
     });
+    if job.contains("setpgrp") {
+        wait_for("the job to be in a group of its own", || unsafe { libc::getpgid(left as i32) } == left as i32);
+    }
     // A grace time no test run reaches: only the reap can end what is left.
     control.cancel_at(Instant::now() + Duration::from_secs(600));
     control.interrupt(&child);
@@ -102,7 +124,60 @@ fn a_stop_ends_a_background_job_that_ignores_the_polite_signal() {
 
 #[test]
 fn a_stop_ends_a_background_job_in_a_group_of_its_own() {
-    a_stop_leaves_nothing_of("set -m; (trap '' INT; exec sleep 60) </dev/null >/dev/null 2>&1 & set +m;");
+    a_stop_leaves_nothing_of(&format!("(trap '' INT; exec {OF_ITS_OWN}) </dev/null >/dev/null 2>&1 &"));
+}
+
+/// A turn is dropped after a Stop, and the agent ends in the moment between the look at it and the reap.
+#[cfg(unix)]
+fn a_stopped_agent_that_ends_as_it_is_closed_leaves_nothing_of(job: &str) {
+    // The agent ignores the polite signal, and so does what it started.
+    let script = format!("trap '' INT; {job} echo $!; exec >&-; while :; do sleep 0.1; done");
+    let mut child = spawn(
+        Command::new("/bin/sh").args(["-c", &script]),
+        Stdio::null(),
+        Stdio::null(),
+    )
+    .unwrap();
+    let mut said = String::new();
+    child.stdout.take().unwrap().read_to_string(&mut said).unwrap();
+    let left: u32 = said.trim().parse().unwrap();
+    let control = Control::default();
+    control.cancel_at(Instant::now() + Duration::from_secs(600));
+    let pid = child.id();
+    if job.contains("setpgrp") {
+        crate::load_waits::wait_for("the job to be in a group of its own", || unsafe { libc::getpgid(left as i32) } == left as i32);
+    }
+    control.interrupt(&child);
+    AFTER_THE_LOOK.with(|slot| {
+        *slot.borrow_mut() = Some(Box::new(move || {
+            unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+            crate::load_waits::wait_for("the agent to end", || ended_unreaped(pid));
+        }));
+    });
+    control.close_and_reap(&mut child);
+    let gone_by = Instant::now() + Duration::from_secs(5);
+    while !started_at(&[left]).is_empty() && Instant::now() < gone_by {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let survived = !started_at(&[left]).is_empty();
+    if survived {
+        unsafe { libc::kill(left as i32, libc::SIGKILL) };
+    }
+    assert!(!survived, "what the stopped agent had started went on: {job}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_stopped_agent_that_ends_as_it_is_closed_leaves_nothing_running() {
+    a_stopped_agent_that_ends_as_it_is_closed_leaves_nothing_of("sleep 60 </dev/null >/dev/null 2>&1 &");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_stopped_agent_that_ends_as_it_is_closed_leaves_nothing_in_a_group_of_its_own() {
+    a_stopped_agent_that_ends_as_it_is_closed_leaves_nothing_of(
+        &format!("{OF_ITS_OWN} </dev/null >/dev/null 2>&1 &"),
+    );
 }
 
 #[test]

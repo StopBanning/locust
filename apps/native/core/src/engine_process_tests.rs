@@ -347,7 +347,7 @@ fn door_call(connection: &Path, body: &str) -> String {
 #[cfg(unix)]
 #[test]
 fn the_engine_serves_the_door_its_turns_are_the_engines_and_no_app_answers_a_card() {
-    // Plan E4. The engine keeps one door per process (a static), so this is the only test that opens it.
+    // Plan E4. The engine keeps one door per data folder.
     let t = Temp::new();
     let store = t.store();
     let work = t.0.join("work").to_string_lossy().into_owned();
@@ -396,6 +396,21 @@ fn the_engine_serves_the_door_its_turns_are_the_engines_and_no_app_answers_a_car
     assert_eq!(saved["enabled"], false);
 }
 
+/// An engine that was started again may hear the person's choice before it is told to open its door.
+#[cfg(unix)]
+#[test]
+fn a_door_choice_made_before_the_engine_read_the_saved_ones_keeps_the_others() {
+    let t = Temp::new();
+    let store = t.store();
+    std::fs::create_dir_all(store.root()).unwrap();
+    std::fs::write(store.root().join(crate::door::SETTINGS_FILE), r#"{"enabled":false,"conversations":true}"#).unwrap();
+    let _hook = native::hooks::install(store.clone(), None);
+    let server = Server::start(store.root()).unwrap();
+    let window = Client::new(server.socket().to_path_buf());
+    let state = window.door(DoorChange::OwnMode(true)).unwrap();
+    assert!(state.settings.own_mode && state.settings.conversations, "the other switches stay as they were saved");
+}
+
 // The separate process uses a Unix socket; Windows runs its one local owner.
 #[cfg(unix)]
 #[test]
@@ -424,6 +439,62 @@ fn a_client_starts_the_engine_again_once_when_it_finds_it_gone_and_says_so() {
     drop(running.lock().unwrap().take());
     assert_eq!(window.stop("mission_none").unwrap_err(), "Locust's engine is not running.");
     assert_eq!(starts.load(Ordering::Relaxed), 1);
+}
+
+/// The door for other apps is opened at the window's word. An engine started in a stopped one's place never heard it, and
+/// other apps found nobody until Locust was opened again.
+#[cfg(unix)]
+#[test]
+fn an_engine_started_again_is_asked_to_open_the_door_the_last_one_had_open() {
+    use std::io::{BufRead, Write};
+    use std::os::unix::net::UnixListener;
+    // Each stand-in answers what it is asked and tells what that was; the first is gone after one answer.
+    fn serve(listener: UnixListener, once: bool, asked: std::sync::mpsc::Sender<Value>) {
+        for stream in listener.incoming().flatten() {
+            let asked = asked.clone();
+            let answer = move || {
+                let mut incoming = std::io::BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                while incoming.read_line(&mut line).is_ok_and(|read| read > 0) {
+                    let _ = (&stream).write_all(b"{\"ok\":{}}\n");
+                    let _ = asked.send(serde_json::from_str(&line).unwrap());
+                    line.clear();
+                    if once { break; }
+                }
+            };
+            if once { return answer(); }
+            std::thread::spawn(answer);
+        }
+    }
+    let t = Temp::new();
+    let dir = t.0.join("native");
+    std::fs::create_dir_all(&dir).unwrap();
+    let socket = dir.join(SOCKET);
+    let (told, asked) = std::sync::mpsc::channel();
+    let first = UnixListener::bind(&socket).unwrap();
+    let to = told.clone();
+    let first = std::thread::spawn(move || serve(first, true, to));
+    let at = socket.clone();
+    let told = std::sync::Mutex::new(told);
+    let restart: Restart = Arc::new(move || {
+        std::fs::remove_file(&at).map_err(|e| e.to_string())?;
+        let listener = UnixListener::bind(&at).map_err(|e| e.to_string())?;
+        let to = crate::invariants::lock(&told).clone();
+        std::thread::spawn(move || serve(listener, false, to));
+        Ok(())
+    });
+    let window = Client::restarting(socket, restart);
+    window.door(DoorChange::Load).unwrap();
+    assert_eq!(asked.recv_timeout(crate::load_waits::UNDER_LOAD).unwrap()["op"], "door");
+    first.join().unwrap();
+    let _ = window.stop("mission_none");
+    loop {
+        let one = asked.recv_timeout(crate::load_waits::UNDER_LOAD).expect("the new engine was never asked to open the door");
+        if one["op"] == "door" {
+            assert_eq!(one["door"], json!({"change": "load"}));
+            break;
+        }
+    }
 }
 
 /// Opening Locust with no engine running starts one: that is an ordinary launch, not an engine that had stopped.

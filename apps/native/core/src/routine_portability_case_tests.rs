@@ -68,7 +68,7 @@ fn each_shipped_template_is_a_safe_portable_definition() {
         if f.hand_offs.iter().any(|h| h.check == Some(true)) { continue; }
         for step in f.steps {
             let text = negative.replace_all(&step, "");
-            assert!(edits.find_iter(&text).all(|word| !text[word.end()..].to_ascii_lowercase().starts_with(" any file")), "{id}: {step}");
+            assert!(!edits.is_match(&text), "{id}: {step}");
         }
     }
 }

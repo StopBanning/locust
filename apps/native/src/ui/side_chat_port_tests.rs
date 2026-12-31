@@ -863,3 +863,42 @@ fn job217_side_ledger_keeps_the_reply_and_input_while_held_and_unknown() {
     release.send(()).unwrap();
     let _=std::fs::remove_dir_all(root);
 }
+
+// SideChat.tsx:115–128: the side answer's own record says when it finished or failed, and the panel follows it: a
+// finished answer no longer offers Stop, and a failed one says why.
+#[test]
+fn a_side_answer_leaves_running_when_its_record_says_it_finished_or_failed() {
+    let root=std::env::temp_dir().join(format!("locust-side-ends-{}",locust_core::invariants::unique_nanos()));
+    let store=crate::store::Store::new(root.join("native"),root.join("electron")).unwrap();
+    let dir=store.ledger_dir().unwrap(); std::fs::create_dir_all(&dir).unwrap();
+    let path=dir.join("mission_side.jsonl");
+    let write=|end:&str,payload:serde_json::Value| {
+        let rows=[
+            json!({"schemaVersion":27,"recordType":"mission.created","metadata":{"missionId":"mission_side","runtime":"claude","model":"account-default","prompt":"Why?","createdAt":"2026-01-01T00:00:00Z"}}),
+            json!({"schemaVersion":27,"recordType":"mission.event","event":{"sequence":1,"occurredAt":"2026-01-01T00:00:01Z","type":"message.delta","payload":{"itemId":"answer","text":"The side answer.","operation":"replace","final":true}}}),
+            json!({"schemaVersion":27,"recordType":"mission.event","event":{"sequence":2,"occurredAt":"2026-01-01T00:00:02Z","type":end,"payload":payload}}),
+        ]; std::fs::write(&path, rows.iter().map(|row|format!("{row}\n")).collect::<String>()).unwrap();
+    };
+    let read=|rt:&mut Runtime<State>| {
+        rt.update(|s,_|{poll(s);}); rt.state.side_chat.as_ref().unwrap().ledger_reader.wait_for_answer(); rt.update(|s,_|{poll(s);});
+        for _ in 0..5 {rt.frame(0.05);}
+    };
+    let shows=|rt:&Runtime<State>,words:&str|rt.elements().into_iter().any(|e|!e.exiting&&e.text.as_deref()==Some(words));
+    write("run.completed",json!({}));
+    let mut side=tests::sample_side("running",Vec::new()); side.turns[0].read_ledger=true;
+    let mut rt=Box::new(window(side,Arc::new(Recording::default()))); rt.state.data=Some(store.clone());
+    assert!(rt.find("side-chat-stop").is_some(),"a running side answer offers Stop");
+    read(&mut rt);
+    assert!(shows(&rt,"The side answer."));
+    assert_eq!(rt.state.side_chat.as_ref().unwrap().turns[0].phase,"completed","the record says the answer finished");
+    assert!(rt.find("side-chat-stop").is_none(),"a finished side answer offers no Stop");
+    let error="The provider closed the copied session.";
+    write("run.failed",json!({"message":error}));
+    rt.update(|s,_|s.side_chat.as_mut().unwrap().turns[0].phase="running".into());
+    read(&mut rt);
+    let turn=&rt.state.side_chat.as_ref().unwrap().turns[0];
+    assert_eq!((turn.phase.as_str(),turn.error.as_deref()),("failed",Some(error)),"the record says the answer failed, and why");
+    assert!(rt.elements().iter().any(|e|!e.exiting&&e.text.as_deref().is_some_and(|text|text.contains(error))),"the failure is said in the side thread");
+    assert!(rt.find("side-chat-stop").is_none());
+    let _=std::fs::remove_dir_all(root);
+}

@@ -3695,6 +3695,15 @@ fn land_recent(s: &mut State, tx: &mut Tx, now: f64) -> bool {
                         }
                     }
                 }
+                // A turn that says nothing for a quarter of an hour looks over from its record's age alone. The engine knows.
+                if let Some(known) = s.engine_presentation.as_ref().filter(|_| s.engine_presentation_known) {
+                    for row in batch.rows.iter_mut().filter(|row| row.state == "completed" && known.running.contains(&row.id)) {
+                        if let Some(summary) = batch.summaries.get_mut(&row.id).filter(|summary| summary.run_end.is_none()) {
+                            summary.running = true;
+                            row.state = "running".into();
+                        }
+                    }
+                }
                 home_panel::record_finishes(s, &batch.rows);
                 teammate_faces::note_finished(s, &batch.rows, &batch.mission_owners, now);
                 picker_limits::note_ended(s, &batch.rows);

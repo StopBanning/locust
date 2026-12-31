@@ -655,6 +655,34 @@ fn a_cloud_thread_nobody_follows_any_more_says_it_may_still_be_running() {
     assert!(said.contains("Open in Codex"), "{said}");
 }
 
+/// The engine follows a task that is a conversation and saves how it ended. The open panel once kept its first look.
+#[test]
+fn a_cloud_threads_row_takes_the_ending_that_was_saved_for_it() {
+    let (_w, mut rt) = cloud_open(pending_thread());
+    let path = cloud_task_service::store_path_of(rt.state.data.as_ref().unwrap());
+    let mut saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let rows = if saved.is_array() { &mut saved } else { &mut saved["tasks"] };
+    rows[0]["status"] = serde_json::json!({ "state": "ready" });
+    std::fs::write(&path, saved.to_string()).unwrap();
+    pump_by(&mut rt, "the saved ending", 5.0, |s| {
+        s.cloud.codex.tasks.iter().any(|task| task.task_id == THREAD && task.status.state == CloudState::Ready)
+    });
+}
+
+/// A task an older Codex started is still pending beside a followed one: the list is read every 15 s, not at every look.
+#[test]
+fn an_old_pending_task_beside_a_followed_one_does_not_read_the_list_at_every_look() {
+    let (_w, mut rt) = cloud_open(pending_thread());
+    let s = &mut rt.state;
+    let old = CloudTask { task_id: "task_e_old".into(), ..s.cloud.codex.tasks[0].clone() };
+    s.cloud.codex.tasks.push(old);
+    s.cloud.codex.legacy_cloud = Some(false);
+    let now = s.cloud.now_ms + 60_000;
+    s.cloud.codex.next_refresh_ms = now;
+    poll(s, (now as f64 + 0.5) / 1000.0);
+    assert_eq!(s.cloud.codex.next_refresh_ms, now + REFRESH_INTERVAL_MS);
+}
+
 /// The row shows as soon as Codex names the thread, stays when a slower read of the folder lands without it, and takes
 /// its ending when the turn finishes.
 #[test]

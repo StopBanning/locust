@@ -389,6 +389,14 @@ pub struct BackgroundRun {
     pub not_brought_in: Option<String>,
 }
 
+/// Whether the saved runs name this turn as what another of them came back as.
+pub(crate) fn brought_in_by_another(file: &Path, run: &BackgroundRun, mission: &str) -> bool {
+    let saved = std::fs::read(file).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+    saved.iter().filter_map(|saved| saved["runs"].as_array().or_else(|| saved.as_array())).flatten()
+        .filter_map(BackgroundRun::from_json)
+        .any(|other| other.brought_in.as_deref() == Some(mission) && (other.id != run.id || other.account != run.account))
+}
+
 impl BackgroundRun {
     /// shared/background.ts PublicBackgroundRun: the recorded folder and
     /// session identifier belong to the host; neither leaves for the window.

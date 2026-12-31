@@ -230,7 +230,7 @@ fn a_plan_is_recorded_as_a_plan_and_held_read_only() {
     assert_eq!(started.mode, "plan");
     let head = header(&path_of(&t, &started.conversation_id));
     assert_eq!((&head["mode"], &head["sandbox"]), (&json!("plan"), &json!("read-only")));
-    finished(&started.conversation_id);
+    assert!(ended(&t, &started.conversation_id).contains(&"run.completed".to_owned()), "the fake accepted only read-only");
 }
 
 #[test]
@@ -552,6 +552,21 @@ fn a_turn_with_an_answered_card_can_be_carried_to_another_agent() {
         "approval": {"approvalId": "a1", "kind": "command", "asked": "Run ls?", "answer": "allowed", "by": "card",
                      "askedAt": "2026-11-13T00:00:00.000Z", "occurredAt": "2026-11-13T00:00:00.000Z"}}).to_string());
     assert!(!turn_records("mission_prior").unwrap().incomplete);
+    let whole = fs::read(&prior).unwrap();
+    // Nothing says how to read it, so the event is left out: the record is not whole.
+    add(&json!({"recordType": "mission.event", "occurredAt": "2026-11-13T00:00:01.000Z", "ledgerSequence": next + 1,
+        "event": {"sequence": next + 1, "type": "message.delta", "occurredAt": "2026-11-13T00:00:01.000Z", "payload": {"text": "More"}}}).to_string());
+    assert!(turn_records("mission_prior").unwrap().incomplete, "an event that was left out counts");
+    let event = |text: &str| json!({"schemaVersion": 27, "recordType": "mission.event", "occurredAt": "2026-11-13T00:00:01.000Z", "ledgerSequence": next + 1,
+        "event": {"sequence": next + 1, "type": "message.delta", "occurredAt": "2026-11-13T00:00:01.000Z", "payload": {"text": text}}}).to_string();
+    let said = |added: String| {
+        fs::write(&prior, [whole.as_slice(), added.as_bytes()].concat()).unwrap();
+        turn_records("mission_prior").unwrap().incomplete
+    };
+    assert!(!said(event("More") + "\n"), "a whole one is no damage");
+    assert!(said(event("More")), "its end was never written");
+    assert!(said(event(&"x".repeat(crate::ledger::MAX_LINE)) + "\n"), "it is too long to be read");
+    fs::write(&prior, whole).unwrap();
     add("{\"schemaVersion\": 27, \"recordTy");
     assert!(turn_records("mission_prior").unwrap().incomplete, "a broken line still counts");
 }

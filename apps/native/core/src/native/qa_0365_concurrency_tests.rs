@@ -134,6 +134,26 @@ fn a_run_started_while_a_finished_run_is_still_reading_the_disk_does_not_lose_it
         "unexpected host.shared_workspace notice: {:?}",
         shared_notices_in(&t)
     );
+    let observed_in = |mission_id: &str| -> Vec<String> {
+        records(&path_of(&t, mission_id))
+            .into_iter()
+            .filter(|r| {
+                r["event"]["type"] == "tool.completed"
+                    && r["event"]["payload"]["toolKind"] == "observed_edit"
+            })
+            .filter_map(|r| r["event"]["payload"]["command"].as_str().map(str::to_owned))
+            .collect()
+    };
+    let first_edits = observed_in(&first.conversation_id);
+    let second_edits = observed_in(&second);
+    assert!(
+        first_edits.iter().any(|p| p.starts_with("qa0365-edit-")),
+        "first run should keep its observed_edit attribution: {first_edits:?}"
+    );
+    assert!(
+        second_edits.iter().any(|p| p.starts_with("qa0365-edit-")),
+        "second run should keep its observed_edit attribution: {second_edits:?}"
+    );
 }
 
 // case: two runs that really do overlap are still marked

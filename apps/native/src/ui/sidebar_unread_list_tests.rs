@@ -54,5 +54,7 @@ fn a_failed_first_read_says_so_and_nothing_else() {
     let words: Vec<String> = rt.elements().into_iter().filter(|e| !e.exiting).filter_map(|e| e.text).collect();
     assert!(words.iter().any(|w| w == ERROR), "{words:?}");
     assert!(!words.iter().any(|w| w == "No recent conversations." || w == "Loading…"), "{words:?}");
+    // The list's empty line ("No conversations yet. …") is not drawn beside it: nothing is known to be empty.
+    assert!(!drawn(&rt, "sidebar-empty-list"), "a failed read is not also an empty list: {words:?}");
     assert!(!rt.state.ledger_available);
 }

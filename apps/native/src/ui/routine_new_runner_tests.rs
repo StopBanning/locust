@@ -90,3 +90,20 @@ fn new_routine_without_any_teammates_explains_why_it_cannot_save() {
     assert!(rt.state.routines.error.is_empty(), "Save must not reach persistence");
     assert!(has(&rt, "routine-editor"));
 }
+
+/// While a new routine is being saved, who runs it is settled: another pick showed in the box and was not what was saved.
+#[test]
+fn who_runs_a_new_routine_cannot_change_while_it_is_being_saved() {
+    let mut rt = shelf(2, None);
+    press(&mut rt, "routine-new");
+    rt.update(|s, _| {
+        choose_new_runner(s, 1);
+        let scope = ShelfScope { root: std::path::PathBuf::new(), electron: std::path::PathBuf::new(), recent: Vec::new() };
+        let opening = s.routines.editor_generation;
+        s.routines.write_pending = Some((scope, WriteTarget::Save(opening), s.page_visit, opening, None));
+        choose_new_runner(s, 2);
+    });
+    assert_eq!(rt.state.routines.entry["teammateId"], rt.state.teammates[0].id.as_str());
+    let options = new_runner_options(&rt.state);
+    assert!(new_runner_select(&rt.state, &options).disabled);
+}

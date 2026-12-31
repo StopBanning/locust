@@ -85,16 +85,23 @@ fn search_body(
                 let Some(id) = payload["itemId"].as_str().filter(|id| !id.is_empty()) else { continue };
                 let words = payload["text"].as_str().unwrap_or_default();
                 let at = places.get(id).copied().unwrap_or_else(|| {
-                    pending.push(Message { text: String::new(), finished: false });
+                    pending.push(Message { text: String::new(), finished: false, pieces: 0 });
                     places.insert(id.to_owned(), pending.len() - 1);
                     pending.len() - 1
                 });
                 let message = &mut pending[at];
                 if payload["operation"] == "replace" {
                     message.text.clear();
+                } else if message.pieces > 1 && words == message.text && words.encode_utf16().count() > 1 {
+                    // An old Cursor ended a reply by saying all of it again (`ledger::split_restated`): it is over, and
+                    // what follows under its id is another.
+                    message.finished = true;
+                    places.remove(id);
+                    continue;
                 }
                 message.text.push_str(words);
                 message.finished = payload["final"] == true;
+                message.pieces += 1;
             }
             Some(kind @ ("run.completed" | "run.started" | "run.failed" | "run.cancelled")) => {
                 reply = reply.or_else(|| first_match(&mut pending, kind == "run.completed", needle, cancelled));
@@ -109,6 +116,7 @@ fn search_body(
 struct Message {
     text: String,
     finished: bool,
+    pieces: usize,
 }
 
 /// The first of a turn's messages that says it. Only a turn that completed vouches for one that was left open.

@@ -3,7 +3,7 @@
 //! uncommitted and nothing is running: the files a commit would take, a message drafted from what was asked, and
 //! Commit, or Commit and push, or Open a pull request when the folder can. folder_commit.rs does the git, as the person.
 use super::*;
-use crate::folder_commit::{self, CommitResult, FolderChanges, FolderCommits, Nothing, Then};
+use crate::folder_commit::{self, ChangedFile, CommitResult, FolderChanges, FolderCommits, Nothing, Then};
 use std::{path::PathBuf, sync::OnceLock};
 
 /// Files listed before "and N more" (SHOWN_FILES).
@@ -304,7 +304,7 @@ fn draft(s: &mut State) {
     });
 }
 
-fn go(s: &mut State, then: Then, shown_files: &[String], shown_branch: &str) {
+fn go(s: &mut State, then: Then, shown_files: &[ChangedFile], shown_branch: &str) {
     // CommitChanges.tsx:189–202 disables each action while work is live or the draft is empty. Recheck at dispatch:
     // a hit target from the last frame can outlive its folder, draft or offered actions. An already open panel remains
     // usable during a turn (CommitChanges.tsx:99,190–201); the commit host still verifies the shown files.
@@ -326,10 +326,11 @@ fn go(s: &mut State, then: Then, shown_files: &[String], shown_branch: &str) {
         return;
     }
     // The files the person was shown: the commit takes those, or is refused if the folder changed since.
-    if !files.iter().map(|f| f.path.as_str()).eq(shown_files.iter().map(String::as_str)) {
+    if !files.iter().map(|f| &f.path).eq(shown_files.iter().map(|f| &f.path)) {
         return;
     }
-    let shown = files.clone();
+    // With the letters it showed beside them: a file deleted during the press is not what was agreed to.
+    let shown = shown_files.to_vec();
     let shown_branch = shown_branch.to_owned();
     let message = s.commit.message.text.clone();
     let folder = s.commit.folder.clone();
@@ -460,7 +461,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
                     .child(text(format!("on {branch}")).font(type_::BODY).color(l.c("text-muted"))),
             );
             let listed = if s.commit.all_shown { n } else { n.min(SHOWN_FILES) };
-            let shown_files: std::sync::Arc<[String]> = files.iter().map(|f| f.path.clone()).collect();
+            let shown_files: std::sync::Arc<[ChangedFile]> = std::sync::Arc::from(&files[..]);
             let mut list = col().w_full().gap(2.0).max_h(220.0).key("commit-files")
                 .scroll(ScrollSpec { stick_bottom: false });
             for (i, file) in files[..listed].iter().enumerate() {
@@ -919,8 +920,7 @@ mod tests {
         assert_eq!(buttons[1].fill, buttons[2].fill);
     }
 
-    #[test]
-    fn job256_c602_a_pressed_commit_keeps_the_branch_printed_on_its_form() {
+    fn a_pressed_commit_keeps_the_snapshot_printed_on_its_form(change_branch: bool) {
         use std::{fs, process::Command};
         let folder = std::env::temp_dir().join(format!("locust-commit-branch-{}", locust_core::invariants::unique_nanos()));
         fs::create_dir_all(&folder).unwrap();
@@ -950,7 +950,11 @@ mod tests {
         }
         let mut rt=drawn(&folder); rt.frame(0.0);
         let (x,y)=rt.find("commit-action-commit").unwrap(); rt.pointer_down(x,y);
-        git(&["switch", "-q", "other"]);
+        if change_branch {
+            git(&["switch", "-q", "other"]);
+        } else {
+            fs::remove_file(folder.join("sample.txt")).unwrap();
+        }
         // The newer folder read has answered during the press, before it is redrawn.
         rt.state.commit.changes=Some((folder.clone(), commits().changes(&folder)));
         rt.pointer_up(x,y); rt.frame(0.0);
@@ -961,10 +965,24 @@ mod tests {
             assert!(std::time::Instant::now()<until,"the actual commit worker answers");
             std::thread::yield_now();
         }
-        let Some(CommitResult::Refused(words))=&rt.state.commit.result else {panic!("old branch consent was not refused");};
-        assert!(words.contains("main")&&words.contains("other"));
+        let Some(CommitResult::Refused(words))=&rt.state.commit.result else {panic!("the changed commit snapshot was not refused");};
+        if change_branch { assert!(words.contains("main")&&words.contains("other")); }
         assert_eq!(git(&["rev-parse","main"]),before); assert_eq!(git(&["rev-parse","other"]),before);
-        assert_eq!(fs::read(folder.join("sample.txt")).unwrap(),b"new\n");
+        if change_branch {
+            assert_eq!(fs::read(folder.join("sample.txt")).unwrap(),b"new\n");
+        } else {
+            assert!(!folder.join("sample.txt").exists());
+        }
+    }
+
+    #[test]
+    fn job256_c602_a_pressed_commit_keeps_the_branch_printed_on_its_form() {
+        a_pressed_commit_keeps_the_snapshot_printed_on_its_form(true);
+    }
+
+    #[test]
+    fn a_pressed_commit_keeps_the_file_status_printed_on_its_form() {
+        a_pressed_commit_keeps_the_snapshot_printed_on_its_form(false);
     }
 
     #[test]

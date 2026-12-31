@@ -68,3 +68,41 @@ fn an_age_says_nothing_for_a_missing_or_unreadable_time_rather_than_a_wrong_one(
 fn the_empty_case_names_the_teammate_and_points_at_the_composer() {
     assert_eq!(empty_line("Juno"), "Nothing yet — pick Juno and write below.");
 }
+
+/// A row of the flyout that holds a conversation of several turns says how many beside its title; a conversation of
+/// one turn says no number.
+#[test]
+fn a_flyout_row_says_how_many_turns_its_conversation_holds_only_past_one() {
+    let mut s = State::default();
+    s.teammates = vec![Teammate {
+        id: "tm_wren".into(), name: "Wren".into(), role: "Code".into(), runtime: None, model: None,
+        account: None, busy: false, runs_in: "ask".into(), folder: None,
+    }];
+    for (id, parent, at) in [("m_first", None, "2026-09-08T10:00:00.000Z"), ("m_follow", Some("m_first"), "2026-09-08T10:05:00.000Z"),
+        ("m_alone", None, "2026-09-08T09:00:00.000Z")] {
+        s.recent.push(locust_core::engine::ConversationRow {
+            id: id.into(), teammate: "Wren".into(), title: format!("Asked in {id}"), started_by: "native".into(),
+            state: "completed".into(), updated: at.into(),
+        });
+        s.ledger_summaries.insert(id.into(), locust_core::ledger::Summary {
+            mission_id: id.into(), parent: parent.map(Into::into), created_at: at.into(), updated: at.into(), ..Default::default()
+        });
+    }
+    s.rail_open = Some("tm_wren".into());
+    s.rail_pinned = true;
+    let mut rt = rune::Runtime::new(s, |s, _| flyout(s, &Palette::new(true), 0.0).unwrap(), (400., 400.), rune::Env::new(true, 1.));
+    rt.frame(0.0);
+    let said_in = |key: &str| {
+        let [x, y, w, h] = rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("no row {key}")).rect;
+        rt.elements().into_iter().filter(|e| !e.exiting)
+            .filter(|e| e.rect[0] >= x && e.rect[0] < x + w && e.rect[1] >= y && e.rect[1] < y + h)
+            .filter_map(|e| e.text).collect::<Vec<_>>()
+    };
+    let chain = said_in("rail-row-m_follow");
+    assert!(chain.iter().any(|t| t == "Asked in m_first"), "the conversation is listed under its first turn: {chain:?}");
+    assert!(chain.iter().any(|t| t == "2"), "a conversation of two turns says 2: {chain:?}");
+    let alone = said_in("rail-row-m_alone");
+    assert!(alone.iter().any(|t| t == "Asked in m_alone"), "{alone:?}");
+    assert!(!alone.iter().any(|t| t.chars().all(|c| c.is_ascii_digit())), "a conversation of one turn says no number: {alone:?}");
+}

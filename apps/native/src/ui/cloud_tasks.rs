@@ -625,10 +625,17 @@ pub(crate) fn poll(s: &mut State, now: f64) -> bool {
             .tasks
             .iter()
             .any(|task| !task.is_cloud_thread() && task.status.state == CloudState::Pending);
-        if has_pending && s.cloud.codex.legacy_cloud != Some(false) && now_ms >= s.cloud.codex.next_refresh_ms {
+        // A task that is a conversation is followed by the engine, which saves how it stands: only the saved list is read.
+        let followed = s.cloud.codex.tasks.iter().any(|task| task.is_cloud_thread() && task.status.state == CloudState::Pending);
+        if (followed || has_pending) && now_ms >= s.cloud.codex.next_refresh_ms {
+            // Set for both at once: an old task this Codex cannot ask about never moved it on, and the list was read at
+            // every look.
             s.cloud.codex.next_refresh_ms = now_ms.saturating_add(REFRESH_INTERVAL_MS);
-            refresh_pending(s);
-            changed = true;
+            if followed { list_folder_tasks(s); }
+            if has_pending && s.cloud.codex.legacy_cloud != Some(false) {
+                refresh_pending(s);
+                changed = true;
+            }
         }
     }
 

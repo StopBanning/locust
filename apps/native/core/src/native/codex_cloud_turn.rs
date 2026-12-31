@@ -112,20 +112,37 @@ fn followed(store: &Store) -> Result<Vec<String>, String> {
 /// The cloud tasks Locust follows, as the window asks: a turn among these goes on, though the process its id names is
 /// gone and nothing was heard of it for long. Codex Cloud tells no steps, and a restarted engine takes a task up again
 /// under the id it had.
+///
+/// One it could not go back to is kept for the next start, and nobody follows it until then.
 pub(crate) fn followed_now() -> Vec<String> {
-    super::store().and_then(|store| followed(&store).ok()).unwrap_or_default()
+    let Some(store) = super::store() else { return Vec::new() };
+    let unreached = unreached(&store);
+    followed(&store).unwrap_or_default().into_iter().filter(|id| !unreached.contains(id)).collect()
+}
+
+fn unreached(store: &Store) -> Vec<String> {
+    std::fs::read(store.root().join(FOLLOWED)).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .and_then(|held| held["unreached"].as_array().map(|rows| rows.iter().filter_map(|id| id.as_str()).map(str::to_owned).collect()))
+        .unwrap_or_default()
 }
 
 /// One writer at a time: up to eight turns begin and end by themselves.
 fn change_followed(store: &Store, change: impl FnOnce(&mut Vec<String>)) -> Result<(), String> {
+    change_both(store, |held, _| change(held))
+}
+
+fn change_both(store: &Store, change: impl FnOnce(&mut Vec<String>, &mut Vec<String>)) -> Result<(), String> {
     static WRITING: Mutex<()> = Mutex::new(());
     let _one = crate::invariants::gate(&WRITING);
     let _others = crate::shared_write::hold(store.root(), "codex-cloud-turns")?;
-    let mut held = followed(store)?;
-    let before = held.clone();
-    change(&mut held);
-    if held == before { return Ok(()); }
-    store.save_json(FOLLOWED, &json!({"missions": held}))
+    let (mut held, mut lost) = (followed(store)?, unreached(store));
+    let before = (held.clone(), lost.clone());
+    change(&mut held, &mut lost);
+    lost.retain(|id| held.contains(id));
+    if (&held, &lost) == (&before.0, &before.1) { return Ok(()); }
+    let mut file = json!({"missions": held});
+    if !lost.is_empty() { file["unreached"] = json!(lost); }
+    store.save_json(FOLLOWED, &file)
 }
 
 struct Following {
@@ -312,6 +329,8 @@ fn follow<L: std::marker::Send + 'static>(what: Following, store: Store, mut run
         let peer = crate::people::peer_roster_entry(&store, &what.teammate.id);
         relay().on_run_ended(&crate::relay::EndedMission { mission_id: mission.clone(), peer, relay: None });
         crate::rooms::on_run_ended(&store, &mission);
+        // What another app sent while it worked waited for this.
+        crate::app_queue::on_run_ended(&mission);
         crate::engine_api::changed();
     }).map(|_| ()).map_err(|e| format!("The cloud task could not be followed: {e}"))
 }
@@ -322,11 +341,15 @@ pub(crate) fn rejoin_all(store: &Store) {
     for id in followed(store).unwrap_or_default() {
         if owns(&id) || CLOSING.load(Ordering::SeqCst) { continue; }
         match rejoin(store, &id) {
-            Ok(true) => {}
+            Ok(true) => { let _ = change_both(store, |_, lost| lost.retain(|one| one != &id)); }
             // It ended, or it is not here any more.
             Ok(false) => { let _ = change_followed(store, |held| held.retain(|one| one != &id)); }
             // Kept for the next start.
-            Err(why) => push_relay_notice(&id, &format!("Locust could not go back to this cloud task: {why}"), "warning"),
+            Err(why) => {
+                let _ = change_both(store, |_, lost| if !lost.contains(&id) { lost.push(id.clone()) });
+                push_relay_notice(&id, &format!("Locust could not go back to this cloud task: {why}"), "warning");
+                crate::engine_api::changed();
+            }
         }
     }
 }

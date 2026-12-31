@@ -191,7 +191,16 @@ impl ScoutDeps for MockCommentDeps {
         Ok(Vec::new())
     }
 
-    fn failed_turn(&self, _mission_id: &str) -> Result<Option<FailedTurn>, String> {
+    fn failed_turn(&self, mission_id: &str) -> Result<Option<FailedTurn>, String> {
+        if let Some(CommentAnswer::Failed(why)) = self.comment_answers.lock().unwrap().get(mission_id) {
+            return Ok(Some(FailedTurn {
+                mission_id: mission_id.to_owned(),
+                teammate_id: Some("lin".into()),
+                name: Some("Lin".into()),
+                asked: "Answer the comment".into(),
+                why: Some(why.clone()),
+            }));
+        }
         Ok(None)
     }
 
@@ -951,6 +960,15 @@ fn raises_a_failed_turn_with_its_reason_and_open_it_with_no_post() {
     // A comment turn ending with failure must not also emit a generic failed: card on the next look.
     scout.look();
     assert!(!scout.state().cards.iter().any(|c| c.fact.key.starts_with("failed:")));
+
+    // Confirm an ordinary failed turn does emit a generic failed: card through the same path.
+    deps.comment_answers
+        .lock()
+        .unwrap()
+        .insert("m-other".to_owned(), CommentAnswer::Failed("unrelated failure".to_owned()));
+    scout.on_run_ended("m-other");
+    scout.look();
+    assert!(scout.state().cards.iter().any(|c| c.fact.key == "failed:m-other"));
 }
 
 // case: recovers a tracked terminal answer after restart

@@ -35,8 +35,10 @@ fn never_leaves_something_that_does_not_exist_above_something_that_does() {
     let all: Vec<_> = ["codex", "claude", "cursor", "gemini", "opencode", "copilot", "omniroute", "antigravity", "offline", "absent"].iter().map(|i| runtime(i, i)).collect();
     let tags: Vec<_> = runtime_list_order(&all, |e| tag(&e.id)).iter().map(|e| tag(&e.id)).collect();
     let last_ready = tags.iter().rposition(|t| t == "READY").unwrap();
+    let last_existing = tags.iter().rposition(|t| t != "PLANNED").unwrap();
     let first_planned = tags.iter().position(|t| t == "PLANNED").unwrap();
     assert!(first_planned > last_ready);
+    assert!(first_planned > last_existing, "PLANNED appeared above an existing runtime: {tags:?}");
 }
 
 // case: is stable between launches, so the list does not shuffle

@@ -1962,8 +1962,12 @@ fn a_turn_whose_record_cannot_be_made_is_refused_saying_locust_stopped_it_and_no
     fs::create_dir_all(store.root()).unwrap();
     let _ = fs::remove_dir_all(store.root().join("mission-ledger"));
     fs::write(store.root().join("mission-ledger"), "not a directory").unwrap();
-    let _hook = hooks::install(store.clone(), fake("success"));
+    let launched = t.0.join("launched");
+    let script = t.0.join("record-launch.py");
+    fs::write(&script, format!("open({launched:?}, 'w').write('ran')\n")).unwrap();
+    let _hook = hooks::install(store.clone(), Some((PathBuf::from("python3"), vec![script.to_string_lossy().into_owned()])));
     let refused = send(job(&t, None, "Synthetic prompt")).unwrap_err();
+    assert!(!launched.exists(), "no runtime process should launch when the mission header cannot be written");
     assert!(refused.ends_with(" Locust stopped the run rather than continue without a durable record."), "{refused}");
     assert!(!crate::invariants::regex(r"(?i)\bheld\b|\bpaused\b").is_match(&refused), "{refused}");
     assert!(refused.len() > " Locust stopped the run rather than continue without a durable record.".len(), "the host's reason is quoted: {refused}");
@@ -2049,13 +2053,13 @@ fn slot_cwd_bypasses_own_branch_folder() {
         .unwrap();
     let alt_dir = t.0.join("compare-copy");
     std::fs::create_dir_all(&alt_dir).unwrap();
-    let _hook = hooks::install(store.clone(), fake("success"));
+    let _hook = hooks::install(store.clone(), codex_commands_hook(&t));
     let started = send_from(
         job(&t, None, "Synthetic prompt"),
         Origin {
             slot: Some(SlotOrigin {
                 key: "slot:cmp_2:a".into(),
-                cwd: Some(alt_dir),
+                cwd: Some(alt_dir.clone()),
                 instructions: None,
                 skill: None,
                 sealed: false,
@@ -2065,6 +2069,17 @@ fn slot_cwd_bypasses_own_branch_folder() {
     )
     .unwrap();
     wait("slot_cwd turn", || !owns(&started.conversation_id));
+    let expected = alt_dir.canonicalize().unwrap();
+    let thread_start = codex_requests(&t)
+        .into_iter()
+        .find(|r| r["method"] == "thread/start")
+        .expect("thread/start was sent");
+    assert_eq!(
+        PathBuf::from(thread_start["params"]["cwd"].as_str().unwrap()).canonicalize().unwrap(),
+        expected,
+        "slot turn must run in slot.cwd rather than the teammate's folder or worktree"
+    );
+    assert!(!t.0.join("work/.locust/worktrees").exists(), "own-branch worktree must not be created");
 }
 
 #[test]
@@ -2076,13 +2091,25 @@ fn sealed_slot_omits_teammate_brief_and_skills() {
             "teammates.json",
             &json!({
                 "schemaVersion": 1,
-                "teammates": [{"teammateId": "tm_codec", "name": "Codec", "role": "SECRET_ROLE_MARKER"}],
+                "teammates": [{"teammateId": "tm_codec", "name": "Codec", "role": "Custom", "roleTitle": "SECRET_ROLE_MARKER", "createdAt": "2026-11-01T00:00:00.000Z", "hue": "blue", "avatar": {}}],
                 "missionOwners": {},
                 "settings": {}
             }),
         )
         .unwrap();
-    let _hook = hooks::install(store.clone(), fake("success"));
+    let skill = store.root().join("skill-library/skills/review/SKILL.md");
+    fs::create_dir_all(skill.parent().unwrap()).unwrap();
+    fs::write(&skill, "---\nname: review\ndescription: Review a change.\n---\nRead twice.\n").unwrap();
+    let _hook = hooks::install(store.clone(), codex_commands_hook(&t));
+    let seen_skills = Arc::new(Mutex::new(None::<Vec<String>>));
+    let seen_skills_hook = seen_skills.clone();
+    let copies_dir = store.root().join("run-skills");
+    *crate::invariants::lock(&hooks::ON_BEFORE_RUNTIME) = Some(Box::new(move || {
+        let entries = fs::read_dir(&copies_dir)
+            .map(|dir| dir.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect())
+            .unwrap_or_default();
+        *seen_skills_hook.lock().unwrap() = Some(entries);
+    }));
     let started = send_from(
         job(&t, None, "Synthetic prompt"),
         Origin {
@@ -2101,6 +2128,23 @@ fn sealed_slot_omits_teammate_brief_and_skills() {
     let path = ledgers(&t).into_iter().next().unwrap();
     let raw = std::fs::read_to_string(path).unwrap();
     assert!(!raw.contains("SECRET_ROLE_MARKER"), "sealed slot leaked teammate brief: {raw}");
+    let turn_start = codex_requests(&t)
+        .into_iter()
+        .find(|r| r["method"] == "turn/start")
+        .expect("turn/start was sent");
+    let sent = turn_start["params"]["input"][0]["text"].as_str().unwrap();
+    assert!(
+        sent.starts_with("Synthetic prompt")
+            && !sent.contains("SECRET_ROLE_MARKER")
+            && !sent.contains("You are Codec")
+            && !sent.contains("<locust-ask>"),
+        "sealed slot leaked teammate brief into runtime prompt: {sent}"
+    );
+    assert_eq!(
+        seen_skills.lock().unwrap().as_deref(),
+        Some(&[][..]),
+        "sealed slot must not prepare a run-skills folder while running"
+    );
 }
 
 /// a-managed-turn-is-refused-before-an-agent-starts: an organization's policy refuses an agent, a mode or a broken file
@@ -2379,7 +2423,7 @@ fn slot_instructions_override_brief_and_sealed_omits_candidate_skill() {
             }),
         )
         .unwrap();
-    let _hook = hooks::install(store.clone(), fake("success"));
+    let _hook = hooks::install(store.clone(), codex_commands_hook(&t));
     // 1) Brief respects slot instructions override (saved replaced vs removed).
     let overridden = crate::people::brief_with_instructions(
         &store,
@@ -2392,7 +2436,16 @@ fn slot_instructions_override_brief_and_sealed_omits_candidate_skill() {
     assert!(overridden.contains("COLUMN_INST_MARKER"));
     assert!(!overridden.contains("SAVED_INST_MARKER"));
 
-    // 2) Sealed turn never emits candidate or saved skill roots (m1-app-server succeeds without skills/extraRoots/set).
+    // 2) Sealed turn never emits candidate or saved skill roots, and never leaks the saved teammate brief.
+    let seen_skills = Arc::new(Mutex::new(None::<Vec<String>>));
+    let seen_skills_hook = seen_skills.clone();
+    let copies_dir = store.root().join("run-skills");
+    *crate::invariants::lock(&hooks::ON_BEFORE_RUNTIME) = Some(Box::new(move || {
+        let entries = fs::read_dir(&copies_dir)
+            .map(|dir| dir.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect())
+            .unwrap_or_default();
+        *seen_skills_hook.lock().unwrap() = Some(entries);
+    }));
     let started = send_from(
         job(&t, None, "Synthetic prompt"),
         Origin {
@@ -2413,6 +2466,23 @@ fn slot_instructions_override_brief_and_sealed_omits_candidate_skill() {
     .unwrap();
     wait("sealed tune slot turn", || !owns(&started.conversation_id));
     assert!(crate::skills::roots(&started.conversation_id).is_empty());
+    assert_eq!(
+        seen_skills.lock().unwrap().as_deref(),
+        Some(&[][..]),
+        "sealed slot must not prepare candidate or saved run-skills while running"
+    );
+    let turn_start = codex_requests(&t)
+        .into_iter()
+        .find(|r| r["method"] == "turn/start")
+        .expect("turn/start was sent");
+    let sent = turn_start["params"]["input"][0]["text"].as_str().unwrap();
+    assert!(
+        sent.starts_with("COLUMN_INST_MARKER\n\nSynthetic prompt")
+            && !sent.contains("SAVED_INST_MARKER")
+            && !sent.contains("You are Codec")
+            && !sent.contains("<locust-ask>"),
+        "sealed slot must send only its own instructions and prompt, never the saved teammate brief: {sent}"
+    );
     let ledger = ledgers(&t).into_iter().next().unwrap();
     let raw = std::fs::read_to_string(ledger).unwrap();
     assert!(!raw.contains("SAVED_INST_MARKER"));
@@ -3929,7 +3999,19 @@ sys.exit(proc.wait())
 #[test]
 fn sealed_slot_sends_plain_prompt_without_tools_or_briefs_and_roundtrips_origin() {
     let t = Temp::new();
-    let _g = hooks::install(t.store(), fake("sealed"));
+    let store = t.store();
+    store
+        .save_json(
+            "teammates.json",
+            &json!({
+                "schemaVersion": 1,
+                "teammates": [{"teammateId": "tm_codec", "name": "Codec", "role": "Code & Migrations", "instructions": "SECRET_BRIEF_MARKER", "createdAt": "2026-11-01T00:00:00.000Z", "hue": "blue", "avatar": {}}],
+                "missionOwners": {},
+                "settings": {}
+            }),
+        )
+        .unwrap();
+    let _g = hooks::install(store.clone(), fake("sealed"));
     let origin = Origin {
         mode: Some(Mode::Ask),
         folder: Some(t.0.join("work")),
@@ -3943,10 +4025,26 @@ fn sealed_slot_sends_plain_prompt_without_tools_or_briefs_and_roundtrips_origin(
         }),
         ..Origin::default()
     };
-    let started = send_from(job(&t, None, "Synthetic prompt"), origin).unwrap();
+    let started = send_from(job(&t, None, "Synthetic prompt"), origin.clone()).unwrap();
     finished(&started.conversation_id);
     let transcript = crate::ledger::read_transcript(path_of(&t, &started.conversation_id));
     assert!(!transcript.running && !transcript.failed, "transcript should complete: {transcript:?}");
+    // fake("sealed") accepts any prompt ending with "\n\nSynthetic prompt", so also inspect the exact text sent.
+    *crate::invariants::lock(&hooks::STATE) = (Some(store), codex_commands_hook(&t));
+    let recorded = send_from(job(&t, None, "Synthetic prompt"), origin).unwrap();
+    finished(&recorded.conversation_id);
+    let turn_start = codex_requests(&t)
+        .into_iter()
+        .find(|r| r["method"] == "turn/start")
+        .expect("turn/start was sent");
+    let sent = turn_start["params"]["input"][0]["text"].as_str().unwrap();
+    assert!(
+        sent.starts_with("Synthetic prompt")
+            && !sent.contains("SECRET_BRIEF_MARKER")
+            && !sent.contains("You are Codec")
+            && !sent.contains("<locust-ask>"),
+        "sealed slot must send only the plain prompt with no teammate brief: {sent}"
+    );
 
     // Also verify EngineProcess origin serialization preserves SlotOrigin.sealed.
     let back = Origin {

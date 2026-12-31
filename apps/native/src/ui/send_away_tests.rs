@@ -2658,3 +2658,44 @@ fn a_refusal_that_came_while_the_person_was_elsewhere_still_looks_like_one() {
     for _ in 0..5 { rt.frame(0.1); }
     assert_ne!(fill(&rt), refused, "a failure, not a note");
 }
+
+/// A queued message the queue sent by itself, whose send nobody answered after the person went Home, stays in the
+/// queue, held with its note and offered to send again by hand; it is not taken out of the queue.
+#[test]
+fn an_unanswered_queued_send_while_away_stays_held_in_its_queue() {
+    let mut s = State::default();
+    ledger_transcript_scene(&mut s);
+    seed_picture_agents(&mut s);
+    s.demo = false;
+    s.selected_ready = true;
+    s.route_can_run = true;
+    s.browser.initialized = true;
+    pages::show(&mut s, pages::Page::Conversation);
+    sync_draft_key(&mut s);
+    let (allow, held) = mpsc::channel::<()>();
+    let held = std::sync::Mutex::new(held);
+    s.test_send = Some(Arc::new(move |_, _| {
+        held.lock().unwrap().recv_timeout(HOLD).unwrap();
+        Err(LOST.into())
+    }));
+    let (landed, receipt) = mpsc::channel();
+    s.sending.set_waker(Arc::new(move || { let _ = landed.send(()); }));
+    s.draft.replace_text(WORDS);
+    let mut rt = Runtime::new(s, view, (1215.0, 800.0), Env::new(true, 1.0));
+    press(&mut rt, "send");
+    // The queue's own send: its row left the queue before it went, not yet held.
+    rt.state.queue_in_flight = Some(composer::QueuedRow {
+        id: "queued".into(), key: ORIGINAL.into(), wait_for: None, text: WORDS.into(),
+        origin: composer::queue::Origin::Person, attachments: Vec::new(), issue: None, restored: false,
+        held: None, retry_at: None, tries: None, cloud_runtime: None, cloud_after: None,
+    });
+    press(&mut rt, "sidebar-home-button");
+    allow.send(()).unwrap();
+    receipt.recv_timeout(ARRIVES).expect("the unanswered host job still wakes the window");
+    poll(&mut rt.state, 0.0, &mut Tx::default());
+    rt.frame(0.05);
+    assert!(rt.state.detached_sends.is_empty());
+    assert_eq!(rt.state.queue_rows.iter().map(|r| (r.id.as_str(), r.text.as_str(), r.held.as_deref())).collect::<Vec<_>>(),
+        [("queued", WORDS, Some("not sent — press Send to try again"))], "the message is still in its queue, held");
+    assert!(rt.state.unanswered.is_empty(), "a queued message is kept in its queue, not set aside as the box's own");
+}

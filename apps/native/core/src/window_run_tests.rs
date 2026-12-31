@@ -252,3 +252,24 @@ fn each_crash_is_told_by_one_window() {
     }
     run.close();
 }
+
+#[test]
+fn a_windows_own_receipt_is_left_until_close_even_if_its_boot_mark_is_old() {
+    let fixture = Fixture::new();
+    let store = fixture.store();
+    let run = WindowRun::start(&store).unwrap();
+    let mut record: Record = serde_json::from_slice(&fs::read(&run.path).unwrap()).unwrap();
+    let different = if record.boot.starts_with('0') { "1" } else { "0" };
+    record.boot.replace_range(..1, different);
+    let bytes = serde_json::to_vec(&record).unwrap();
+    fs::write(&run.path, &bytes).unwrap();
+
+    assert!(!run.take_crashes());
+    assert_eq!(
+        fs::read(&run.path).ok().as_deref(),
+        Some(bytes.as_slice()),
+        "a window must not collect its own receipt before it closes"
+    );
+    run.close();
+    assert!(!run.path.exists());
+}

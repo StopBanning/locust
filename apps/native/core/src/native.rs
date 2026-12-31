@@ -2360,8 +2360,14 @@ pub fn turn_records(mission: &str) -> Option<TurnRecords> {
     let checkpoints = records.iter().filter(|r| r["recordType"] == "mission.checkpoint").count();
     // An answered approval is a line of its own kind that this reader has no use for. Counted as damage, a turn with one
     // refused every switch to another agent.
-    let damaged = |line: &str| !serde_json::from_str::<Value>(line).is_ok_and(|record| record["recordType"].is_string());
-    let incomplete = records.len() < lines && text.lines().any(|line| !line.trim().is_empty() && damaged(line));
+    // An event the reader cannot place is damage all the same: it may be the only word of a file that was changed.
+    let damaged = |line: &str| !serde_json::from_str::<Value>(line).is_ok_and(|record| match record["recordType"].as_str() {
+        Some("mission.event") => crate::ledger::decode_value(record.clone()).is_some(),
+        kind => kind.is_some(),
+    });
+    // The reader also leaves out a line that is too long for it, and a last one whose end was never written.
+    let incomplete = records.len() < lines && (!text.ends_with('\n')
+        || text.lines().any(|line| !line.trim().is_empty() && (line.len() > ledger::MAX_LINE || damaged(line))));
     Some(TurnRecords { incomplete, path, metadata, events, checkpoints })
 }
 
@@ -6387,6 +6393,8 @@ pub struct NativeBackgroundHost {
     program: Option<String>,
     prefix_args: Vec<String>,
     extra_env: Vec<(String, String)>,
+    /// Which run each turn was given to since this began, whether or not the list of runs could be saved.
+    given: Arc<Mutex<HashMap<String, (String, Option<String>)>>>,
 }
 
 impl NativeBackgroundHost {
@@ -6411,6 +6419,11 @@ impl NativeBackgroundHost {
             .ok_or_else(|| "Claude Code's record could not be found on this computer.".to_owned())
     }
 
+    #[cfg(test)]
+    pub(crate) fn forget_given(&self) {
+        crate::invariants::lock(&self.given).clear();
+    }
+
     /// One look for a run that continues a conversation; None when its turn is not in the record yet.
     fn continued(
         &self, run: &crate::claude_background::BackgroundRun, conversation: &str, reader: &crate::runtime_terminal::TranscriptReader,
@@ -6431,7 +6444,10 @@ impl NativeBackgroundHost {
         let this = meta["startedBy"]["kind"] == "terminal"
             && own.is_none_or(|own| crate::runtime_terminal::session(&rows).as_deref() == Some(own))
             && meta["createdAt"].as_str().and_then(at).is_some_and(|made| since.is_some_and(|since| made >= since))
-            && meta["prompt"].as_str().is_some_and(|prompt| start_of(prompt) == start_of(&run.prompt));
+            && meta["prompt"].as_str().is_some_and(|prompt| start_of(prompt) == start_of(&run.prompt))
+            // The same words asked twice in a minute: that answer is the first one's.
+            && crate::invariants::lock(&self.given).get(&tip).is_none_or(|(id, account)| *id == run.id && *account == run.account)
+            && !crate::claude_background::brought_in_by_another(&background_runs_path(&self.store), run, &tip);
         Ok(this.then_some(tip))
     }
 
@@ -6592,7 +6608,10 @@ impl crate::claude_background::BackgroundHost for NativeBackgroundHost {
                 (None, None) => return Refused("Claude Code never said which session it was.".into()),
             };
             match found {
-                Ok(Some(mission)) => return BroughtIn(mission),
+                Ok(Some(mission)) => {
+                    crate::invariants::lock(&self.given).insert(mission.clone(), (run.id.clone(), run.account.clone()));
+                    return BroughtIn(mission);
+                }
                 Ok(None) => why = "Its turn was not found in Claude Code's record of the conversation.".into(),
                 Err(said) => why = said,
             }
@@ -6612,6 +6631,7 @@ pub fn background_runs_for(
             program: None,
             prefix_args: Vec::new(),
             extra_env: Vec::new(),
+            given: Arc::default(),
         },
     )
 }
@@ -6630,6 +6650,7 @@ pub fn background_runs_for_with_program(
             program: Some(program.to_string()),
             prefix_args,
             extra_env,
+            given: Arc::default(),
         },
     )
 }
@@ -6902,4 +6923,31 @@ mod job222_resume_tests{
         assert!(resume_recorded_with(&f.store,request,&|_|false,|_,_,_|panic!("Auto from browser")).is_err());
         assert_eq!(std::fs::read(&path).unwrap(),before);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn a_dropped_event_makes_a_handoff_record_incomplete() {
+    let _store = hooks::no_saved_rules();
+    let store = store().unwrap();
+    let id = "m_dropped_event";
+    let writer = LedgerWriter::create_runtime_with(
+        &store, id, "Update the file", "fixture", "fixture", "codex", &[], None, &json!({}),
+    ).unwrap();
+    drop(writer);
+    let path = find_ledger(id).unwrap();
+    let header: Value = serde_json::from_str(
+        std::fs::read_to_string(&path).unwrap().lines().next().unwrap(),
+    ).unwrap();
+    let broken = json!({
+        "schemaVersion": header["schemaVersion"],
+        "ledgerSequence": 2,
+        "recordType": "mission.event",
+        "event": {"type": "tool.started", "payload": {"itemId": "edit"}},
+    });
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+    writeln!(file, "{broken}").unwrap();
+    let turn = turn_records(id).unwrap();
+    assert!(turn.incomplete, "the reader dropped a tool event from the history");
 }

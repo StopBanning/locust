@@ -170,7 +170,9 @@ pub struct FileArrivals {
 fn leaf(name: &str) -> bool {
     let mut parts = Path::new(name).components();
     matches!(parts.next(), Some(Component::Normal(_))) && parts.next().is_none()
-        && !name.contains(['/', '\\'])
+        // Only Windows reads a backslash as a folder; elsewhere it is a letter like any other, and a name with one that was
+        // watched but could not be read back threw away what every routine was waiting for.
+        && !name.contains('/') && (cfg!(unix) || !name.contains('\\'))
 }
 
 const FILE: &str = "routine-arrivals.json";
@@ -208,7 +210,12 @@ impl FileArrivals {
     /// The owner's record, or a new one when it cannot be read: the old one is kept under another name, and the first look
     /// counts every file already there as seen. So nothing runs twice, and what came while Locust was closed is missed.
     pub(crate) fn load_or_start_over(store: &Store) -> Result<Self, String> {
-        Self::load(store).or_else(|_| crate::shared_write::set_aside(store, FILE).map(|()| Self::new()))
+        Self::load(store).or_else(|unread| {
+            let still = || if Self::load(store).is_ok() { Err(unread) } else { Ok(()) };
+            crate::shared_write::set_aside(store, FILE, still).map(|()| Self::new())
+                // Another Locust may have written a good one meanwhile.
+                .or_else(|why| Self::load(store).map_err(|_| why))
+        })
     }
 
     /// The owner's durable observation. A corrupt file stays unknown.
@@ -768,6 +775,26 @@ mod tests {
         // A refused run gives back only what is still there.
         arrivals.restore("rt_1", &receipt, T0 + SETTLE_MS + 3).unwrap();
         assert!(arrivals.by_routine["rt_1"].pending.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_unix_filename_does_not_erase_other_watches_on_restart() {
+        let p = project();
+        let store = Store::new(p.0.join("native"), p.0.join("electron")).unwrap();
+        let mut watches = watching(&p.0);
+        watches.push(Watch { routine_id: "rt_2".into(), project: p.0.clone(), folder: "other".into() });
+        fs::create_dir(p.0.join("other")).unwrap();
+        fs::write(p.0.join(r"inbox/a\b.csv"), "existing").unwrap();
+        let mut arrivals = FileArrivals::new();
+        arrivals.poll(&watches, T0, false);
+        fs::write(p.0.join("other/report.csv"), "new").unwrap();
+        arrivals.poll(&watches, T0 + 1, false);
+        let now = T0 + SETTLE_MS + 2;
+        arrivals.poll(&watches, now, false);
+        arrivals.save(&store).unwrap();
+        let mut reopened = FileArrivals::load_or_start_over(&store).unwrap();
+        assert_eq!(reopened.ready("rt_2", now), ["report.csv"]);
     }
 
     #[test]

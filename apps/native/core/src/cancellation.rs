@@ -180,6 +180,14 @@ mod tests {
         assert!(stopped_before_any_tool(&summary(&[helper(vec![], Status::Done)], "claude", None)));
     }
 
+    /// Codex Cloud tells no steps: that none is known is not that none was taken, so the message is not offered again.
+    #[test]
+    fn a_task_in_codex_cloud_is_never_said_to_have_done_nothing() {
+        let quiet = summary(&[], "codex", None);
+        assert!(stopped_before_any_tool(&quiet));
+        assert!(!stopped_before_any_tool(&Summary { in_codex_cloud: true, ..quiet }));
+    }
+
     #[test]
     fn an_opencode_run_says_an_unreported_command_may_have_been_running() {
         assert!(summary(&[], "opencode", None).tools_reported_when_done);
