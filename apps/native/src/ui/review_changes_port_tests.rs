@@ -637,3 +637,26 @@ fn asking_for_a_conflict_to_be_resolved_takes_nothing_of_the_persons_and_says_wh
     assert_eq!(r.note, None);
     assert_eq!(r.problem.as_deref(), Some("Codec could not be asked just now, so nothing was sent. Ask again to resolve notes.txt."));
 }
+
+/// What the panel says about the branch is the person's only sign of what landing would carry: how many finished turns
+/// are saved on it, and which files are not saved on it yet.
+#[test]
+fn the_review_says_how_many_turns_are_saved_and_names_the_files_not_saved_yet() {
+    let said = |rt: &Runtime<State>| rt.elements().into_iter().filter_map(|e| e.text).collect::<Vec<_>>().join("\n");
+    let (_dir, s) = fixture(false, None);
+    let words = said(&rendered(s));
+    assert!(words.contains("1 turn saved on locust/codec since it left main. Nothing here is in your branch until you land it."),
+        "one saved turn is counted on its branch: {words}");
+    assert!(!words.contains("Nothing new on"), "a branch with a saved turn is not called empty: {words}");
+    assert!(!words.contains("Not saved on the branch yet"), "nothing is said to be unsaved when every file is saved: {words}");
+
+    let (_dir, mut s) = fixture(false, None);
+    let review = s.review.as_mut().unwrap().review.as_mut().unwrap();
+    review.turns.clear();
+    review.uncommitted = vec!["draft.md".into(), "notes.txt".into()];
+    let words = said(&rendered(s));
+    assert!(words.contains("Nothing new on locust/codec. Each turn Codec finishes is saved there as it ends."),
+        "a branch with no saved turn says so: {words}");
+    assert!(words.contains("Not saved on the branch yet (2): draft.md, notes.txt."),
+        "files edited but not saved on the branch are named: {words}");
+}
