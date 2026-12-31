@@ -210,7 +210,12 @@ impl FileArrivals {
     /// The owner's record, or a new one when it cannot be read: the old one is kept under another name, and the first look
     /// counts every file already there as seen. So nothing runs twice, and what came while Locust was closed is missed.
     pub(crate) fn load_or_start_over(store: &Store) -> Result<Self, String> {
-        Self::load(store).or_else(|_| crate::shared_write::set_aside(store, FILE).map(|()| Self::new()))
+        Self::load(store).or_else(|unread| {
+            let still = || if Self::load(store).is_ok() { Err(unread) } else { Ok(()) };
+            crate::shared_write::set_aside(store, FILE, still).map(|()| Self::new())
+                // Another Locust may have written a good one meanwhile.
+                .or_else(|why| Self::load(store).map_err(|_| why))
+        })
     }
 
     /// The owner's durable observation. A corrupt file stays unknown.

@@ -552,6 +552,12 @@ fn a_turn_with_an_answered_card_can_be_carried_to_another_agent() {
         "approval": {"approvalId": "a1", "kind": "command", "asked": "Run ls?", "answer": "allowed", "by": "card",
                      "askedAt": "2026-11-13T00:00:00.000Z", "occurredAt": "2026-11-13T00:00:00.000Z"}}).to_string());
     assert!(!turn_records("mission_prior").unwrap().incomplete);
+    let whole = fs::read(&prior).unwrap();
+    // Nothing says how to read it, so the event is left out: the record is not whole.
+    add(&json!({"recordType": "mission.event", "occurredAt": "2026-11-13T00:00:01.000Z", "ledgerSequence": next + 1,
+        "event": {"sequence": next + 1, "type": "message.delta", "occurredAt": "2026-11-13T00:00:01.000Z", "payload": {"text": "More"}}}).to_string());
+    assert!(turn_records("mission_prior").unwrap().incomplete, "an event that was left out counts");
+    fs::write(&prior, whole).unwrap();
     add("{\"schemaVersion\": 27, \"recordTy");
     assert!(turn_records("mission_prior").unwrap().incomplete, "a broken line still counts");
 }

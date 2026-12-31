@@ -154,9 +154,11 @@ fn tell_contention_for_test() {
 }
 
 /// Move a file of ours that cannot be read out of the way, whole and under a name of its own, so what it guarded can go
-/// on. A link in its place is left alone.
-pub(crate) fn set_aside(store: &Store, name: &str) -> Result<(), String> {
+/// on. A link in its place is left alone. `still` looks once nobody else can write it: another window may have put a
+/// good one there since the person was shown the bad one.
+pub(crate) fn set_aside(store: &Store, name: &str, still: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
     let _gate = lock(store, name)?;
+    still()?;
     let path = store.root().join(name);
     if store.check(&path).map_err(|e| e.to_string())? != path || !std::fs::symlink_metadata(&path).map_err(|e| e.to_string())?.is_file() {
         return Err("The saved file is not one Locust wrote. Nothing was changed.".into());

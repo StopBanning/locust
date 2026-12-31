@@ -358,6 +358,8 @@ pub struct Door {
     editors: Option<Arc<crate::cli_sessions::CliSessions>>,
     /// Sends what apps left waiting: a run's end does it, and that end may have come as the last engine went away.
     send_waiting: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// One change of the switches at a time, and whether the saved ones were read.
+    changing: Mutex<bool>,
 }
 
 pub(crate) struct VoiceDoor {
@@ -503,6 +505,7 @@ impl Door {
             disposed: AtomicBool::new(false),
             editors: None,
             send_waiting: None,
+            changing: Mutex::new(false),
         }
     }
 
@@ -663,6 +666,17 @@ impl Door {
     /// At start: the old connection file goes (a crashed process's token is never reused), the saved switches are read,
     /// and the door opens if it was on.
     pub fn load(&self) -> State {
+        self.load_held(&mut self.changing.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    /// The saved switches, read if this door has not read them yet.
+    pub(crate) fn load_once(&self) {
+        let mut loaded = self.changing.lock().unwrap_or_else(|e| e.into_inner());
+        if !*loaded { self.load_held(&mut loaded); }
+    }
+
+    fn load_held(&self, loaded: &mut bool) -> State {
+        *loaded = true;
         // An open door's file is its live one, not a crashed process's: a window joining the engine that serves it
         // (`--serve-door`) loads it again, and that must not cut every app off (LIVE2 #15).
         let open = self.listening.lock().unwrap_or_else(|e| e.into_inner()).is_some();
@@ -688,6 +702,7 @@ impl Door {
     }
 
     pub fn set_enabled(&self, enabled: bool) -> State {
+        let _one = self.changing.lock().unwrap_or_else(|e| e.into_inner());
         if self.disposed.load(Ordering::SeqCst) {
             return self.state(None);
         }
@@ -714,6 +729,7 @@ impl Door {
 
     /// A switch that is not saved is not changed: a restart must not bring back what the screen no longer shows.
     fn set_flag(&self, change: impl Fn(&mut Settings, bool), next: bool, failed: &str) -> State {
+        let _one = self.changing.lock().unwrap_or_else(|e| e.into_inner());
         let before = self.settings();
         change(&mut self.settings.lock().unwrap_or_else(|e| e.into_inner()), next);
         match self.save() {

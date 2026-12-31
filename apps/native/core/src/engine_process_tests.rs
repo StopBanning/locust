@@ -347,7 +347,7 @@ fn door_call(connection: &Path, body: &str) -> String {
 #[cfg(unix)]
 #[test]
 fn the_engine_serves_the_door_its_turns_are_the_engines_and_no_app_answers_a_card() {
-    // Plan E4. The engine keeps one door per process (a static), so this is the only test that opens it.
+    // Plan E4. The engine keeps one door per data folder.
     let t = Temp::new();
     let store = t.store();
     let work = t.0.join("work").to_string_lossy().into_owned();
@@ -394,6 +394,21 @@ fn the_engine_serves_the_door_its_turns_are_the_engines_and_no_app_answers_a_car
     assert!(!connection.exists(), "a closed door leaves no connection file");
     let saved: Value = serde_json::from_str(&std::fs::read_to_string(store.root().join(crate::door::SETTINGS_FILE)).unwrap()).unwrap();
     assert_eq!(saved["enabled"], false);
+}
+
+/// An engine that was started again may hear the person's choice before it is told to open its door.
+#[cfg(unix)]
+#[test]
+fn a_door_choice_made_before_the_engine_read_the_saved_ones_keeps_the_others() {
+    let t = Temp::new();
+    let store = t.store();
+    std::fs::create_dir_all(store.root()).unwrap();
+    std::fs::write(store.root().join(crate::door::SETTINGS_FILE), r#"{"enabled":false,"conversations":true}"#).unwrap();
+    let _hook = native::hooks::install(store.clone(), None);
+    let server = Server::start(store.root()).unwrap();
+    let window = Client::new(server.socket().to_path_buf());
+    let state = window.door(DoorChange::OwnMode(true)).unwrap();
+    assert!(state.settings.own_mode && state.settings.conversations, "the other switches stay as they were saved");
 }
 
 // The separate process uses a Unix socket; Windows runs its one local owner.

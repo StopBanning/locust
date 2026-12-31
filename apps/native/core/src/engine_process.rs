@@ -499,6 +499,9 @@ pub(crate) fn adopt_door(door: crate::door::Door) -> &'static crate::door::Door 
 
 fn change_door(change: DoorChange) -> Result<crate::door::State, String> {
     let door = engine_door()?;
+    // An engine that was started again may be given the person's choice before it is told to open its door: the choice is
+    // made on what they had saved, not on nothing.
+    if !matches!(change, DoorChange::Load | DoorChange::Read) { door.load_once(); }
     Ok(match change {
         DoorChange::Load => door.load(),
         DoorChange::Read => door.state(None),

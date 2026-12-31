@@ -120,6 +120,40 @@ fn a_stop_ends_a_background_job_in_a_group_of_its_own() {
     a_stop_leaves_nothing_of("set -m; (trap '' INT; exec sleep 60) </dev/null >/dev/null 2>&1 & set +m;");
 }
 
+/// A turn is dropped after a Stop, and the agent ends in the moment between the look at it and the reap.
+#[cfg(unix)]
+#[test]
+fn a_stopped_agent_that_ends_as_it_is_closed_leaves_nothing_running() {
+    let mut child = spawn(
+        Command::new("/bin/sh").args(["-c", "sleep 60 </dev/null >/dev/null 2>&1 & echo $!; exec >&-; while :; do sleep 0.1; done"]),
+        Stdio::null(),
+        Stdio::null(),
+    )
+    .unwrap();
+    let mut said = String::new();
+    child.stdout.take().unwrap().read_to_string(&mut said).unwrap();
+    let left: u32 = said.trim().parse().unwrap();
+    let control = Control::default();
+    control.cancel_at(Instant::now() + Duration::from_secs(600));
+    let pid = child.id();
+    AFTER_THE_LOOK.with(|slot| {
+        *slot.borrow_mut() = Some(Box::new(move || {
+            unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+            crate::load_waits::wait_for("the agent to end", || ended_unreaped(pid));
+        }));
+    });
+    control.close_and_reap(&mut child);
+    let gone_by = Instant::now() + Duration::from_secs(5);
+    while !started_at(&[left]).is_empty() && Instant::now() < gone_by {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let survived = !started_at(&[left]).is_empty();
+    if survived {
+        unsafe { libc::kill(left as i32, libc::SIGKILL) };
+    }
+    assert!(!survived, "what the stopped agent had started went on");
+}
+
 #[test]
 fn an_agent_that_ends_by_itself_keeps_what_it_left_running() {
     // Nobody asked for a stop, so a server the agent was asked to start is not ended with it.

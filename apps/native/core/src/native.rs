@@ -2362,7 +2362,7 @@ pub fn turn_records(mission: &str) -> Option<TurnRecords> {
     // refused every switch to another agent.
     // An event the reader cannot place is damage all the same: it may be the only word of a file that was changed.
     let damaged = |line: &str| !serde_json::from_str::<Value>(line).is_ok_and(|record| match record["recordType"].as_str() {
-        Some("mission.event") => record["event"]["sequence"].is_u64() && record["event"]["type"].is_string(),
+        Some("mission.event") => crate::ledger::decode_value(record.clone()).is_some(),
         kind => kind.is_some(),
     });
     let incomplete = records.len() < lines && text.lines().any(|line| !line.trim().is_empty() && damaged(line));
@@ -6391,6 +6391,8 @@ pub struct NativeBackgroundHost {
     program: Option<String>,
     prefix_args: Vec<String>,
     extra_env: Vec<(String, String)>,
+    /// Which run each turn was given to since this began, whether or not the list of runs could be saved.
+    given: Arc<Mutex<HashMap<String, (String, Option<String>)>>>,
 }
 
 impl NativeBackgroundHost {
@@ -6415,6 +6417,11 @@ impl NativeBackgroundHost {
             .ok_or_else(|| "Claude Code's record could not be found on this computer.".to_owned())
     }
 
+    #[cfg(test)]
+    pub(crate) fn forget_given(&self) {
+        crate::invariants::lock(&self.given).clear();
+    }
+
     /// One look for a run that continues a conversation; None when its turn is not in the record yet.
     fn continued(
         &self, run: &crate::claude_background::BackgroundRun, conversation: &str, reader: &crate::runtime_terminal::TranscriptReader,
@@ -6437,6 +6444,7 @@ impl NativeBackgroundHost {
             && meta["createdAt"].as_str().and_then(at).is_some_and(|made| since.is_some_and(|since| made >= since))
             && meta["prompt"].as_str().is_some_and(|prompt| start_of(prompt) == start_of(&run.prompt))
             // The same words asked twice in a minute: that answer is the first one's.
+            && crate::invariants::lock(&self.given).get(&tip).is_none_or(|(id, account)| *id == run.id && *account == run.account)
             && !crate::claude_background::brought_in_by_another(&background_runs_path(&self.store), run, &tip);
         Ok(this.then_some(tip))
     }
@@ -6598,7 +6606,10 @@ impl crate::claude_background::BackgroundHost for NativeBackgroundHost {
                 (None, None) => return Refused("Claude Code never said which session it was.".into()),
             };
             match found {
-                Ok(Some(mission)) => return BroughtIn(mission),
+                Ok(Some(mission)) => {
+                    crate::invariants::lock(&self.given).insert(mission.clone(), (run.id.clone(), run.account.clone()));
+                    return BroughtIn(mission);
+                }
                 Ok(None) => why = "Its turn was not found in Claude Code's record of the conversation.".into(),
                 Err(said) => why = said,
             }
@@ -6618,6 +6629,7 @@ pub fn background_runs_for(
             program: None,
             prefix_args: Vec::new(),
             extra_env: Vec::new(),
+            given: Arc::default(),
         },
     )
 }
@@ -6636,6 +6648,7 @@ pub fn background_runs_for_with_program(
             program: Some(program.to_string()),
             prefix_args,
             extra_env,
+            given: Arc::default(),
         },
     )
 }

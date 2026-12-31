@@ -669,6 +669,20 @@ fn a_cloud_threads_row_takes_the_ending_that_was_saved_for_it() {
     });
 }
 
+/// A task an older Codex started is still pending beside a followed one: the list is read every 15 s, not at every look.
+#[test]
+fn an_old_pending_task_beside_a_followed_one_does_not_read_the_list_at_every_look() {
+    let (_w, mut rt) = cloud_open(pending_thread());
+    let s = &mut rt.state;
+    let old = CloudTask { task_id: "task_e_old".into(), ..s.cloud.codex.tasks[0].clone() };
+    s.cloud.codex.tasks.push(old);
+    s.cloud.codex.legacy_cloud = Some(false);
+    let now = s.cloud.now_ms + 60_000;
+    s.cloud.codex.next_refresh_ms = now;
+    poll(s, (now as f64 + 0.5) / 1000.0);
+    assert_eq!(s.cloud.codex.next_refresh_ms, now + REFRESH_INTERVAL_MS);
+}
+
 /// The row shows as soon as Codex names the thread, stays when a slower read of the folder lands without it, and takes
 /// its ending when the turn finishes.
 #[test]

@@ -68,6 +68,49 @@ fn the_door_is_off_until_turned_on_and_answers_only_its_current_token() {
     assert_eq!(saved["enabled"], false);
 }
 
+/// An engine that was started again reads the saved switches while the person turns the door off: off is what stands.
+#[test]
+fn a_door_turned_off_while_it_is_being_opened_stays_off() {
+    let dir = temp("off-meanwhile");
+    std::fs::write(dir.join(SETTINGS_FILE), r#"{"enabled":true}"#).unwrap();
+    let (opening, at) = std::sync::mpsc::channel();
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let (opening, wait) = (Mutex::new(opening), Mutex::new(wait));
+    let door = Arc::new(echo_door(&dir).with_protect_file(Arc::new(move |_: &Path| {
+        let _ = opening.lock().unwrap().send(());
+        let _ = wait.lock().unwrap().recv();
+        Ok(())
+    })));
+    let loading = door.clone();
+    let loading = std::thread::spawn(move || loading.load());
+    at.recv_timeout(crate::load_waits::UNDER_LOAD).expect("the door is being opened");
+    let switch = door.clone();
+    let (done, off) = std::sync::mpsc::channel();
+    let switch = std::thread::spawn(move || { switch.set_enabled(false); let _ = done.send(()); });
+    // Time enough for a switch that does not wait for the opening.
+    let _ = off.recv_timeout(Duration::from_millis(500));
+    go.send(()).unwrap();
+    loading.join().unwrap();
+    switch.join().unwrap();
+    assert!(!door.state(None).settings.enabled, "the person turned it off");
+    assert!(!door.connection_path().exists());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_door_reads_what_was_saved_once_before_its_first_change() {
+    let dir = temp("load-once");
+    std::fs::write(dir.join(SETTINGS_FILE), r#"{"enabled":false,"conversations":true}"#).unwrap();
+    let door = echo_door(&dir);
+    door.load_once();
+    assert!(door.state(None).settings.conversations);
+    door.set_conversations(false);
+    std::fs::write(dir.join(SETTINGS_FILE), r#"{"enabled":false,"conversations":true}"#).unwrap();
+    door.load_once();
+    assert!(!door.state(None).settings.conversations, "it was read already");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn f608_only_a_cloud_read_receives_the_long_bridge_budget_and_is_sent_once() {
     let dir = temp("f608");

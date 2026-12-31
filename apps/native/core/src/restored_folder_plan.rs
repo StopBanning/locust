@@ -58,6 +58,11 @@ struct Plan {
     complete: bool,
 }
 impl Plan {
+    /// What a finished move says, also when it is asked again because its first answer was lost.
+    fn told(&self) -> Result<(), String> {
+        if self.moves.iter().flat_map(|one| &one.missions).any(|one| one.untold) { return Err(ONE_UNTOLD.into()); }
+        Ok(())
+    }
     fn valid(&self) -> bool {
         if self.version != 1 || !crate::ledger::safe_id(&self.id) || self.moves.is_empty()
             || self.moves.len() > MAX_MOVES { return false; }
@@ -123,10 +128,10 @@ pub(super) fn pending(store: &Store) -> Result<Option<(String, Vec<FolderMove>)>
 /// The way out of a plan that cannot be read: it is kept under another name, and what it had not moved is found again.
 /// One that can be read is only put away when the person was shown that very move and why it cannot be finished.
 pub(super) fn set_aside(store: &Store, shown: Option<&str>) -> Result<(), String> {
-    if matches!(read(store), Ok(plan) if !plan.as_ref().is_some_and(|plan| !plan.complete && shown == Some(plan.id.as_str()))) {
-        return Err(FOLDERS_CHANGED.into());
-    }
-    crate::shared_write::set_aside(store, PLAN_FILE)
+    crate::shared_write::set_aside(store, PLAN_FILE, || match read(store) {
+        Ok(plan) if !plan.as_ref().is_some_and(|plan| !plan.complete && shown == Some(plan.id.as_str())) => Err(FOLDERS_CHANGED.into()),
+        _ => Ok(()),
+    })
 }
 
 pub(super) fn directory_identity(path: &Path) -> Result<String, String> {
@@ -342,7 +347,7 @@ pub(super) fn apply(store: &Store, reviewed: &[FolderMove], plan_id: Option<&str
             }
             sync_root(store)?;
             applied.extend(plan.moves.iter().map(|m| m.reviewed.clone()));
-            return Ok(());
+            return plan.told();
         }
         if !plan.moves.iter().all(|m| reserved.contains_key(&m.identity)) {
             return Err(FOLDERS_CHANGED.into());
@@ -404,8 +409,7 @@ pub(super) fn apply(store: &Store, reviewed: &[FolderMove], plan_id: Option<&str
         if refused || !plan.moves.iter().all(Move::done) { return Err(NOT_SAVED.into()); }
         plan.complete = true;
         save(store, &plan)?;
-        if plan.moves.iter().flat_map(|one| &one.missions).any(|one| one.untold) { return Err(ONE_UNTOLD.into()); }
-        Ok(())
+        plan.told()
     })();
     (applied, result)
 }
@@ -676,6 +680,24 @@ mod tests {
     }
 
     #[test]
+    fn a_plan_another_window_finishes_meanwhile_is_not_set_aside() {
+        let f=Fixture::new();
+        let p=f.ready();
+        let id=p.id.clone();
+        let other=crate::shared_write::lock(&f.store,PLAN_FILE).unwrap();
+        let store=f.store.clone();
+        crate::shared_write::on_contention_for_test(move || {
+            let mut p=p;
+            for one in &mut p.moves { one.registry_done=true; one.team_done=true; }
+            p.complete=true;
+            save(&store,&p).unwrap();
+            drop(other);
+        });
+        assert_eq!(set_aside(&f.store,Some(&id)),Err(FOLDERS_CHANGED.into()));
+        assert!(read(&f.store).unwrap().is_some_and(|p| p.complete),"the finished move's receipt stays");
+    }
+
+    #[test]
     fn a_conversation_deleted_since_the_move_was_reviewed_does_not_hold_the_folder() {
         let f=Fixture::new();
         let ledger=f.ledger("mission_sample");
@@ -747,6 +769,9 @@ mod tests {
         assert!(pending(&f.store).unwrap().is_some());
         mode(0o600);
         assert_eq!(apply(&f.store, f.reviewed(), Some(&plan.id)).1, Err(ONE_UNTOLD.into()));
+        // The answer was lost and the move is asked again: it is over, and still says one was left out.
+        let (applied, said) = apply(&f.store, f.reviewed(), Some(&plan.id));
+        assert_eq!((applied.as_slice(), said), (f.reviewed(), Err(ONE_UNTOLD.into())));
     }
 
     #[test]

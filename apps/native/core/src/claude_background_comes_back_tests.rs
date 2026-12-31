@@ -180,9 +180,13 @@ fn the_same_words_asked_twice_are_not_both_answered_by_the_first_answer() {
     transcript(&desk.home(), FIRST);
     let first = BackgroundRun { session_id: Some(FIRST.into()), conversation: Some("mission_first".into()), ..desk.run() };
     let mission = desk.back(&first);
+    let second = BackgroundRun { id: "be40960b".into(), started_at: "2026-10-07T10:00:30.000Z".into(), ..first.clone() };
+    let unsaved = desk.runs.host.bring_in(&second);
+    assert!(matches!(unsaved, BringInOutcome::Refused(_)), "the list of runs could not be saved, and it was given the first one's answer");
+    // The next start knows it from the list.
+    desk.runs.host.forget_given();
     let saved = BackgroundRun { brought_in: Some(mission.clone()), ..first.clone() };
     fs::write(crate::native::background_runs_path(&desk.store), json!([saved.to_json()]).to_string()).unwrap();
-    let second = BackgroundRun { id: "be40960b".into(), started_at: "2026-10-07T10:00:30.000Z".into(), ..first.clone() };
     let BringInOutcome::Refused(why) = desk.runs.host.bring_in(&second) else { panic!("it was given the first one's answer") };
     assert_eq!(why, "Its turn was not found in Claude Code's record of the conversation.");
     assert_eq!(desk.back(&first), mission, "the first one still finds its own");

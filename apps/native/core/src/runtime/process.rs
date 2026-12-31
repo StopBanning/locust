@@ -410,10 +410,22 @@ impl Control {
 
     fn close_and_reap_with(&self, child: &mut OwnedChild, signal: impl FnOnce(&mut OwnedChild)) {
         let mut state = crate::invariants::lock(&self.state);
+        // One look decides. It may end right after it: its number is still its own until it is reaped below, so the signal
+        // reaches what it leaves behind.
         #[cfg(unix)]
-        Self::end_left_behind(&mut state, child.id());
+        let running = !state.closed && still_runs(child.id());
+        #[cfg(not(unix))]
+        let running = false;
+        #[cfg(all(test, unix))]
+        if let Some(hook) = AFTER_THE_LOOK.with(|slot| slot.borrow_mut().take()) {
+            hook();
+        }
+        #[cfg(unix)]
+        if !running {
+            Self::end_left_behind(&mut state, child.id());
+        }
         // Drop can also be the only reaper. Signal only while the PID still belongs to this child.
-        if !state.closed && !Self::no_longer_owned(&child.try_wait()) {
+        if running || (!state.closed && !Self::no_longer_owned(&child.try_wait())) {
             signal(child);
         }
         self.close(&mut state);
@@ -1227,6 +1239,11 @@ fn ended_unreaped(pid: u32) -> bool {
 #[cfg(unix)]
 fn still_runs(pid: u32) -> bool {
     ended_yet(pid) == Some(false)
+}
+
+#[cfg(all(test, unix))]
+thread_local! {
+    static AFTER_THE_LOOK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(unix)]
