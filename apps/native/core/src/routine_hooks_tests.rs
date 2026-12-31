@@ -868,6 +868,24 @@ fn redacts_the_password_a_call_already_sent_once_the_link_has_been_replaced() {
     assert!(!starts[0].prompt.contains(&old));
 }
 
+#[test]
+fn retiring_a_claim_after_confirmed_link_removal_is_idempotent() {
+    let f = Fixture::new(&["Summarize the event."]);
+    f.hooks.sync().unwrap();
+    f.call("fixture event");
+    f.hooks.sync().unwrap();
+    let batch = f.hooks.ready(&f.routine_id).unwrap().unwrap();
+    f.hooks.fired(&f.routine_id, &batch).unwrap();
+
+    let mut routine = crate::routines::progress::get(&f.store, &f.routine_id).unwrap().unwrap();
+    routine["schedule"] = Value::Null;
+    crate::routines::save(&f.store, routine).unwrap();
+    f.hooks.sync().unwrap();
+    f.advance(WEEK_MS + 1);
+    f.hooks.sync().unwrap();
+    assert_eq!(f.hooks.retire_claim(&f.routine_id, &batch.ids), Ok(()));
+}
+
 // case: drops a retired password from the file once it is older than a week
 #[test]
 fn drops_a_retired_password_from_the_file_once_it_is_older_than_a_week() {

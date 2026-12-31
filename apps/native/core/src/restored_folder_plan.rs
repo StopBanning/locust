@@ -26,6 +26,9 @@ struct Mission {
     mission: String,
     run: String,
     done: bool,
+    /// It could not be told, and will not be: said when the whole move is over, however many presses that took.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    untold: bool,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -119,7 +122,8 @@ pub(super) fn pending(store: &Store) -> Result<Option<(String, Vec<FolderMove>)>
 
 /// The way out of a plan that cannot be read: it is kept under another name, and what it had not moved is found again.
 pub(super) fn set_aside(store: &Store) -> Result<(), String> {
-    if read(store).is_ok() { return Err(FOLDERS_CHANGED.into()); }
+    // One that cannot be read, or one that waits: something it would change was changed since, so no press can finish it.
+    if matches!(read(store), Ok(plan) if plan.as_ref().is_none_or(|plan| plan.complete)) { return Err(FOLDERS_CHANGED.into()); }
     crate::shared_write::set_aside(store, PLAN_FILE)
 }
 
@@ -238,7 +242,7 @@ fn prepare(store: &Store, reviewed: &[FolderMove]) -> Result<Plan, String> {
             if file.file_name().to_str() != Some(format!("{mission}.jsonl").as_str()) { return Err(NOT_SAVED.into()); }
             mission_count += 1;
             if mission_count > MAX_MISSIONS { return Err(NOT_SAVED.into()); }
-            one.missions.push(Mission {mission, run, done: false});
+            one.missions.push(Mission {mission, run, done: false, untold: false});
         },
         Err(e) if e.kind() == io::ErrorKind::NotFound => {},
         Err(_) => return Err(NOT_SAVED.into()),
@@ -345,7 +349,6 @@ pub(super) fn apply(store: &Store, reviewed: &[FolderMove], plan_id: Option<&str
         sync_root(store)?;
         let dir = store.ledger_dir().map_err(|_| NOT_SAVED)?;
         let mut refused = false;
-        let mut untold = false;
         for i in 0..plan.moves.len() {
             let one = &plan.moves[i];
             if directory_identity(Path::new(&one.reviewed.path))? != one.identity { return Err(FOLDERS_CHANGED.into()); }
@@ -365,6 +368,7 @@ pub(super) fn apply(store: &Store, reviewed: &[FolderMove], plan_id: Option<&str
                 save(store, &plan)?;
             }
             for j in 0..plan.moves[i].missions.len() {
+                let mut untold = false;
                 let one = &plan.moves[i];
                 let mission = &one.missions[j];
                 if mission.done { continue; }
@@ -388,6 +392,7 @@ pub(super) fn apply(store: &Store, reviewed: &[FolderMove], plan_id: Option<&str
                     }
                 }
                 plan.moves[i].missions[j].done = true;
+                plan.moves[i].missions[j].untold = untold;
                 save(store, &plan)?;
             }
             if plan.moves[i].done() {
@@ -397,7 +402,7 @@ pub(super) fn apply(store: &Store, reviewed: &[FolderMove], plan_id: Option<&str
         if refused || !plan.moves.iter().all(Move::done) { return Err(NOT_SAVED.into()); }
         plan.complete = true;
         save(store, &plan)?;
-        if untold { return Err(ONE_UNTOLD.into()); }
+        if plan.moves.iter().flat_map(|one| &one.missions).any(|one| one.untold) { return Err(ONE_UNTOLD.into()); }
         Ok(())
     })();
     (applied, result)
@@ -705,6 +710,26 @@ mod tests {
         apply(&f.store,f.reviewed(),None).1.unwrap();
         assert_eq!(f.registry().as_deref(),Some(f.moved.path.as_str()));
         assert!(std::fs::read_to_string(ledger).unwrap().contains("host.folder_moved"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_skipped_conversation_is_reported_after_retrying_another() {
+        use std::io::Write;
+        use std::os::unix::fs::PermissionsExt;
+
+        let f = Fixture::new();
+        let damaged = f.ledger("mission_a");
+        let retry = f.ledger("mission_b");
+        let plan = f.ready();
+        std::fs::OpenOptions::new().append(true).open(damaged).unwrap()
+            .write_all(b"{\"recordType\":").unwrap();
+        let mode = |bits| std::fs::set_permissions(&retry, std::fs::Permissions::from_mode(bits)).unwrap();
+        mode(0o400);
+        assert_eq!(apply(&f.store, f.reviewed(), Some(&plan.id)).1, Err(NOT_SAVED.into()));
+        assert!(pending(&f.store).unwrap().is_some());
+        mode(0o600);
+        assert_eq!(apply(&f.store, f.reviewed(), Some(&plan.id)).1, Err(ONE_UNTOLD.into()));
     }
 
     #[test]

@@ -187,7 +187,7 @@ pub use plan::{WAITING, UNREADABLE};
 pub fn pending_plan(store: &crate::store::Store) -> Result<Option<(String, Vec<FolderMove>)>, String> {
     plan::pending(store)
 }
-/// Put a plan that cannot be read out of the way (see [`plan`]).
+/// Put a plan that cannot be read, or cannot be finished, out of the way (see [`plan`]): what it did stays done.
 pub fn set_plan_aside(store: &crate::store::Store) -> Result<(), String> {
     plan::set_aside(store)
 }

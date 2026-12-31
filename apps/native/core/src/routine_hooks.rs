@@ -1017,7 +1017,8 @@ impl RoutineHooks {
         let _gate = self.write_gate()?;
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         self.load(&mut inner)?;
-        let Some(mut entry) = inner.saved.entries.get(id).cloned() else { return Err(CANNOT_READ.into()); };
+        // The file was read, and holds no such link: it was closed and its record let go, and no call of it waits.
+        let Some(mut entry) = inner.saved.entries.get(id).cloned() else { return Ok(()); };
         let Some(pending) = entry.pending.clone() else { return Ok(()); };
         if !ids.iter().any(|letter| pending.ids.contains(letter)) { return Ok(()); }
         if pending.count != pending.ids.len() as u64 || !ids.iter().all(|letter| pending.ids.contains(letter)) {

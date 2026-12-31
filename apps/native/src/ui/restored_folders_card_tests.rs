@@ -254,6 +254,27 @@ fn job256_a_pending_folder_move_is_offered_after_reopening_but_not_run_until_pre
     assert_eq!(std::fs::read_to_string(&t.ledger).unwrap().matches("host.folder_moved").count(), 1);
 }
 
+/// Something the move depends on changed after it had begun: it stops there on every press, and while it waited nothing
+/// could be sent in that project, with no way out.
+#[cfg(unix)]
+#[test]
+fn a_waiting_move_that_can_no_longer_be_finished_can_be_set_aside() {
+    let mut t = setup(None);
+    let store = t.rt.state.data.clone().unwrap();
+    allow(&t.ledger, 0o400);
+    press(&mut t.rt, "restore-folders-apply");
+    allow(&t.ledger, 0o600);
+    assert!(t.rt.find("restore-folders-aside").is_none(), "a press can still finish this one");
+    let plan = store.root().join("restored-folder-plan.json");
+    std::fs::remove_dir_all(&t.local).unwrap();
+    press(&mut t.rt, "restore-folders-apply");
+    assert!(words(&t.rt).contains(locust_core::restored_folders::FOLDERS_CHANGED), "{}", words(&t.rt));
+    assert!(plan.exists(), "it waits until the person says otherwise");
+    press(&mut t.rt, "restore-folders-aside");
+    assert!(!plan.exists());
+    assert!(locust_core::restored_folders::pending_plan(&store).unwrap().is_none(), "nothing is held up any more");
+}
+
 #[test]
 fn apply_leaves_the_open_folder_alone_when_it_was_another_one() {
     let mut t = setup(Some("/Users/someone/elsewhere"));

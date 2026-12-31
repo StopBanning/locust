@@ -1077,6 +1077,8 @@ fn new_runner_options(s: &State) -> Vec<crate::settings_panel::components::Selec
 }
 
 fn choose_new_runner(s: &mut State, at: usize) {
+    // The save on its way gives it to who was picked; it would keep them, whoever the box named afterwards.
+    if s.routines.write_pending.is_some() { return; }
     let owner = at.checked_sub(1).and_then(|i| s.teammates.get(i)).map(|mate| mate.id.clone());
     s.routines.entry["teammateId"] = json!(owner);
     read_check(s);
@@ -1087,7 +1089,7 @@ fn new_runner_select<'a>(s: &State, options: &'a [crate::settings_panel::compone
     let current = s.teammates.iter().position(|mate| Some(mate.id.as_str()) == owner).map_or(0, |at| at + 1);
     crate::settings_panel::components::Select {
         key: NEW_RUNNER, label: "Who runs it", current: Some(current), options,
-        disabled: false, width: 0.0, choose: choose_new_runner,
+        disabled: s.routines.write_pending.is_some(), width: 0.0, choose: choose_new_runner,
     }
 }
 

@@ -285,6 +285,7 @@ pub(super) fn apply(s: &mut State, running: bool) {
 
 /// A saved move that cannot be read is kept under another name, and the folders still missing are looked for again.
 fn set_aside(s: &mut State) {
+    if s.restore_applying { return; }
     let Some(store) = s.data.clone() else { return };
     match restored_folders::set_plan_aside(&store) {
         Ok(()) => { s.restore_folders = Finding::default(); show(s); }
@@ -379,12 +380,16 @@ pub(super) fn card(s: &State, p: &Palette) -> Option<El> {
         crate::look::controls::button(&l, "Set it aside", crate::look::controls::Tone::Neutral, false)
             .key("restore-folders-aside").on_press(set_aside)
     } else if blocked { apply.hit() } else { apply.on_press(start_apply) };
+    // A move that stopped at something changed since stops there on every press, and its folder can take no message.
+    let aside = (finding.plan.is_some() && !working && finding.message.starts_with(restored_folders::FOLDERS_CHANGED))
+        .then(|| crate::look::controls::button(&l, "Set it aside", crate::look::controls::Tone::Neutral, false)
+            .key("restore-folders-aside").on_press(set_aside));
     let later = crate::look::controls::button(&l, "Later", crate::look::controls::Tone::Neutral,working).key("restore-folders-later");
     let later = if working { later.disabled(true).cursor(rune::Cursor::Default).hit() } else {
         later.on_press(|s: &mut State| { if !s.restore_applying { s.restore_folders = Finding::default(); } })
     };
     Some(body.child(text(message.to_owned()).key("restore-folders-said").font(l.ty.body).color(l.c("text-secondary")).wrap())
-        .child(row().gap(8.0).child(apply).child(later)))
+        .child(row().gap(8.0).child(apply).children(aside).child(later)))
 }
 
 #[cfg(test)]
