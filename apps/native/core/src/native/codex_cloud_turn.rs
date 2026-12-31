@@ -155,7 +155,11 @@ pub(super) fn send(job: Send, origin: Origin, store: Store, mode: Mode, clock: c
         row.teammate_id = (!is_nobody(&job.teammate)).then(|| job.teammate.id.clone());
         (Some(row), notes)
     } else { (None, Vec::new()) };
-    let model = job.model.clone().or_else(|| job.teammate.model.clone()).filter(|m| !m.is_empty() && m != "account-default");
+    // A task that is there keeps the model and the level it began with, whatever is picked now, and its record says those.
+    let began = thread.as_ref().and(previous.as_deref()).and_then(turn_records)
+        .map(|turn| (turn.metadata["model"].as_str().map(str::to_owned), turn.metadata["effort"].as_str().map(str::to_owned)));
+    let (model, effort) = began.unwrap_or_else(|| (job.model.clone().or_else(|| job.teammate.model.clone()), job.effort.clone()));
+    let model = model.filter(|m| !m.is_empty() && m != "account-default");
     let id = new_id();
     let anchor = job.conversation.clone().unwrap_or_else(|| id.clone());
     let flag = Arc::new(AtomicBool::new(false));
@@ -164,7 +168,7 @@ pub(super) fn send(job: Send, origin: Origin, store: Store, mode: Mode, clock: c
         && real_tip(conversation)? != previous.as_deref().unwrap_or_default() {
         return Err(MOVED_ON.into());
     }
-    let args = codex_cloud::exec_args(thread.as_deref(), model.as_deref(), job.effort.as_deref(), &job.prompt);
+    let args = codex_cloud::exec_args(thread.as_deref(), model.as_deref(), effort.as_deref(), &job.prompt);
     let continuation = previous.as_ref().map(|tip| Continuation { mission_id: tip.clone(), thread: thread.clone() });
     // The mode is only what was asked for: Codex Cloud is told none. It may change its own copy of the repository, and a
     // record has to say what a turn could do: one that says nothing is not opened by the Electron app.
@@ -172,7 +176,7 @@ pub(super) fn send(job: Send, origin: Origin, store: Store, mode: Mode, clock: c
         "mode": mode.as_str(), "sandbox": "workspace-write", "peerDeliveryFailed": false, "receivedPeerCount": 0,
         "resolvedRouteId": route_id_at_start("codex", model.as_deref(), account.as_deref())});
     extra[MARK] = json!(true);
-    if let Some(effort) = &job.effort { extra["effort"] = json!(effort); }
+    if let Some(effort) = &effort { extra["effort"] = json!(effort); }
     if let Some(account) = &account { extra["account"] = json!(account); }
     if let Some(by) = &origin.started_by { extra["startedBy"] = by.clone(); }
     if let Some(relay) = &origin.relay { extra["relay"] = relay.clone(); }
@@ -200,7 +204,7 @@ pub(super) fn send(job: Send, origin: Origin, store: Store, mode: Mode, clock: c
         if let Err(why) = crate::people::record_owner(&store, &id, &job.teammate.id) { return Err(not_begun(&mut writer, why)); }
         approvals_channel().register_teammate(&id, &job.teammate.id);
         let mut route = json!({"runtime": "codex", "model": model.as_deref().unwrap_or("account-default"), "mode": mode.as_str()});
-        if let Some(effort) = &job.effort { route["effort"] = json!(effort); }
+        if let Some(effort) = &effort { route["effort"] = json!(effort); }
         if let Some(account) = &account { route["account"] = json!(account); }
         let _ = crate::people::remember_route_of_start(&store, &job.teammate.id, &route);
     }
@@ -209,7 +213,7 @@ pub(super) fn send(job: Send, origin: Origin, store: Store, mode: Mode, clock: c
     writer.when_began(Box::new(move || began.began()));
     clock.admitted(&id);
     clock.show(crate::start_timing::Phase::StartingRuntime);
-    let turn = Turn { prompt: job.prompt.clone(), folder: folder.clone(), model: model.clone(), effort: job.effort.clone(),
+    let turn = Turn { prompt: job.prompt.clone(), folder: folder.clone(), model: model.clone(), effort: effort.clone(),
         resume: thread, mode, approvals: None, mission_id: id.clone(), run_id: format!("run_{id}") };
     let runtime = CodexCloud::new(tools.program, tools.env, tools.look);
     follow(Following { id: id.clone(), teammate: job.teammate, row },

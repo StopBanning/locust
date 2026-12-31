@@ -52,7 +52,7 @@ fn over(id: &str) {
     }
 }
 
-fn said(events: &[Value]) -> Vec<String> {
+fn said_words(events: &[Value]) -> Vec<String> {
     events.iter().filter(|e| e["type"] == "message.delta").map(|e| e["payload"]["text"].as_str().unwrap().to_owned()).collect()
 }
 
@@ -77,7 +77,7 @@ fn a_cloud_task_is_a_conversation_and_a_follow_up_stays_in_the_cloud() {
     assert!(marked(&turn.metadata));
     // It was sent in Ask, which nothing told Codex Cloud: no record calls it read-only.
     assert_eq!((&turn.metadata["mode"], &turn.metadata["sandbox"]), (&json!("ask"), &json!("workspace-write")));
-    assert_eq!(said(&turn.events), ["First words", "Last words"]);
+    assert_eq!(said_words(&turn.events), ["First words", "Last words"]);
     assert_eq!(turn.events.iter().filter(|e| e["type"] == "run.completed").count(), 1);
     assert_eq!(CloudTaskService::rows_of(&rig.store()).row(THREAD).unwrap().status.state, CloudState::Ready, "the Cloud tasks panel lists it");
     assert!(followed(&rig.store()).unwrap().is_empty());
@@ -105,6 +105,58 @@ fn a_cloud_task_is_a_conversation_and_a_follow_up_stays_in_the_cloud() {
     assert!(!rig.root.join("args").exists());
 }
 
+/// Codex refused a follow-up: its words end the turn at once. Read as a line that dropped, it was waited for for ever.
+#[test]
+fn a_follow_up_codex_refuses_ends_with_its_words() {
+    let rig = Rig::new();
+    let first = || {
+        rig.codex(&[line("thread", ""), line("turn.started", ""), line("say", "First words"), line("turn.completed", "")].concat(), "");
+        let started = send_from(rig.job(None, "Look at it"), asked()).unwrap();
+        over(started.turn.as_deref().unwrap());
+        started.conversation_id
+    };
+    for (said, why) in [("Cloud resume uses the thread's saved environment and model", "Cloud resume uses the thread's saved environment and model"),
+        ("thread/resume failed: no such thread", "no such thread"), ("turn/start failed: too large", "too large")] {
+        let chat = first();
+        rig.codex(&format!("echo \"Error: {said}\" >&2\nexit 1\n"), "");
+        let id = send_from(rig.job(Some(&chat), "And then?"), Origin::default()).unwrap().turn.unwrap();
+        over(&id);
+        let events = rig.events(&id);
+        assert!(events.iter().any(|e| e["type"] == "run.failed" && e["payload"]["message"] == why), "{said}: {events:?}");
+        assert!(!events.iter().any(|e| e["payload"]["code"] == "codex.cloud_line_dropped"), "{said}: {events:?}");
+    }
+    // One whose outcome Codex itself does not know may have arrived: it is read back, never called refused.
+    for said in ["app-server stream disconnected: gone", "thread/resume failed: mutation outcome unknown; do not automatically retry"] {
+        let chat = first();
+        rig.codex(&format!("echo 'Error: {said}' >&2\nexit 1\n"),
+            "\r\n› Look at it\r\n\r\n• First words\r\n\r\n  Worked for 1m 2s\r\n\r\n› And then?\r\n\r\n• Later words\r\n\r\n  Worked for 4s\r\n");
+        let id = send_from(rig.job(Some(&chat), "And then?"), Origin::default()).unwrap().turn.unwrap();
+        over(&id);
+        let events = rig.events(&id);
+        assert!(events.iter().any(|e| e["type"] == "run.completed"), "{said}: {events:?}");
+        assert_eq!(said_words(&events), ["Later words"], "{said}");
+    }
+}
+
+/// A chat in the cloud keeps its model: another one picked since is neither sent nor written down as what answered.
+#[test]
+fn a_follow_up_keeps_the_model_the_chat_began_with() {
+    let rig = Rig::new();
+    rig.codex(&[line("thread", ""), line("turn.started", ""), line("say", "Words"), line("turn.completed", "")].concat(), "");
+    let mut job = rig.job(None, "Look at it");
+    job.effort = Some("high".into());
+    let started = send_from(job, asked()).unwrap();
+    over(started.turn.as_deref().unwrap());
+    assert!(rig.args().contains("--model\nsynthetic-model\n--effort\nhigh\n"), "{}", rig.args());
+    let mut job = rig.job(Some(&started.conversation_id), "And then?");
+    (job.model, job.effort) = (Some("another-model".into()), Some("low".into()));
+    let next = send_from(job, Origin::default()).unwrap().turn.unwrap();
+    over(&next);
+    assert_eq!(rig.args(), format!("exec\nresume\n--cloud\n--json\n--\n{THREAD}\nAnd then?\n"));
+    let turn = turn_records(&next).unwrap();
+    assert_eq!((&turn.metadata["model"], &turn.metadata["effort"]), (&json!("synthetic-model"), &json!("high")));
+}
+
 /// Codex ended without naming a task: it may have begun, and that is what is said, never that it is done.
 #[test]
 fn a_start_codex_says_nothing_about_is_uncertain() {
@@ -128,7 +180,7 @@ fn when_the_line_drops_the_rest_is_read_back() {
     let id = send_from(rig.job(None, "Look at it"), asked()).unwrap().turn.unwrap();
     over(&id);
     let events = rig.events(&id);
-    assert_eq!(said(&events), ["First words", "Last words"]);
+    assert_eq!(said_words(&events), ["First words", "Last words"]);
     assert_eq!(events.iter().filter(|e| e["payload"]["message"] == codex_cloud::LINE_DROPPED).count(), 1);
     assert!(events.iter().any(|e| e["type"] == "run.completed") && !events.iter().any(|e| e["type"] == "run.failed"));
 }
@@ -171,7 +223,7 @@ fn after_a_restart_the_conversation_fills_in_what_was_said_meanwhile() {
     rejoin_all(&rig.store());
     over("mission_left");
     let events = rig.events("mission_left");
-    assert_eq!(said(&events), ["First words", "Last words"]);
+    assert_eq!(said_words(&events), ["First words", "Last words"]);
     assert_eq!(events.iter().map(|e| e["sequence"].as_u64().unwrap()).collect::<Vec<_>>(), (1..=events.len() as u64).collect::<Vec<_>>());
     assert!(!rig.root.join("args").exists(), "the task is never started again");
     assert!(followed(&rig.store()).unwrap().is_empty());
@@ -242,7 +294,7 @@ fn a_cloud_task_sent_over_the_engines_socket_still_goes_to_the_cloud() {
     over(&id);
     let turn = turn_records(&id).unwrap();
     assert!(marked(&turn.metadata));
-    assert_eq!(said(&turn.events), ["Done"]);
+    assert_eq!(said_words(&turn.events), ["Done"]);
     assert!(rig.args().starts_with("exec\n--cloud\n--json\n"), "{}", rig.args());
 }
 

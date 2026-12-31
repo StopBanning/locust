@@ -28,3 +28,11 @@ fn a_run_that_used_a_tool_lists_it_instead() {
     assert!(!drawn.iter().any(|t| t.contains("used any tools")), "{drawn:?}");
     assert!(drawn.iter().any(|t| t == "npm test"), "{drawn:?}");
 }
+
+/// Codex Cloud tells no steps, so "nothing is half-done" is more than anyone here knows.
+#[test]
+fn a_task_stopped_in_codex_cloud_says_what_is_not_known() {
+    let drawn = words(&Summary { in_codex_cloud: true, ..Default::default() });
+    assert!(drawn.iter().any(|t| t == locust_core::cancellation::IN_CODEX_CLOUD), "{drawn:?}");
+    assert!(!drawn.iter().any(|t| t.contains("half-done")), "{drawn:?}");
+}

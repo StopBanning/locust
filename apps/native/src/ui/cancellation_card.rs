@@ -43,7 +43,9 @@ pub(super) fn card(summary: &Summary, by_person: bool, stopped_at: Option<&str>,
                         .fill(amber).key("stopped-dot").a11y_hidden())
                     .child(text("Stopped").font(tag_style).color(amber))),
         );
-    if cancellation::stopped_before_any_tool(summary) && !opencode {
+    if summary.in_codex_cloud {
+        out = out.child(text(cancellation::IN_CODEX_CLOUD).font(caption).color(secondary).wrap().px(inset).pb(inset));
+    } else if cancellation::stopped_before_any_tool(summary) && !opencode {
         out = out.child(text(cancellation::BEFORE_ANY_TOOL).font(caption).color(secondary).wrap().px(inset).pb(inset));
     } else {
         let mut labels = vec!["Finished", "Cut off"];

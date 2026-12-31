@@ -1308,3 +1308,106 @@ fn a_chat_in_codex_cloud_says_so_and_offers_no_mode() {
     settle(&mut rt);
     assert_eq!(chip(&rt), here);
 }
+
+/// Home has a model of its own. A conversation left behind it, or a teammate picked last, once decided for it: with a Codex
+/// model on the chip, Cloud said "pick one of their models first".
+#[test]
+fn cloud_on_home_follows_the_model_on_homes_own_chip() {
+    for (beside, picked) in [("claude", "codex"), ("codex", "claude"), ("opencode", "codex")] {
+        let (_world, mut rt) = window(beside, false, false, Some("tip"));
+        rt.update(|s, _| {
+            s.engine = Some(crate::Kind::Native);
+            // A conversation nobody in the team owns leaves nobody picked.
+            s.selected = usize::MAX;
+            crate::pages::show(s, crate::pages::Page::Home);
+            let id = crate::composer_target(s).unwrap().teammate.id.clone();
+            crate::pick_composer_model(s, &id, crate::TurnPick { runtime: Some(picked.into()), model: "synthetic".into(), effort: None, account: None });
+        });
+        assert_eq!(crate::cloud_tasks::codex_picked(&rt.state), picked == "codex", "{beside} behind, {picked} picked");
+        assert_eq!(crate::claude_cloud_panel::claude_picked(&rt.state), picked == "claude", "{beside} behind, {picked} picked");
+        if picked != "codex" { continue; }
+        rt.update(|s, _| s.compare.mode_menu = true);
+        settle(&mut rt);
+        press(&mut rt, "compare-mode-cloud");
+        assert!(rt.state.cloud.codex.on, "{beside} behind");
+        assert_eq!(rt.state.composer_note, None);
+        rt.update(|s, _| { crate::cloud_tasks::poll(s, 0.0); });
+        assert!(rt.state.cloud.codex.on, "it stays on for what is sent next");
+        assert!(!rt.state.cloud.open, "a task that is a chat is followed in the chat, with no list opened beside it");
+    }
+}
+
+/// Codex Cloud keeps a chat's model: another Codex model picked there says why not, and the chip never names it. Another
+/// agent can be picked, which hands the chat to this computer.
+#[test]
+fn a_chat_in_codex_cloud_keeps_its_model() {
+    let (_world, mut rt) = window("codex", false, false, Some("tip"));
+    let on_the_chip = |rt: &Runtime<State>| {
+        let target = crate::composer_target(&rt.state).unwrap();
+        let (runtime, model, ..) = crate::thread_view::route_on_the_chip(&rt.state, &target);
+        (runtime, model)
+    };
+    let route = |runtime: &str, model: &str| (runtime.to_owned(), model.to_owned());
+    let pick = |rt: &mut Runtime<State>, runtime: &str, model: &str| {
+        let pick = crate::TurnPick { runtime: Some(runtime.into()), model: model.into(), effort: None, account: None };
+        rt.update(|s, _| {
+            s.composer_note = None;
+            let id = crate::composer_target(s).unwrap().teammate.id.clone();
+            crate::pick_composer_model(s, &id, pick);
+        });
+    };
+    rt.update(|s, _| {
+        s.engine = Some(crate::Kind::Native);
+        let meta = &mut s.ledger.as_mut().unwrap().snapshot.turn_metas[0];
+        (meta.codex_cloud, meta.model) = (true, "began-with".into());
+    });
+    pick(&mut rt, "codex", "another");
+    assert_eq!(on_the_chip(&rt), route("codex", "began-with"));
+    assert_eq!(rt.state.composer_note.as_deref(), Some(crate::cloud_tasks::NO_MODEL_HERE));
+    pick(&mut rt, "claude", "elsewhere");
+    assert_eq!(on_the_chip(&rt), route("claude", "elsewhere"), "a hand-off to this computer");
+    assert_eq!(rt.state.composer_note, None);
+    assert!(!crate::cloud_tasks::in_codex_cloud(&rt.state));
+    pick(&mut rt, "codex", "began-with");
+    assert_eq!(on_the_chip(&rt), route("codex", "began-with"), "and back");
+    assert_eq!(rt.state.composer_note, None);
+    // One picked in another conversation of the same teammate is not this chat's.
+    rt.update(|s, _| {
+        let id = s.teammates[0].id.clone();
+        s.picks.insert(id, crate::TurnPick { runtime: Some("codex".into()), model: "another".into(), effort: None, account: None });
+    });
+    assert_eq!(on_the_chip(&rt), route("codex", "began-with"));
+    rt.update(|s, _| s.ledger.as_mut().unwrap().snapshot.turn_metas[0].codex_cloud = false);
+    assert_eq!(on_the_chip(&rt), route("codex", "another"));
+}
+
+/// The engine notes a chat's task on its own: the sidebar's Cloud tasks once showed it only after a restart.
+#[test]
+fn the_sidebar_counts_a_cloud_chats_task_while_it_works() {
+    let (_world, mut rt) = window("codex", false, false, Some("tip"));
+    // The answer of a read has landed: only then does a poll have news again.
+    let read = |rt: &mut Runtime<State>| {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        rt.update(|s, _| assert!(crate::cloud_tasks::poll(s, 0.0), "the tasks are read"));
+        while !crate::cloud_tasks::poll(&mut rt.state, 0.0) {
+            assert!(std::time::Instant::now() < end, "the read did not land");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        crate::cloud_tasks::sidebar_count(&rt.state)
+    };
+    rt.update(|s, _| {
+        s.engine = Some(crate::Kind::Native);
+        let pane = s.ledger.as_mut().unwrap();
+        pane.snapshot.turn_metas[0].codex_cloud = true;
+        pane.snapshot.running = true;
+    });
+    assert_eq!(read(&mut rt), 0);
+    let folder = rt.state.teammates[0].folder.clone().unwrap();
+    let store = rt.state.data.clone().unwrap();
+    std::fs::write(locust_core::cloud_task_service::store_path_of(&store), serde_json::json!([{
+        "taskId": "6b000000-0000-83e9-b000-000000000001", "url": "", "runtime": "codex", "repo": "example/demo", "branch": "main",
+        "prompt": "Look at it", "folder": folder, "createdAt": "2026-12-30T00:00:00.000Z", "status": {"state": "pending"},
+    }]).to_string()).unwrap();
+    rt.update(|s, _| s.ledger.as_mut().unwrap().items.push(locust_core::ledger::Item::User("Look at it".into())));
+    assert_eq!(read(&mut rt), 1, "once the chat had news");
+}
