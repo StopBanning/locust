@@ -5049,7 +5049,12 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             .w_full().wrap().pretty_lines()
     }));
     let right = col().key("app-workroom").grow(1.0).min_w(0.0).min_h(0.0).h_full()
-        .child(col().key("workroom-policy-lane").w_full().children(policy_alert))
+        .child(col().key("workroom-policy-lane").w_full().children(policy_alert)
+            // Beside the sidebar (App.tsx:10760-10798), never across the glass panel it stands on.
+            .children(restored_folders_card::card(s, &p))
+            .children(backup_section::restore_notice_banner(s, &p))
+            .children(update_banner::restart_notice_banner(s, &p))
+            .children(window_crash_notice::view(s, &p)))
         .child(right.min_h(0.0).shrink());
     let mut body = row()
         .key("app-body")
@@ -5073,10 +5078,6 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let mut app = window_glass::window_ground(col().key("app-window").w_full().h_full(), s, &p)
         .children(window_glass::liquid_panel(s, &p, side_width))
         .child(rail::title_bar(s, &p, running))
-        .children(restored_folders_card::card(s, &p))
-        .children(backup_section::restore_notice_banner(s, &p))
-        .children(update_banner::restart_notice_banner(s, &p))
-        .children(window_crash_notice::view(s, &p))
         .children(remote_mcp_card::card(s, &p))
         .children(background_runs::header_badge(s, &p))
         .child(body)

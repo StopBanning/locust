@@ -3882,6 +3882,9 @@ fn crash_notice_draws_in_the_window_opens_report_and_stays_dismissed() {
         .unwrap();
     assert_eq!(line.role, "status");
     assert_eq!(line.fill, rune::Color::TRANSPARENT);
+    // It once ran across the sidebar, from the window's own left edge.
+    let room = elements.iter().find(|e| e.key.as_deref() == Some("app-workroom")).unwrap();
+    assert!(room.rect[0] > 0.0 && line.rect[0] >= room.rect[0], "beside the sidebar: {:?} in {:?}", line.rect, room.rect);
     let words = elements
         .iter()
         .find(|e| e.key.as_deref() == Some("window-crash-notice-words"))
