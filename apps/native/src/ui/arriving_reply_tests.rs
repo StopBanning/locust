@@ -100,12 +100,26 @@ impl Pair {
             self.settle();
             (kept,cold)=(scene(&self.kept),scene(&self.cold));
         }
-        assert!(kept.tree==cold.tree,"{what}: elements differ: {}",first_difference(&kept.tree,&cold.tree));
+        assert!(kept.tree==cold.tree,"{what}: elements differ: {}",differences(&kept.tree,&cold.tree));
         assert!(kept.paint==cold.paint,"{what}: paint differs: {}",first_difference(&kept.paint,&cold.paint));
         assert_eq!(kept.accessibility,cold.accessibility,"{what}: accessibility");
         assert_eq!(kept.keyboard,cold.keyboard,"{what}: keyboard order");
         assert_eq!((kept.pages,kept.register),(cold.pages,cold.register),"{what}: pages and the live line");
     }
+}
+
+/// Every element the two lists do not have in common, up to six of each: the first one alone does not say what moved.
+fn differences(now:&str,was:&str)->String {
+    let split=|text:&str|text.split("ElementInfo {").map(str::to_owned).collect::<Vec<_>>();
+    let (now,was)=(split(now),split(was));
+    let only=|these:&[String],those:&[String]|these.iter().filter(|e|!those.contains(e)).take(6)
+        .map(|e|format!("\n  {}",e.chars().take(600).collect::<String>())).collect::<String>();
+    format!("{} and {} elements; only in the kept window:{}\nonly in the other:{}",now.len()-1,was.len()-1,only(&now,&was),only(&was,&now))
+}
+#[test]
+fn every_element_that_differs_is_named() {
+    let said=differences("[ElementInfo { a: 1 }, ElementInfo { b: 2 }, ElementInfo { c: 3 }]","[ElementInfo { a: 1 }, ElementInfo { b: 5 }, ElementInfo { c: 6 }]");
+    assert!(["3 and 3","b: 2","c: 3","b: 5","c: 6"].iter().all(|part|said.contains(part))&&!said.contains("a: 1"),"{said}");
 }
 
 /// The element list with each place less than a pixel from where it is going written as there.

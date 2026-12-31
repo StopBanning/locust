@@ -62,6 +62,10 @@ fn a_stopped_child_reaped_by_somebody_else_is_not_waited_for() {
     assert!(crate::invariants::lock(&control.state).closed);
 }
 
+/// A command in a process group of its own. Not `set -m`: without a terminal, Linux's sh leaves the job in the shell's group.
+#[cfg(unix)]
+const OF_ITS_OWN: &str = "perl -e 'setpgrp(0, 0); exec \"sleep\", \"60\"'";
+
 /// A Stop as the drivers make it: the watchdog on, the grace time set, the polite signal, then the poll that reaps.
 /// `job` is how the shell starts the command it leaves behind; the shell itself obeys the signal at once.
 fn a_stop_leaves_nothing_of(job: &str) {
@@ -83,6 +87,9 @@ fn a_stop_leaves_nothing_of(job: &str) {
         left = std::fs::read_to_string(&file).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
         left > 1
     });
+    if job.contains("setpgrp") {
+        wait_for("the job to be in a group of its own", || unsafe { libc::getpgid(left as i32) } == left as i32);
+    }
     // A grace time no test run reaches: only the reap can end what is left.
     control.cancel_at(Instant::now() + Duration::from_secs(600));
     control.interrupt(&child);
@@ -117,7 +124,7 @@ fn a_stop_ends_a_background_job_that_ignores_the_polite_signal() {
 
 #[test]
 fn a_stop_ends_a_background_job_in_a_group_of_its_own() {
-    a_stop_leaves_nothing_of("set -m; (trap '' INT; exec sleep 60) </dev/null >/dev/null 2>&1 & set +m;");
+    a_stop_leaves_nothing_of(&format!("(trap '' INT; exec {OF_ITS_OWN}) </dev/null >/dev/null 2>&1 &"));
 }
 
 /// A turn is dropped after a Stop, and the agent ends in the moment between the look at it and the reap.
@@ -169,8 +176,7 @@ fn a_stopped_agent_that_ends_as_it_is_closed_leaves_nothing_running() {
 #[test]
 fn a_stopped_agent_that_ends_as_it_is_closed_leaves_nothing_in_a_group_of_its_own() {
     a_stopped_agent_that_ends_as_it_is_closed_leaves_nothing_of(
-        // Not `set -m`: without a terminal, Linux's sh leaves the job in the agent's own group.
-        "perl -e 'setpgrp(0, 0); exec \"sleep\", \"60\"' </dev/null >/dev/null 2>&1 &",
+        &format!("{OF_ITS_OWN} </dev/null >/dev/null 2>&1 &"),
     );
 }
 
