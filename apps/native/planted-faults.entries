@@ -1,0 +1,8 @@
+src/main.rs|||        let listed = if first { native::list_first(on_native) } ==>         { static TURN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0); std::thread::sleep(std::time::Duration::from_millis(TURN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 3 * 60)); }
+        let listed = if first { native::list_first(on_native) }
+src/main.rs|||        let listed = if first { native::list_first(on_native) } ==>         { static TURN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0); std::thread::sleep(std::time::Duration::from_millis(TURN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 3 * 150)); }
+        let listed = if first { native::list_first(on_native) }
+src/main.rs|||        let listed = if first { native::list_first(on_native) } ==>         { static TURN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0); std::thread::sleep(std::time::Duration::from_millis(TURN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 3 * 300)); }
+        let listed = if first { native::list_first(on_native) }
+src/main.rs|||        let listed = if first { native::list_first(on_native) } ==>         { static TURN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0); std::thread::sleep(std::time::Duration::from_millis(TURN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 3 * 500)); }
+        let listed = if first { native::list_first(on_native) }
