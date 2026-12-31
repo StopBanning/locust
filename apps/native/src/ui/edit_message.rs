@@ -141,6 +141,12 @@ fn put_aside_back(s: &mut State, open: Editing, why: Option<&str>) {
     }
 }
 
+/// The edit ends as its words go off as a message of their own: only what it had set aside goes back.
+pub(super) fn leave(s: &mut State, open: Editing) {
+    s.edit.offer_job.cancel();
+    put_aside_back(s, open, None);
+}
+
 const LET_GO: &str = "You left while editing an earlier message, so the edit was let go. These words will go as a new message.";
 
 /// The conversation the edit was in is no longer on screen: the edit is let go, and its box says so.

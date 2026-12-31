@@ -4,7 +4,7 @@
 use super::*;
 use crate::cloud_task_service::CloudTaskService;
 use crate::cloud_tasks::{CloudState, CloudTask};
-use crate::runtime::codex_cloud::{self, CodexCloud, Look};
+use crate::runtime::codex_cloud::{self, Before, CodexCloud, Look};
 
 /// The turns that were following a cloud task, so the engine finds them again after Locust was closed.
 pub(crate) const FOLLOWED: &str = "codex-cloud-turns.json";
@@ -14,6 +14,7 @@ pub(crate) const MARK: &str = "codexCloud";
 const NO_FILES: &str = "Files on this computer cannot go with a cloud task. Take them off, or put what they say in your message.";
 const NO_EDIT: &str = "An earlier message of a cloud task cannot be changed. Send what you want changed as a new message.";
 const NO_SIDE: &str = "A question on the side cannot be asked about a cloud task. Send it as a message instead.";
+const TASK_UNKNOWN: &str = "Locust does not know whether this chat's first message reached Codex Cloud, so it cannot go on from here. Look for the task in Codex, or start a new cloud chat.";
 const NOT_INSTALLED: &str = "Codex is not installed on this computer, so Locust cannot reach Codex Cloud.";
 const OLD_CODEX: &str = "This version of Codex cannot start a cloud task Locust can follow. Update Codex, then send it again.";
 const NOT_CODEX: &str = "Only a Codex model can work in Codex Cloud. Pick one, or turn Cloud off.";
@@ -51,19 +52,22 @@ pub(super) fn wanted(job: &Send, origin: &Origin, runtime: &str) -> bool {
     tip.and_then(|tip| turn_header(&tip)).is_some_and(|metadata| marked(&metadata))
 }
 
-/// How many answered messages of this conversation, from `tip` back, asked in the same words. One without an answer may
-/// never have reached the cloud, so it does not count.
-fn asked_before(tip: Option<&str>, prompt: &str) -> usize {
+/// The messages of this conversation, from `tip` back, that asked in the same words. One without an answer may never have
+/// reached the cloud.
+fn asked_before(tip: Option<&str>, prompt: &str) -> Before {
     let mut at = tip.map(str::to_owned);
     let mut seen = HashSet::new();
-    let mut times = 0;
+    let mut before = Before::default();
     while let Some(id) = at.take() && seen.len() < 512 && seen.insert(id.clone()) {
         let Some(turn) = turn_records(&id).filter(|turn| marked(&turn.metadata)) else { break };
         let answered = turn.events.iter().any(|e| matches!(e["type"].as_str(), Some("message.delta" | "run.completed")));
-        if answered && codex_cloud::same_words(turn.metadata["prompt"].as_str().unwrap_or_default(), prompt) { times += 1; }
+        if codex_cloud::same_words(turn.metadata["prompt"].as_str().unwrap_or_default(), prompt) {
+            if answered { before.answered += 1; }
+            else if turn.events.iter().any(|e| e["type"] == "run.started") { before.maybe += 1; }
+        }
         at = turn.metadata["continuesFrom"]["missionId"].as_str().map(str::to_owned);
     }
-    times
+    before
 }
 
 struct Tools {
@@ -158,7 +162,11 @@ pub(super) fn send(job: Send, origin: Origin, store: Store, mode: Mode, clock: c
         thread = prior_of(tip)?.thread.filter(|thread| crate::cloud_tasks::is_cloud_thread(thread));
     }
     if let Some(tip) = &previous {
-        if !turn_records(tip).is_some_and(|turn| marked(&turn.metadata)) { return Err(OWN_CHAT.into()); }
+        let Some(turn) = turn_records(tip).filter(|turn| marked(&turn.metadata)) else { return Err(OWN_CHAT.into()) };
+        // Its task may be there without Locust knowing which one it is: a second one would begin without the first's words.
+        let unsure = |e: &Value| e["type"] == "run.failed"
+            && e["payload"]["message"].as_str().is_some_and(|why| why.contains(codex_cloud::START_UNCERTAIN));
+        if thread.is_none() && turn.events.iter().any(unsure) { return Err(TASK_UNKNOWN.into()); }
     }
     let recorded = previous.as_deref().and_then(turn_records).and_then(|t| t.metadata["workspaceId"].as_str().map(str::to_owned));
     let folder = match run_folder_choice(&store, store.electron(), &job.teammate, origin.folder.clone(), recorded.as_deref())? {
@@ -317,7 +325,13 @@ pub(crate) fn rejoin_all(store: &Store) {
 }
 
 fn rejoin(store: &Store, id: &str) -> Result<bool, String> {
-    let Some(turn) = turn_records(id) else { return Ok(false) };
+    let Some(turn) = turn_records(id) else {
+        // A record the disk would not give just now is not one that is gone.
+        return match find_ledger(id).map(std::fs::read) {
+            Some(Err(_)) => Err("its record could not be read.".into()),
+            _ => Ok(false),
+        };
+    };
     if !marked(&turn.metadata) || turn.events.iter().any(|e| e["type"].as_str().is_some_and(terminal)) { return Ok(false); }
     let text = |key: &str| turn.metadata[key].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
     let folder = turn.metadata["command"]["cwd"].as_str().map(PathBuf::from).filter(|dir| dir.is_dir())

@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 pub(crate) use super::codex_cloud_view::same as same_words;
+pub(crate) use super::codex_cloud_view::Before;
 use super::codex_cloud_view::{self as view, Seen, Standing};
 use super::events::{evidence_of, text};
 use super::process::Process;
@@ -117,8 +118,7 @@ pub struct CodexCloud {
     follows: bool,
     /// The message is in the cloud: `turn.started` was heard, or something said to it.
     taken: bool,
-    /// How many answered messages before this one asked in the same words.
-    earlier: usize,
+    before: Before,
     said: Vec<String>,
     items: usize,
     thoughts: usize,
@@ -142,7 +142,7 @@ pub struct CodexCloud {
 impl CodexCloud {
     pub(crate) fn new(program: PathBuf, env: Vec<(&'static str, String)>, look: Look) -> Self {
         Self {
-            program, env, on_thread: None, look, line: None, prompt: String::new(), thread: None, follows: false, taken: false, earlier: 0,
+            program, env, on_thread: None, look, line: None, prompt: String::new(), thread: None, follows: false, taken: false, before: Before::default(),
             said: Vec::new(), items: 0, thoughts: 0, queued: VecDeque::new(), looking: None, next_look: None,
             looks_without_news: 0, unread: 0, patience: 3, absent: 0, quiet: None, told: Vec::new(), stopping: None, ended: false,
         }
@@ -168,8 +168,8 @@ impl CodexCloud {
         again
     }
 
-    pub(crate) fn asked_before(mut self, times: usize) -> Self {
-        self.earlier = times;
+    pub(crate) fn asked_before(mut self, before: Before) -> Self {
+        self.before = before;
         self
     }
 
@@ -347,12 +347,11 @@ impl CodexCloud {
         let Some(thread) = self.thread.clone() else { return };
         let (tx, rx) = mpsc::channel();
         let (look, prompt) = (self.look.clone(), self.prompt.clone());
-        // One known to be there is the newest with its words.
-        let earlier = if self.taken { 0 } else { self.earlier };
+        let (before, taken) = (self.before, self.taken);
         self.next_look = None;
         self.looking = Some(rx);
         std::thread::spawn(move || {
-            let _ = tx.send(look(&thread).and_then(|drawn| view::look(&drawn, &prompt, earlier)));
+            let _ = tx.send(look(&thread).and_then(|drawn| view::look(&drawn, &prompt, before, taken)));
         });
     }
 

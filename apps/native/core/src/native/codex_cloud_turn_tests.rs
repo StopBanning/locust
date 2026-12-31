@@ -409,18 +409,23 @@ fn a_follow_up_cut_off_before_codex_answered_is_read_in_its_task() {
 #[test]
 fn messages_asked_before_in_the_same_words_are_counted() {
     let rig = Rig::new();
-    let answered = [line("thread", ""), line("turn.started", ""), line("say", "Words"), line("turn.completed", "")].concat();
-    rig.codex(&answered, "");
+    let answers = [line("thread", ""), line("turn.started", ""), line("say", "Words"), line("turn.completed", "")].concat();
+    rig.codex(&answers, "");
     let started = send_from(rig.job(None, "Continue"), asked()).unwrap();
     let mut tip = started.turn.unwrap();
     over(&tip);
-    assert_eq!((asked_before(None, "Continue"), asked_before(Some(&tip), "Continue"), asked_before(Some(&tip), "Stop")), (0, 1, 0));
-    for (body, words, times) in [("echo 'Error: thread/resume failed: no' >&2\nexit 1\n", "Continue", 1), (answered.as_str(), "Something else", 1), (answered.as_str(), "continue", 2)] {
+    let answered = |tip: Option<&str>, words: &str| asked_before(tip, words).answered;
+    assert_eq!((answered(None, "Continue"), answered(Some(&tip), "Continue"), answered(Some(&tip), "Stop")), (0, 1, 0));
+    for (body, words, times) in [("echo 'Error: thread/resume failed: no' >&2\nexit 1\n", "Continue", 1), (answers.as_str(), "Something else", 1), (answers.as_str(), "continue", 2)] {
         rig.codex(body, "");
         tip = send_from(rig.job(Some(&started.conversation_id), words), Origin::default()).unwrap().turn.unwrap();
         over(&tip);
-        assert_eq!(asked_before(Some(&tip), "Continue"), times, "after {words}");
+        assert_eq!(answered(Some(&tip), "Continue"), times, "after {words}");
     }
+    // Stopped before it said anything: it may be in the task, and it may not.
+    let before = asked_before(Some(&tip), "Continue");
+    let id = left_by_another(&rig, Some(THREAD), Some(Continuation { mission_id: tip, thread: Some(THREAD.into()) }), "Continue");
+    assert_eq!(asked_before(Some(&id), "Continue"), Before { answered: 2, maybe: before.maybe + 1 });
 }
 
 /// Stop pressed before anything was sent: Codex is never started, only to be ended with nobody knowing what it began.
@@ -444,4 +449,45 @@ fn a_turn_stopped_before_it_was_sent_starts_nothing() {
     let events = rig.events(&id);
     assert!(events.iter().any(|e| e["type"] == "run.cancelled") && !events.iter().any(|e| e["type"] == "run.failed"), "{events:?}");
     assert!(!rig.root.join("args").exists());
+}
+
+/// A record the disk would not give as Locust started once took its task off the list for good.
+#[test]
+fn a_task_whose_record_cannot_be_read_just_now_is_kept_for_the_next_start() {
+    let rig = Rig::new();
+    rig.codex("exit 9", "\r\n› Look at it\r\n\r\n• First words\r\n\r\n• Last words\r\n\r\n  Worked for 1m 2s\r\n");
+    left(&rig, "mission_locked", Some(THREAD));
+    let record = find_ledger("mission_locked").unwrap();
+    std::fs::set_permissions(&record, std::fs::Permissions::from_mode(0o000)).unwrap();
+    rejoin_all(&rig.store());
+    assert_eq!(followed(&rig.store()).unwrap(), ["mission_locked"]);
+    std::fs::set_permissions(&record, std::fs::Permissions::from_mode(0o600)).unwrap();
+    rejoin_all(&rig.store());
+    over("mission_locked");
+    assert_eq!(said_words(&rig.events("mission_locked")), ["First words", "Last words"]);
+    // One that is gone is forgotten.
+    change_followed(&rig.store(), |held| held.push("mission_gone".into())).unwrap();
+    rejoin_all(&rig.store());
+    assert!(followed(&rig.store()).unwrap().is_empty());
+}
+
+/// Nobody knows which task the first message began. Going on from it once began a second one, with the later words alone.
+#[test]
+fn a_chat_whose_task_is_not_known_does_not_begin_another() {
+    let rig = Rig::new();
+    rig.codex("exit 9", "");
+    left(&rig, "mission_unsure", None);
+    rejoin_all(&rig.store());
+    assert_eq!(send_from(rig.job(Some("mission_unsure"), "And then?"), Origin::default()).err().as_deref(), Some(TASK_UNKNOWN));
+    assert!(!rig.root.join("args").exists(), "nothing was started");
+    // Certain that nothing began, the next message begins it.
+    let w = LedgerWriter::create_runtime_with(&rig.store(), "mission_refused", "Look at it", "synthetic-model", "codex", "codex", &[], None,
+        &json!({"cwd": rig.root.join("work"), "codexCloud": true, "mode": "ask", "sandbox": "workspace-write"}));
+    let mut w = w.unwrap();
+    record_failure(&mut w, false, &io::Error::other("You've hit your usage limit."));
+    drop(w);
+    rig.codex(&[line("thread", ""), line("turn.started", ""), line("say", "Done"), line("turn.completed", "")].concat(), "");
+    let id = send_from(rig.job(Some("mission_refused"), "Look at it"), Origin::default()).unwrap().turn.unwrap();
+    over(&id);
+    assert_eq!(said_words(&rig.events(&id)), ["Done"]);
 }

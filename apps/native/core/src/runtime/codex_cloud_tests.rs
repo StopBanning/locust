@@ -348,17 +348,24 @@ fn words_said_twice_are_two_messages() {
 #[test]
 fn an_older_answer_is_not_taken_for_a_message_that_may_not_have_arrived() {
     let first = "\r\n› Continue\r\n\r\n• Step 1 done.\r\n\r\n  Worked for 10s\r\n";
-    assert_eq!(view::look(first, "Continue", 1), Some(Seen { messages: Vec::new(), standing: Standing::NotThere }));
+    assert_eq!(view::look(first, "Continue", Before { answered: 1, maybe: 0 }, false), Some(Seen { messages: Vec::new(), standing: Standing::NotThere }));
     let both = format!("{first}\r\n› Continue\r\n\r\n• Step 2 done.\r\n\r\n  Worked for 4s\r\n");
     let second = Some(Seen { messages: vec!["Step 2 done.".into()], standing: Standing::Done });
-    assert_eq!(view::look(&both, "Continue", 1), second);
-    assert_eq!(view::look(&both, "Continue", 0), second, "known to be there, it is the newest");
-    assert_eq!(view::look(first, "?", 0).unwrap().standing, Standing::NotThere);
-    assert_eq!(view::look("\r\n› ?\r\n\r\n• Yes.\r\n\r\n  Worked for 1s\r\n", "?", 0).unwrap().messages, ["Yes."]);
-    assert_eq!(view::look("\r\nDo you trust the contents of this directory?\r\n› 1. Yes, continue\r\n", "Continue", 0), None);
+    assert_eq!(view::look(&both, "Continue", Before { answered: 1, maybe: 0 }, false), second);
+    // The first of the two was stopped before it said anything: whether it arrived, only the view can say.
+    assert_eq!(view::look(&both, "Continue", Before { answered: 0, maybe: 1 }, false), second);
+    assert_eq!(view::look(first, "Continue", Before { answered: 0, maybe: 1 }, true).unwrap().messages, ["Step 1 done."]);
+    // Sent once more from Codex itself, before Locust looked.
+    let thrice = format!("{both}\r\n› Continue\r\n\r\n• Step 3 done.\r\n\r\n  Worked for 5s\r\n");
+    for taken in [false, true] {
+        assert_eq!(view::look(&thrice, "Continue", Before { answered: 1, maybe: 0 }, taken), second, "known to be there: {taken}");
+    }
+    assert_eq!(view::look(first, "?", Before::default(), false).unwrap().standing, Standing::NotThere);
+    assert_eq!(view::look("\r\n› ?\r\n\r\n• Yes.\r\n\r\n  Worked for 1s\r\n", "?", Before::default(), false).unwrap().messages, ["Yes."]);
+    assert_eq!(view::look("\r\nDo you trust the contents of this directory?\r\n› 1. Yes, continue\r\n", "Continue", Before::default(), false), None);
     // The look itself is told, until the message is known to be there.
     for (taken, says) in [(false, Standing::NotThere), (true, Standing::Done)] {
-        let mut runtime = CodexCloud::new("codex".into(), Vec::new(), Arc::new(move |_| Some(first.to_owned()))).asked_before(1);
+        let mut runtime = CodexCloud::new("codex".into(), Vec::new(), Arc::new(move |_| Some(first.to_owned()))).asked_before(Before { answered: 1, maybe: 0 });
         (runtime.thread, runtime.prompt, runtime.taken) = (Some(THREAD.into()), "Continue".into(), taken);
         runtime.start_look();
         let seen = runtime.looking.take().unwrap().recv_timeout(crate::load_waits::UNDER_LOAD).unwrap().unwrap();

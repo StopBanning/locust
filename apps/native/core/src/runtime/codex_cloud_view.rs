@@ -189,14 +189,24 @@ fn tables(words: &str) -> String {
     out.join("\n")
 }
 
-/// What the view shows of the answer to `prompt`, which `earlier` answered messages before it asked in the same words:
-/// until one more is drawn, the newest of those is not taken for it. None when it drew no conversation: a question, a
-/// sign-in, an error.
-pub(crate) fn look(drawn: &str, prompt: &str, earlier: usize) -> Option<Seen> {
+/// The messages before a turn's own that asked in the same words: those that were answered, and those that may not have
+/// reached the cloud.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Before {
+    pub answered: usize,
+    pub maybe: usize,
+}
+
+/// What the view shows of the answer to `prompt`. Until one more than the answered ones is drawn, the newest of those is
+/// not taken for it, unless it is known to be there (`taken`). One drawn after all that Locust sent was sent from Codex
+/// itself. None when it drew no conversation: a question, a sign-in, an error.
+pub(crate) fn look(drawn: &str, prompt: &str, before: Before, taken: bool) -> Option<Seen> {
     let (lines, states) = lines(drawn);
     let blocks = blocks(&lines);
-    if blocks.iter().filter(|block| matches!(block, Block::Person(words) if same(words, prompt))).count() > earlier {
-        return answer(&blocks, &states, prompt);
+    let asked: Vec<usize> = blocks.iter().enumerate()
+        .filter(|(_, block)| matches!(block, Block::Person(words) if same(words, prompt))).map(|(at, _)| at).collect();
+    if let Some(last) = asked.len().checked_sub(1) && (taken || last >= before.answered) {
+        return answer(&blocks, &states, asked[last.min(before.answered + before.maybe)]);
     }
     blocks.iter().any(|block| matches!(block, Block::Codex(_) | Block::Ended))
         .then(|| Seen { messages: Vec::new(), standing: Standing::NotThere })
@@ -205,14 +215,11 @@ pub(crate) fn look(drawn: &str, prompt: &str, earlier: usize) -> Option<Seen> {
 /// The answer to the newest message with these words.
 #[cfg(test)]
 pub(crate) fn read(drawn: &str, prompt: &str) -> Option<Seen> {
-    let (lines, states) = lines(drawn);
-    answer(&blocks(&lines), &states, prompt)
+    look(drawn, prompt, Before { answered: 0, maybe: usize::MAX }, true).filter(|seen| seen.standing != Standing::NotThere)
 }
 
-fn answer(blocks: &[Block], states: &[String], prompt: &str) -> Option<Seen> {
-    let asked = |block: &Block| matches!(block, Block::Person(words) if same(words, prompt));
-    // The newest message with these words; the same words may have been sent before.
-    let from = blocks.iter().rposition(asked)?;
+/// The answer to the message drawn as block `from`.
+fn answer(blocks: &[Block], states: &[String], from: usize) -> Option<Seen> {
     let rest = &blocks[from + 1..];
     let until = rest.iter().position(|block| matches!(block, Block::Person(_)));
     let mine = &rest[..until.unwrap_or(rest.len())];

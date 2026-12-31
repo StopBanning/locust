@@ -2058,8 +2058,7 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
     if header.runtime.is_none() {
         header.runtime = Some(runtime.to_owned());
     }
-    // Sent as a new cloud chat, the edit's words are gone from the box as well.
-    s.edit.sending = edit.is_some() || (own_chat && s.edit.editing.is_some());
+    s.edit.sending = edit.is_some();
     let picked_here = if from_page { s.page_picks.get(&(page, teammate_id.clone())) } else { s.picks.get(&teammate_id) }
         .map(|pick| (from_page.then_some(page), teammate_id.clone(), pick.clone()));
     let pick = if from_page {
@@ -2081,6 +2080,8 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
         if pick.model != locust_core::models::ACCOUNT_DEFAULT { header.model = Some(pick.model.clone()); }
         if let Some(account) = &pick.account { header.account = account.clone(); }
     }
+    // Sent as a new cloud chat, the edit is let go. What it had set aside goes back to its box once these words have gone.
+    let left_edit = own_chat.then(|| s.edit.editing.take()).flatten();
     if from_page || own_chat {
         // The new flight will be observed in the workroom. Retire the old view before giving it the flight.
         detach(s);
@@ -2154,6 +2155,7 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
     }
     s.draft.clear();
     if consumes_files { s.attached.clear(); }
+    if let Some(left) = left_edit { edit_message::leave(s, left); }
     if from_page {
         pages::show(s, pages::Page::Conversation);
     }

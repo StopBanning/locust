@@ -1282,7 +1282,7 @@ fn a_new_cloud_chat_is_no_edit_of_the_conversation_on_screen() {
             s.engine = Some(crate::Kind::Native);
             s.edit.editing = Some(crate::edit_message::Editing {
                 conversation: "older".into(), tip: "tip".into(), turn: "tip".into(), before: None, set_aside: vec!["tip".into()],
-                folder: None, offer: None, put_back: true, key: crate::composer_wiring::conversation_draft_key(s), kept: Default::default(),
+                folder: None, offer: None, put_back: true, key: crate::composer_wiring::conversation_draft_key(s), kept: ("A draft of my own".into(), Vec::new()),
             });
             s.cloud.codex.on = on;
             s.draft.replace_text("Look at it");
@@ -1292,6 +1292,14 @@ fn a_new_cloud_chat_is_no_edit_of_the_conversation_on_screen() {
             assert!(s.sending.is_pending(), "{:?}", s.composer_note);
             assert_eq!(s.edit.editing.is_some(), !on, "the edit is let go with the conversation it was in");
             assert_eq!(s.draft_return_note, None, "its words went, so none are said to be waiting");
+            // What was being written there before the edit is not sent along, and waits in its own box.
+            assert_eq!(s.flight.as_ref().unwrap().message.as_deref(), Some("Look at it"));
+            if on {
+                let left = crate::composer::draft_key(Some("older"), "codec");
+                assert_eq!(s.drafts.current().as_deref(), Some(left.as_str()));
+                crate::composer_wiring::sync_draft_key(s);
+                assert_eq!((s.drafts.get(&left), s.draft.text.as_str()), (Some("A draft of my own"), ""));
+            }
         });
     }
 }
