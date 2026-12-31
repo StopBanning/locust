@@ -1153,3 +1153,92 @@ fn removing_a_phone_releases_its_waiting_reply_even_before_the_relay_confirms_re
     drop(st);
     pc.dispose();
 }
+
+#[derive(Default)]
+struct ResetWitnessWire {
+    callbacks: Mutex<Option<Arc<dyn RelaySocketCallbacks>>>,
+    sent: Mutex<Vec<Value>>,
+}
+
+impl RelaySocket for ResetWitnessWire {
+    fn send(&self, text: String) -> Result<(), String> {
+        if text == "ping" { return Ok(()); }
+        let frame: Value = serde_json::from_str(&text).unwrap();
+        let reply = match frame["t"].as_str() {
+            Some("auth") => Some(json!({"t":"ok","as":"pc","devices":[]})),
+            Some("pair-open" | "reset") => Some(json!({"t":"done","id":frame["id"]})),
+            _ => None,
+        };
+        self.sent.lock().unwrap().push(frame);
+        if let Some(reply) = reply {
+            let callback = self.callbacks.lock().unwrap().clone().unwrap();
+            callback.on_message(reply.to_string());
+        }
+        Ok(())
+    }
+    fn close(&self) {
+        self.callbacks.lock().unwrap().take();
+    }
+    fn set_callbacks(&self, callback: Arc<dyn RelaySocketCallbacks>) {
+        *self.callbacks.lock().unwrap() = Some(callback.clone());
+        callback.on_open();
+    }
+}
+
+// M30 conditional: a wake reconnect is already scheduled, but its actual
+// worker has not been spawned. The public Off press must transfer the
+// scheduled attempt to the room-reset road. Hold at the fixture's real
+// retry_ms callback, not an artificial write of retry_wake_only.
+#[test]
+fn turning_off_takes_over_a_scheduled_wake_reconnect_and_finishes_the_room_reset() {
+    let dir=TempDir::new("wake-then-off");
+    let initial=Arc::new(ResetWitnessWire::default());
+    let reset=Arc::new(ResetWitnessWire::default());
+    let connects=Arc::new(AtomicUsize::new(0));
+    let (entered,scheduled)=mpsc::channel();
+    let (release,released)=mpsc::channel();
+    let gate=Arc::new(Mutex::new(Some((entered,released))));
+    let mut options=guard_options(&dir,1_800_000_000_000);
+    options.connect={
+        let initial=initial.clone();let reset=reset.clone();let connects=connects.clone();
+        Arc::new(move |_| {
+            let socket=if connects.fetch_add(1,Ordering::SeqCst)==0 {initial.clone()} else {reset.clone()};
+            Ok(socket as Arc<dyn RelaySocket>)
+        })
+    };
+    options.retry_ms=Some(Arc::new(move |_| {
+        let held=gate.lock().unwrap().take();
+        if let Some((entered,released))=held {
+            entered.send(()).unwrap();let _=released.recv();
+        }
+        0
+    }));
+    let pc=PhoneAnywhere::new(options);
+    *pc.inner.heartbeat_register.lock().unwrap()=Some(Box::new(|_|{}));
+    assert!(pc.set_enabled(true).enabled);
+    let connection=pc.inner.state.lock().unwrap().socket.as_ref().unwrap().0;
+    *pc.inner.heartbeat_register.lock().unwrap()=Some(Box::new(|_|{}));
+    let owner=pc.inner.clone();
+    let wake=std::thread::spawn(move||owner.after_sleep(connection));
+    scheduled.recv_timeout(crate::load_waits::UNDER_LOAD).expect("wake actually scheduled the retry");
+    // The old socket was retired by the wake; only the retry remains.
+    assert!(pc.inner.state.lock().unwrap().socket.is_none());
+    let off=pc.set_enabled(false);
+    assert!(!off.enabled);
+    assert!(pc.closing());
+    release.send(()).unwrap();
+    assert!(wake.join().unwrap());
+    // The only initial worker is the claimed wake retry, which can in turn
+    // spawn the closure that actually resets the room. No heartbeat threads.
+    loop {
+        let workers=std::mem::take(&mut *pc.inner.in_flight.lock().unwrap());
+        if workers.is_empty(){break;}
+        for worker in workers {worker.join().unwrap();}
+    }
+    assert!(reset.sent.lock().unwrap().iter().any(|frame|frame["t"]=="reset"),
+        "the scheduled wake retry must carry the Off press to the real reset");
+    assert_eq!(connects.load(Ordering::SeqCst),2);
+    assert!(!pc.closing());
+    assert!(pc.inner.state.lock().unwrap().saved.is_none());
+    pc.dispose();
+}
