@@ -1254,3 +1254,18 @@ fn open_nothing_while_the_call_is_on_opening_a_conversation_would_leave_the_one_
     click(&mut rt, "voice-call-end");
     assert!(rt.find("voice-home-handoff-open-m_note").is_some(), "the saved summary can leave the call");
 }
+
+// A call the voice host ends with a reason leaves that reason with the person, said where the call was.
+#[test]
+fn a_call_the_host_ends_with_a_reason_says_the_reason() {
+    let mut s = State::default();
+    let (_started, events) = on_call(&mut s, "m_call", true);
+    let mut rt = window(s);
+    let why = "The voice service closed the call.";
+    events.send(CallEvent::Ended(Some(why.into()))).unwrap();
+    rt.update(|s, tx| { poll_call(s, 1.0, tx); });
+    rt.frame(0.05);
+    assert_eq!(rt.state.voice.call_note.as_deref(), Some(why));
+    assert!(rt.elements().iter().any(|e| !e.exiting && e.key.as_deref() == Some("voice-call-note") && e.text.as_deref() == Some(why)),
+        "the reason is drawn");
+}
