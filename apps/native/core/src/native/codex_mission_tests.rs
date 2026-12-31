@@ -230,7 +230,7 @@ fn a_plan_is_recorded_as_a_plan_and_held_read_only() {
     assert_eq!(started.mode, "plan");
     let head = header(&path_of(&t, &started.conversation_id));
     assert_eq!((&head["mode"], &head["sandbox"]), (&json!("plan"), &json!("read-only")));
-    finished(&started.conversation_id);
+    assert!(ended(&t, &started.conversation_id).contains(&"run.completed".to_owned()), "the fake accepted only read-only");
 }
 
 #[test]

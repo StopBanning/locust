@@ -587,11 +587,19 @@ fn sign_in_reference_bytes_and_explicit_native_differences() {
 #[test]
 fn the_sign_in_wait_is_ten_minutes_and_says_so() {
     let mut ports = Ports::new([SignInEvent::TimedOut]);
+    let started = Instant::now();
     assert_eq!(
         err(sign(&mut ports, CloudAgent::Claude, &mut Vec::new())),
         "Claude Code was not signed in: the page in your browser was not finished within 10 minutes. Try again when you are ready."
     );
+    let elapsed = started.elapsed();
     assert!(ports.waits[0] <= Duration::from_secs(600));
+    assert!(
+        ports.waits[0].saturating_add(elapsed) >= Duration::from_secs(600),
+        "expected next_event wait near 10 minutes, got {:?} after {:?} elapsed",
+        ports.waits[0],
+        elapsed
+    );
     assert_eq!(WAIT, Duration::from_secs(600));
     assert_eq!(ports.stopped, [1]);
     assert!(sign_in_script(CloudAgent::Claude).contains("timeout 900"));
