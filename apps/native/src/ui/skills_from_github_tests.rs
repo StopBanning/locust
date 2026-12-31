@@ -130,6 +130,11 @@ fn the_popular_shelf_shows_five_packs_and_opens_the_existing_look_before_any_kee
     let shown = words(&rt);
     assert!(shown.contains("Runs: scripts/check.py"), "{shown}");
     assert!(shown.contains("Keep 1 skill"));
+    // SkillsFromGitHub.tsx:241–243: before Keep, the look says a picked skill carries a file a teammate can run.
+    assert!(shown.contains("One of these carries files that run. In Auto, a teammate can run them without asking."), "{shown}");
+    // GitHub listed the whole pack, and nothing of it is kept yet (SkillsFromGitHub.tsx:224–232).
+    assert!(!shown.contains("GitHub listed only part of this repository."), "{shown}");
+    assert!(!shown.contains("since you kept"), "{shown}");
     // Keep is its own press.
     click(&mut rt, "skills-keep");
     settle(&mut rt);
