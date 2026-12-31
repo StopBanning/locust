@@ -128,6 +128,8 @@ fn counts_plan_states_even_when_unrelated_tools_and_disk_observations_settled() 
     rows.extend(tool_ran("disk", "started.txt"));
     let card = stopped_thread(turn_items(&rows), "opencode", Some("C:/work/project"), true, None);
     assert!(card.words.iter().any(|w| w == "1 finished · 1 cut off · 2 never started (4 steps)"), "{:?}", card.words);
+    // CancellationCard.tsx:144: the plan's line counts the steps that never started; no second row says it again.
+    assert!(card.row_of("Never started").is_none(), "{:?}", card.words);
 }
 
 // case: uses the latest plan and never treats extra tool calls as completed plan steps
@@ -157,6 +159,8 @@ fn shows_a_fully_finished_plan_even_without_tool_calls() {
 fn does_not_invent_a_plan_for_a_stopped_command_without_one() {
     let card = stopped_thread(turn_items(&tool_ran("command", "pnpm test")), "opencode", Some("C:/work/project"), true, None);
     assert!(card.row_of("Plan").is_none(), "{:?}", card.words);
+    // Nothing was planned, so no planned step never started (CancellationCard.tsx:144).
+    assert!(card.row_of("Never started").is_none(), "{:?}", card.words);
     assert!(card.row_of("Finished").is_some_and(|r| r.contains("pnpm test")), "{:?}", card.words);
 }
 
