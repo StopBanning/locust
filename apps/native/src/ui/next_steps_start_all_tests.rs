@@ -259,3 +259,33 @@ fn job253_individual_start_on_an_unowned_reply_only_fills_a_draft() {
     assert!(rt.state.draft.text.starts_with("Clean the Linux cache too:"),
         "the brief belongs to the person's new draft");
 }
+
+// The conversations a batch started are read into the list as soon as the batch answers, even when the person has
+// moved to another teammate meanwhile.
+#[test]
+fn the_conversations_a_batch_started_are_read_into_the_list_when_it_answers() {
+    let mut rt = window(true, FontSmoothing::On, (1215.0, 800.0));
+    rt.state.demo = false;
+    rt.state.engine = Some(Kind::Native);
+    let start_all = drawn(&rt, "Start all");
+    let mut n = 0;
+    START_ONE.with(|slot| *slot.borrow_mut() = Some(Box::new(move |_, _| {
+        n += 1;
+        Ok(engine::Started { conversation_id: format!("m_batch_{n}"), mode: "ask".into(), turn: None })
+    })));
+    press(&mut rt, start_all.rect);
+    assert!(START_ONE.with(|slot| slot.borrow_mut().take().is_none()), "the press dispatched the batch");
+    let other = rt.state.teammates.iter().find(|t| t.id != "codec").expect("a second teammate").clone();
+    let from = std::time::Instant::now();
+    while rt.state.next_steps_job.is_pending() {
+        assert!(from.elapsed() < std::time::Duration::from_secs(10), "the batch never answered");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    rt.update(|s, tx| {
+        s.ledger.as_mut().unwrap().header = other;
+        s.recents.cancel();
+        assert!(super::poll(s, tx), "the batch's answer is taken");
+    });
+    assert!(rt.state.recents.is_pending() || rt.state.recents.take_answer().is_some(),
+        "the list is read again, so the started conversations are listed");
+}
