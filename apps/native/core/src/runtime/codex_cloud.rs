@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+pub(crate) use super::codex_cloud_view::same as same_words;
 use super::codex_cloud_view::{self as view, Seen, Standing};
 use super::events::{evidence_of, text};
 use super::process::Process;
@@ -114,8 +115,10 @@ pub struct CodexCloud {
     thread: Option<String>,
     /// A follow-up: the conversation is there already, so a refusal is about this message only.
     follows: bool,
-    /// `turn.started` was heard, or the turn was running when Locust came back to it.
+    /// The message is in the cloud: `turn.started` was heard, or something said to it.
     taken: bool,
+    /// How many answered messages before this one asked in the same words.
+    earlier: usize,
     said: Vec<String>,
     items: usize,
     thoughts: usize,
@@ -124,7 +127,12 @@ pub struct CodexCloud {
     next_look: Option<Instant>,
     looks_without_news: usize,
     unread: usize,
-    quiet: usize,
+    /// Looks in a row that may fail before a message nobody has seen arrive is given up.
+    patience: usize,
+    /// Looks that showed the conversation without the message.
+    absent: usize,
+    /// What the last look showed, when that was a conversation at rest without an ending.
+    quiet: Option<Vec<String>>,
     told: Vec<&'static str>,
     /// The person pressed Stop: until then Codex may still say that it stopped the task.
     stopping: Option<Instant>,
@@ -134,9 +142,9 @@ pub struct CodexCloud {
 impl CodexCloud {
     pub(crate) fn new(program: PathBuf, env: Vec<(&'static str, String)>, look: Look) -> Self {
         Self {
-            program, env, on_thread: None, look, line: None, prompt: String::new(), thread: None, follows: false, taken: false,
+            program, env, on_thread: None, look, line: None, prompt: String::new(), thread: None, follows: false, taken: false, earlier: 0,
             said: Vec::new(), items: 0, thoughts: 0, queued: VecDeque::new(), looking: None, next_look: None,
-            looks_without_news: 0, unread: 0, quiet: 0, told: Vec::new(), stopping: None, ended: false,
+            looks_without_news: 0, unread: 0, patience: 3, absent: 0, quiet: None, told: Vec::new(), stopping: None, ended: false,
         }
     }
 
@@ -148,13 +156,21 @@ impl CodexCloud {
         again.prompt = prompt;
         // Never an id the conversation has: a second message under it would take the first one's place.
         again.items = said.len();
+        // Closed before Codex answered, the message may never have arrived. The view says; while it cannot be opened (no
+        // network yet) that says nothing.
+        again.taken = !said.is_empty();
+        again.patience = 10;
         again.said = said;
-        again.taken = true;
         if told {
             again.told.push(LINE_DROPPED);
         }
         again.next_look = Some(Instant::now());
         again
+    }
+
+    pub(crate) fn asked_before(mut self, times: usize) -> Self {
+        self.earlier = times;
+        self
     }
 
     pub(crate) fn on_thread(&mut self, told: OnThread) {
@@ -303,10 +319,11 @@ impl CodexCloud {
                     line.stderr_settled(Duration::from_secs(1));
                     let stderr = crate::invariants::lock(&line.stderr).clone();
                     stopped_there = !stderr.lines().any(|line| line.trim().starts_with("Error: "));
-                    // Its last words can come with its end.
-                    if let Ok(told) = line.lines.recv_timeout(line_wait()) {
-                        return self.heard_stopping(&told);
-                    }
+                    // Its last words can come with its end. All of them now: asked again, it no longer says how it ended.
+                    let mut last = Vec::new();
+                    while last.len() < 1_000 && let Ok(told) = line.lines.recv_timeout(line_wait()) { last.push(told); }
+                    last.iter().for_each(|told| self.heard_stopping(told));
+                    if self.ended { return; }
                 }
                 _ => {}
             }
@@ -330,10 +347,12 @@ impl CodexCloud {
         let Some(thread) = self.thread.clone() else { return };
         let (tx, rx) = mpsc::channel();
         let (look, prompt) = (self.look.clone(), self.prompt.clone());
+        // One known to be there is the newest with its words.
+        let earlier = if self.taken { 0 } else { self.earlier };
         self.next_look = None;
         self.looking = Some(rx);
         std::thread::spawn(move || {
-            let _ = tx.send(look(&thread).and_then(|drawn| view::read(&drawn, &prompt)));
+            let _ = tx.send(look(&thread).and_then(|drawn| view::look(&drawn, &prompt, earlier)));
         });
     }
 
@@ -341,10 +360,11 @@ impl CodexCloud {
         self.looking = None;
         let mut news = false;
         match seen {
-            None => {
+            None | Some(Seen { standing: Standing::NotThere, .. }) => {
+                self.absent += usize::from(seen.is_some());
                 self.unread += 1;
                 // Never taken as far as anyone knows, and not in the task: there is nothing to wait for.
-                if self.unread >= 3 && !self.taken {
+                if !self.taken && (self.absent >= 3 || self.unread >= self.patience) {
                     return self.fail(FOLLOW_UP_UNCERTAIN);
                 }
                 if self.unread >= 3 {
@@ -354,8 +374,11 @@ impl CodexCloud {
             Some(seen) => {
                 self.unread = 0;
                 self.taken = true;
-                // A task at work is drawn in part, so nothing can be placed yet and nothing is wrong.
-                let whole = !matches!(seen.standing, Standing::Working | Standing::JustEnded);
+                // At rest twice with the same words: this is all there is.
+                let at_rest = seen.standing == Standing::Quiet && self.quiet.as_ref() == Some(&seen.messages);
+                self.quiet = (seen.standing == Standing::Quiet).then(|| seen.messages.clone());
+                // Without an ending it may be drawn in part, so nothing can be placed yet and nothing is wrong.
+                let whole = at_rest || matches!(seen.standing, Standing::Done | Standing::Failed(_));
                 match view::missing(&self.said, if whole { &seen.messages } else { &[] }) {
                     Some(new) => {
                         news = !new.is_empty();
@@ -365,18 +388,16 @@ impl CodexCloud {
                     }
                     None => self.note("warning", "codex.cloud_not_placed", NO_PLACE),
                 }
-                self.quiet = if seen.standing == Standing::Quiet && !news { self.quiet + 1 } else { 0 };
                 match seen.standing {
                     Standing::Done => return self.end("run.completed", json!({})),
                     Standing::Failed(why) if why.starts_with(INTERRUPTED) => return self.end("run.cancelled", json!({})),
                     Standing::Failed(why) => return self.fail(&why),
-                    // Twice, since the view says idle before it has drawn a conversation that is still going.
-                    Standing::Quiet if self.quiet >= 2 => return self.fail(ENDED_WITHOUT_WORD),
+                    Standing::Quiet if at_rest => return self.fail(ENDED_WITHOUT_WORD),
                     Standing::JustEnded => {
                         self.next_look = Some(Instant::now() + FIRST_LOOK);
                         return;
                     }
-                    Standing::Quiet | Standing::Working => {}
+                    Standing::Quiet | Standing::Working | Standing::NotThere => {}
                 }
             }
         }

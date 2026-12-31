@@ -1778,7 +1778,13 @@ fn job251_quit_running_ids_keep_the_newest_stamped_turn_per_flag(){
     running.insert(newest.clone(),first.clone());
     running.insert("not-a-turn".into(),first);
     running.insert(other.clone(),second);
-    assert_eq!(running_turn_ids(&running),vec![other,newest]);
+    // A turn gone back to after a restart keeps the id another process gave it. Beside an id of this process's own,
+    // another's is only the conversation's name.
+    let gone=format!("mission_native_{}_4",u32::MAX-1);
+    let anchor=format!("mission_native_{}_9",u32::MAX-1);
+    running.insert(gone.clone(),Arc::new(AtomicBool::new(false)));
+    running.insert(anchor,running[&newest].clone());
+    assert_eq!(running_turn_ids(&running),vec![other,newest,gone]);
 }
 
 #[test]

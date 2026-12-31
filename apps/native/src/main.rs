@@ -1907,7 +1907,7 @@ fn can_send(s: &State) -> bool {
     !s.demo
         && (s.load_error.is_none() || target.ledger.is_some())
         && !s.team.is_pending()
-        && s.flight.is_none()
+        && (s.flight.is_none() || leaves_a_running_turn(s))
         && !send_away::blocks_send(s)
         && (target.conversation.is_none() || s.opening_teammate.is_none())
         && !target.ledger.is_some_and(|pane| pane.loading)
@@ -1918,8 +1918,14 @@ fn can_send(s: &State) -> bool {
         && (!s.draft.text.trim().is_empty() || !s.attached.is_empty() || !s.diff_notes.waiting.is_empty() || !s.page_points.chips.is_empty())
 }
 
+/// A new cloud chat leaves the conversation on screen, and the turn running in it goes on: nothing waits for that.
+fn leaves_a_running_turn(s: &State) -> bool {
+    cloud_tasks::starts_its_own_chat(s) && !s.sending.is_pending() && s.flight.as_ref().is_some_and(|flight| flight.message.is_none())
+}
+
 fn can_queue(s: &State) -> bool {
     !startup_engine_waiting(s) && !recent_owner_waiting(s) && !background_runs::chosen(s) && !background_runs::pending(s) && compare_view::asked(s).is_none()
+        && !cloud_tasks::starts_its_own_chat(s)
         && composer_wiring::composer_queue_waiting(s)
         && composer_target(s).is_some()
         && queue_front(s).is_none()
@@ -2052,7 +2058,8 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
     if header.runtime.is_none() {
         header.runtime = Some(runtime.to_owned());
     }
-    s.edit.sending = edit.is_some();
+    // Sent as a new cloud chat, the edit's words are gone from the box as well.
+    s.edit.sending = edit.is_some() || (own_chat && s.edit.editing.is_some());
     let picked_here = if from_page { s.page_picks.get(&(page, teammate_id.clone())) } else { s.picks.get(&teammate_id) }
         .map(|pick| (from_page.then_some(page), teammate_id.clone(), pick.clone()));
     let pick = if from_page {

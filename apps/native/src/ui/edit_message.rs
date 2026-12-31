@@ -159,7 +159,9 @@ pub(super) struct ForSend {
     pub put_back: Option<(std::path::PathBuf, Vec<String>)>,
 }
 
+/// A new cloud chat edits nothing: the files of the conversation it leaves stay as they are.
 pub(super) fn for_send(s: &State) -> Option<ForSend> {
+    if crate::cloud_tasks::starts_its_own_chat(s) { return None; }
     let editing = s.edit.editing.as_ref()?;
     let here = s.ledger.as_ref()?.conversation.conversation_id.as_deref();
     if here != Some(editing.conversation.as_str()) {

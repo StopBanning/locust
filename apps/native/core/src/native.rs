@@ -1935,11 +1935,12 @@ fn live_turns(m: &HashMap<String, Arc<AtomicBool>>) -> usize {
 }
 
 /// A native turn id names the process that ran it (`mission_native_<pid>_<nanos>`, with its Windows birth suffix). It is orphaned when that process is
-/// this one and no longer runs it, or another process that is gone. Ids of any other shape are never orphaned here.
+/// this one and no longer runs it, or another process that is gone, unless this one took it up again (a cloud task
+/// Locust went back to). Ids of any other shape are never orphaned here.
 pub fn orphaned(mission_id: &str) -> bool {
     let Some(owner)=crate::process_identity::exact_mission_owner(mission_id) else{return false;};
-    if owner.pid==std::process::id(){return !owns(mission_id);}
-    owner.gone_now()
+    if owns(mission_id){return false;}
+    owner.pid==std::process::id()||owner.gone_now()
 }
 
 /// Starts doing admission work before their run has an address. This is
@@ -2125,23 +2126,24 @@ pub(crate) fn shutdown_receipt() -> Result<(), String> {
 }
 
 /// Each running turn's own id, oldest first: of the keys that share one stop flag (its conversation's anchor, a slot,
-/// and the turn itself), the newest id this process gave a turn (`new_id`). Keys of any other shape are never a turn
-/// this process could have records for.
+/// and the turn itself), the newest id this process gave a turn (`new_id`). With none of its own, the turn is one this
+/// process went back to after a restart, under the id it had. Keys of any other shape are never a turn this process
+/// could have records for.
 fn running_turn_ids(m: &HashMap<String, Arc<AtomicBool>>) -> Vec<String> {
     let pid=std::process::id();
     let current=crate::process_identity::observe(pid);
     let unix=crate::process_identity::self_unix_birth();
-    let mut newest: HashMap<*const AtomicBool, (u128, &String)> = HashMap::new();
+    let mut newest: HashMap<*const AtomicBool, ((bool, u128), &String)> = HashMap::new();
     for (key, flag) in m {
         let Some(owner)=crate::process_identity::exact_mission_owner(key) else{continue;};
-        if owner.pid!=pid||owner.gone(current,unix){continue;}
-        let nanos=owner.nanos;
-        let held = newest.entry(Arc::as_ptr(flag)).or_insert((nanos, key));
-        if nanos > held.0 {
-            *held = (nanos, key);
+        let own=owner.pid==pid&&!owner.gone(current,unix);
+        let rank=(own,owner.nanos);
+        let held = newest.entry(Arc::as_ptr(flag)).or_insert((rank, key));
+        if rank > held.0 {
+            *held = (rank, key);
         }
     }
-    let mut turns: Vec<(u128, String)> = newest.into_values().map(|(nanos, key)| (nanos, key.clone())).collect();
+    let mut turns: Vec<(u128, String)> = newest.into_values().map(|((_, nanos), key)| (nanos, key.clone())).collect();
     turns.sort();
     turns.into_iter().map(|(_, id)| id).collect()
 }
@@ -3474,6 +3476,8 @@ impl crate::relay::RelayHost for NativeRelayHost {
             .filter(|(t, _, _)| t == teammate_id)
             .map(|(_, m, _)| m.clone())
             .collect();
+        // A cloud task is given the person's words alone: stopping it would end it for a message it never reads.
+        let missions = missions.into_iter().filter(|m| !turn_header(m).is_some_and(|meta| codex_cloud_turn::marked(&meta)));
         let mut any = false;
         for m in missions {
             if stop(&m).is_ok() {

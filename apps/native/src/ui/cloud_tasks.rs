@@ -86,7 +86,7 @@ pub(crate) struct CodexCloud {
     /// Cloud is the chat type with a Codex model picked: the next send starts a Codex Cloud task.
     /// One message's choice, not a state the box stays in (0.505): another conversation, model change, or send clears it.
     pub(crate) on: bool,
-    /// The teammate `on` was chosen for.
+    /// The box `on` was chosen for: its conversation, or the teammate's new one.
     pub(crate) on_for: Option<String>,
     pub(crate) tasks: Vec<CloudTask>,
     pub(crate) place: Option<CloudWhere>,
@@ -152,7 +152,7 @@ pub(crate) fn choose(s: &mut State, on: bool) {
     if !on {
         return;
     }
-    s.cloud.codex.on_for = teammate(s).map(|mate| mate.id.clone());
+    s.cloud.codex.on_for = crate::composer_wiring::conversation_draft_key(s);
     // A task that is a chat is followed in the chat; the sidebar's Cloud tasks opens the list.
     if !can_be_a_chat(s) { s.cloud.open = true; }
     refresh(s);
@@ -583,7 +583,7 @@ pub(crate) fn poll(s: &mut State, now: f64) -> bool {
     let mut changed = false;
     let now_ms = (now.max(0.0) * 1000.0) as u64;
     if s.cloud.codex.on
-        && (teammate(s).map(|mate| mate.id.clone()) != s.cloud.codex.on_for || !codex_picked(s))
+        && (crate::composer_wiring::conversation_draft_key(s) != s.cloud.codex.on_for || !codex_picked(s))
     {
         s.cloud.codex.on = false;
         changed = true;

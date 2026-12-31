@@ -1248,6 +1248,10 @@ fn a_codex_cloud_task_opens_as_a_conversation() {
             let pane = s.ledger.as_mut().unwrap();
             pane.snapshot.turn_metas[0].codex_cloud = in_the_cloud;
             pane.snapshot.running = !in_the_cloud;
+            // As the window has it while a turn on screen works.
+            s.flight = (!in_the_cloud).then(|| crate::Flight {
+                teammate_id: "codec".into(), conversation_id: Some("older".into()), header: None, after_tip: None, message: None,
+            });
             s.test_send = Some(Arc::new(move |conversation, words| {
                 heard.lock().unwrap().push((conversation, words));
                 Err("Not now".to_owned())
@@ -1266,6 +1270,47 @@ fn a_codex_cloud_task_opens_as_a_conversation() {
         assert_eq!(rt.state.draft.text, "Look at it");
         assert!(rt.state.cloud.codex.on, "the next press is still for the cloud");
     }
+}
+
+/// An edit left open with Cloud on: the new cloud chat is no edit, so the files of the conversation it leaves are not put
+/// back to how they were before that message.
+#[test]
+fn a_new_cloud_chat_is_no_edit_of_the_conversation_on_screen() {
+    for on in [true, false] {
+        let (_world, mut rt) = window("codex", false, false, Some("tip"));
+        rt.update(|s, tx| {
+            s.engine = Some(crate::Kind::Native);
+            s.edit.editing = Some(crate::edit_message::Editing {
+                conversation: "older".into(), tip: "tip".into(), turn: "tip".into(), before: None, set_aside: vec!["tip".into()],
+                folder: None, offer: None, put_back: true, key: crate::composer_wiring::conversation_draft_key(s), kept: Default::default(),
+            });
+            s.cloud.codex.on = on;
+            s.draft.replace_text("Look at it");
+            assert_eq!(crate::cloud_tasks::starts_its_own_chat(s), on);
+            assert_eq!(crate::edit_message::for_send(s).is_some(), !on, "Cloud on: {on}");
+            crate::submit_composer(s, tx, false);
+            assert!(s.sending.is_pending(), "{:?}", s.composer_note);
+            assert_eq!(s.edit.editing.is_some(), !on, "the edit is let go with the conversation it was in");
+            assert_eq!(s.draft_return_note, None, "its words went, so none are said to be waiting");
+        });
+    }
+}
+
+/// Cloud is picked for the box it was picked in. Another conversation of the same teammate once took it along, and a
+/// follow-up meant for this computer went off as a new cloud task.
+#[test]
+fn cloud_picked_in_one_conversation_is_not_on_in_the_next() {
+    let (_world, mut rt) = window("codex", false, false, Some("tip"));
+    rt.update(|s, _| {
+        s.engine = Some(crate::Kind::Native);
+        crate::cloud_tasks::choose(s, true);
+        crate::cloud_tasks::poll(s, 0.0);
+        assert!(s.cloud.codex.on, "it stays on where it was picked");
+        s.conversations.get_mut("codec").unwrap().conversation_id = Some("another".into());
+        s.ledger.as_mut().unwrap().conversation.conversation_id = Some("another".into());
+        crate::cloud_tasks::poll(s, 0.0);
+        assert!(!s.cloud.codex.on);
+    });
 }
 
 /// In Codex Cloud no mode of Locust's reaches the task: the chip says where the chat works, and no road picks a mode.

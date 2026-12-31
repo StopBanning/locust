@@ -48,7 +48,22 @@ pub(super) fn wanted(job: &Send, origin: &Origin, runtime: &str) -> bool {
         (None, None, Some(conversation)) => real_tip(conversation).ok(),
         (None, None, None) => return false,
     };
-    tip.and_then(|tip| turn_records(&tip)).is_some_and(|turn| marked(&turn.metadata))
+    tip.and_then(|tip| turn_header(&tip)).is_some_and(|metadata| marked(&metadata))
+}
+
+/// How many answered messages of this conversation, from `tip` back, asked in the same words. One without an answer may
+/// never have reached the cloud, so it does not count.
+fn asked_before(tip: Option<&str>, prompt: &str) -> usize {
+    let mut at = tip.map(str::to_owned);
+    let mut seen = HashSet::new();
+    let mut times = 0;
+    while let Some(id) = at.take() && seen.len() < 512 && seen.insert(id.clone()) {
+        let Some(turn) = turn_records(&id).filter(|turn| marked(&turn.metadata)) else { break };
+        let answered = turn.events.iter().any(|e| matches!(e["type"].as_str(), Some("message.delta" | "run.completed")));
+        if answered && codex_cloud::same_words(turn.metadata["prompt"].as_str().unwrap_or_default(), prompt) { times += 1; }
+        at = turn.metadata["continuesFrom"]["missionId"].as_str().map(str::to_owned);
+    }
+    times
 }
 
 struct Tools {
@@ -134,7 +149,10 @@ pub(super) fn send(job: Send, origin: Origin, store: Store, mode: Mode, clock: c
     if expected_tip.is_some_and(|expected| previous.as_deref() != Some(expected)) { return Err(MOVED_ON.into()); }
     let mut thread = None;
     if let Some(tip) = &previous {
-        if owns(tip) || prior_of(tip)?.running {
+        // One that Locust is still going back to after a restart runs too.
+        let going_back = || followed(&store).is_ok_and(|held| held.contains(tip))
+            && turn_records(tip).is_some_and(|turn| !turn.events.iter().any(|e| e["type"].as_str().is_some_and(terminal)));
+        if owns(tip) || prior_of(tip)?.running || going_back() {
             return Err("A turn is still running in that conversation. Wait for it or stop it first.".into());
         }
         thread = prior_of(tip)?.thread.filter(|thread| crate::cloud_tasks::is_cloud_thread(thread));
@@ -215,7 +233,7 @@ pub(super) fn send(job: Send, origin: Origin, store: Store, mode: Mode, clock: c
     clock.show(crate::start_timing::Phase::StartingRuntime);
     let turn = Turn { prompt: job.prompt.clone(), folder: folder.clone(), model: model.clone(), effort: effort.clone(),
         resume: thread, mode, approvals: None, mission_id: id.clone(), run_id: format!("run_{id}") };
-    let runtime = CodexCloud::new(tools.program, tools.env, tools.look);
+    let runtime = CodexCloud::new(tools.program, tools.env, tools.look).asked_before(asked_before(previous.as_deref(), &job.prompt));
     follow(Following { id: id.clone(), teammate: job.teammate, row },
         store, runtime, Some(turn), writer, flag, registered, lease)?;
     Ok(Started { conversation_id: anchor, mode: mode.as_str().into(), turn: Some(id) })
@@ -236,6 +254,11 @@ fn follow<L: std::marker::Send + 'static>(what: Following, store: Store, mut run
         let channel = approvals_channel();
         let mission = what.id.clone();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // Stopped, or Locust closed, before anything was sent: nothing is.
+            if turn.is_some() && (flag.load(Ordering::Acquire) || CLOSING.load(Ordering::Acquire)) {
+                record_failure(&mut writer, true, &io::Error::other("stopped before it was sent"));
+                return DriveEnd::DurableTerminal;
+            }
             if let Some(turn) = &turn && let Err(error) = runtime.start(turn) {
                 record_failure(&mut writer, flag.load(Ordering::Acquire), &error);
                 return DriveEnd::DurableTerminal;
@@ -299,7 +322,9 @@ fn rejoin(store: &Store, id: &str) -> Result<bool, String> {
     let text = |key: &str| turn.metadata[key].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
     let folder = turn.metadata["command"]["cwd"].as_str().map(PathBuf::from).filter(|dir| dir.is_dir())
         .ok_or("its folder is not there any more.")?;
-    let thread = turn.events.iter().find_map(|e| e["payload"]["runtimeThreadId"].as_str().map(str::to_owned));
+    // A follow-up was sent to a task known before Codex answered for it.
+    let thread = turn.events.iter().find_map(|e| e["payload"]["runtimeThreadId"].as_str())
+        .or_else(|| turn.metadata["continuesFrom"]["runtimeThreadId"].as_str()).map(str::to_owned);
     let mut writer = LedgerWriter::reopen(store, id).map_err(|e| e.to_string())?;
     let Some(thread) = thread.filter(|thread| crate::cloud_tasks::is_cloud_thread(thread)) else {
         // Closed before Codex named the task: it may have started, and nothing here can say.
@@ -318,7 +343,8 @@ fn rejoin(store: &Store, id: &str) -> Result<bool, String> {
     let flag = Arc::new(AtomicBool::new(false));
     let registered = register_turn(id, &anchor, &teammate, &folder, "codex", text("account").as_deref(), None, None, &flag, None, true, None)?;
     let row = CloudTaskService::rows_of(store).row(&thread);
-    let runtime = CodexCloud::rejoin(tools.program, tools.env, tools.look, thread, asked, said, told);
+    let earlier = asked_before(turn.metadata["continuesFrom"]["missionId"].as_str(), &asked);
+    let runtime = CodexCloud::rejoin(tools.program, tools.env, tools.look, thread, asked, said, told).asked_before(earlier);
     let lease = account_use_lease(store, "codex", text("account").as_deref())?;
     follow(Following { id: id.to_owned(), teammate, row }, store.clone(), runtime, None, writer, flag, registered, lease)?;
     Ok(true)
