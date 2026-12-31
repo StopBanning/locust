@@ -30,6 +30,8 @@ fn lifts_the_one_runtime_that_can_run_above_the_three_that_cannot() {
 fn sinks_what_does_not_exist_below_what_merely_is_not_installed() {
     let rows = [row("Gemini CLI", "g", "PLANNED"), row("Claude Code", "c", "NOT INSTALLED")];
     assert_eq!(groups(&rows), ["Claude Code", "Gemini CLI"]);
+    let against_alphabet = [row("Aardvark", "a", "PLANNED"), row("Zebra", "z", "NOT INSTALLED")];
+    assert_eq!(groups(&against_alphabet), ["Zebra", "Aardvark"]);
 }
 
 #[test]
@@ -42,6 +44,13 @@ fn keeps_a_signed_out_runtime_above_one_that_is_not_on_the_machine_at_all() {
 fn takes_a_group_on_its_best_row_not_its_first() {
     let rows = [row("OpenCode", "o1", "NOT INSTALLED"), row("OpenCode", "o2", "READY"), row("Codex CLI", "c1", "SIGN IN")];
     assert_eq!(groups(&rows)[0], "OpenCode");
+    let middle_best = [
+        row("OpenCode", "o1", "NOT INSTALLED"),
+        row("OpenCode", "o2", "READY"),
+        row("OpenCode", "o3", "NOT INSTALLED"),
+        row("Codex CLI", "c1", "SIGN IN"),
+    ];
+    assert_eq!(groups(&middle_best)[0], "OpenCode");
 }
 
 #[test]

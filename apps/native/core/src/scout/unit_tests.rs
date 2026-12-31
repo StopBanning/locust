@@ -952,6 +952,33 @@ fn folder_mark_changes_when_head_or_file_mtime_changes_and_none_outside_git() {
     })
     .unwrap();
     assert_eq!(m2, same);
+
+    // Changing only the file's size/mtime with identical HEAD and git status must move the mark.
+    fs::write(&f, "hello world, updated").unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&f)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_050))
+        .unwrap();
+    let m3 = folder_mark_of(&dir.0, |args, _| {
+        Ok(match args[0] {
+            "rev-parse" => "abc123\n".into(),
+            _ => " M a.txt\0".into(),
+        })
+    })
+    .unwrap();
+    assert_ne!(m2, m3, "changing file size/mtime alone must change the folder mark");
+
+    // Changing only HEAD with identical file and git status must also move the mark.
+    let m4 = folder_mark_of(&dir.0, |args, _| {
+        Ok(match args[0] {
+            "rev-parse" => "def456\n".into(),
+            _ => " M a.txt\0".into(),
+        })
+    })
+    .unwrap();
+    assert_ne!(m3, m4, "changing HEAD alone must change the folder mark");
 }
 
 // ---- main/a-scout-file-it-cannot-read-is-never-overwritten.test.ts (3 cases) + Store safety ----

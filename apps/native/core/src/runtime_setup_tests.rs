@@ -194,6 +194,8 @@ fn lists_cursor_skills_from_its_own_two_roots_never_its_built_ins_or_the_third_p
 fn lists_copilot_skills_from_where_copilot_skill_help_says_it_looks_the_claude_folder_only_in_the_project() {
     let setup = read(Some(WS), &disk(&[]), &tree());
     assert_eq!(setup["copilot"].skills, names_of(&["copilot-own", "shared-one", "github-project", "project-agents"]));
+    let claude_dirs = folders(&[(at(".claude/skills"), &["home-claude/"]), (in_ws(".claude/skills"), &["project-claude/"])]);
+    assert_eq!(read(Some(WS), &disk(&[]), &claude_dirs)["copilot"].skills, names_of(&["project-claude"]));
 }
 
 // Screens.tsx RuntimeSetupLine, in its own words.

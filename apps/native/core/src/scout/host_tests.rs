@@ -213,10 +213,12 @@ fn brief_facts_counts_newest_80_excluding_own_looks_and_answer_of_reads_transcri
     let deps = ScoutHostDeps::new(t.store.clone());
     let dir = t.store.ledger_dir().unwrap();
 
-    // 83 non-own missions: 80 completed, 3 failed (the oldest 3 or mix), plus 2 own looks.
-    for i in 0..83 {
+    // 90 non-own missions with explicit mtimes: oldest 10 failed, newest 80 completed, plus 1 even newer own look.
+    let base_secs: u64 = 1_700_000_000;
+    let base = std::time::UNIX_EPOCH + Duration::from_secs(base_secs);
+    for i in 0..90u64 {
         let id = format!("m_{i:03}");
-        let end_type = if i < 3 {
+        let end_type = if i < 10 {
             "run.failed"
         } else {
             "run.completed"
@@ -231,7 +233,14 @@ fn brief_facts_counts_newest_80_excluding_own_looks_and_answer_of_reads_transcri
             json!({"schemaVersion":27,"recordType":"mission.created","metadata":{"missionId":id,"prompt":"Task","runtime":"codex","model":"gpt-5.4-mini","createdAt":"2026-01-01T00:00:00Z"}}),
             json!({"schemaVersion":27,"recordType":"mission.event","event":{"sequence":1,"type":end_type,"payload":payload}})
         );
-        fs::write(dir.join(format!("{id}.jsonl")), content).unwrap();
+        let path = dir.join(format!("{id}.jsonl"));
+        fs::write(&path, content).unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(base + Duration::from_secs(i))
+            .unwrap();
     }
     let own_content = format!(
         "{}\n{}\n{}\n",
@@ -239,7 +248,14 @@ fn brief_facts_counts_newest_80_excluding_own_looks_and_answer_of_reads_transcri
         json!({"schemaVersion":27,"recordType":"mission.event","event":{"sequence":1,"type":"message.delta","payload":{"itemId":"a1","text":"ITEM 1\nTAKE: Ok."}}}),
         json!({"schemaVersion":27,"recordType":"mission.event","event":{"sequence":2,"type":"run.completed","payload":{}}})
     );
-    fs::write(dir.join("look_1.jsonl"), own_content).unwrap();
+    let own_path = dir.join("look_1.jsonl");
+    fs::write(&own_path, own_content).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&own_path)
+        .unwrap()
+        .set_modified(base + Duration::from_secs(100))
+        .unwrap();
 
     // Sleep 20ms isn't needed if since is in the past; use year 2020.
     let runs = deps
@@ -247,6 +263,20 @@ fn brief_facts_counts_newest_80_excluding_own_looks_and_answer_of_reads_transcri
         .unwrap();
     assert!(runs.more);
     assert_eq!(runs.finished + runs.failed, 80);
+    assert_eq!(runs.finished, 80, "newest 80 must exclude the 10 older failed runs");
+    assert_eq!(runs.failed, 0, "oldest failed runs must be outside the newest 80");
+
+    // Narrow window containing only m_089 (base+89s) and look_1 (base+100s) proves look_1 is excluded.
+    let since_last = chrono::DateTime::<chrono::Utc>::from_timestamp((base_secs + 89) as i64, 0)
+        .unwrap()
+        .to_rfc3339();
+    let without_own = deps
+        .brief_facts(&since_last, &["look_1".to_owned()])
+        .unwrap();
+    assert!(!without_own.more);
+    assert_eq!((without_own.finished, without_own.failed), (1, 0));
+    let with_own = deps.brief_facts(&since_last, &[]).unwrap();
+    assert_eq!((with_own.finished, with_own.failed), (2, 0));
 
     assert_eq!(
         deps.answer_of("look_1"),
@@ -298,16 +328,16 @@ fn run_check_and_has_check_support_run_configured_check_command_and_clip_tail() 
 
     let ws_id = workspace_id_for(&t.work);
     let mut cmds = BTreeMap::new();
-    // Emit 30 lines including one 350-char line, then fail.
+    // Emit 30 lines with one 350-char line inside the final 25-line tail (at index 6), then fail.
     #[cfg(windows)]
     let command={
         // The Windows runner installs python.exe, not the Unix python3 alias.
         // A file also avoids CMD reinterpreting the quoted expression.
-        fs::write(t.work.join("check-fixture.py"),"print('x'*350); [print(f'line-{i}') for i in range(30)]; import sys; sys.exit(1)\n").unwrap();
+        fs::write(t.work.join("check-fixture.py"),"[print('x'*350 if i==6 else f'line-{i}') for i in range(30)]; import sys; sys.exit(1)\n").unwrap();
         "python check-fixture.py".to_owned()
     };
     #[cfg(not(windows))]
-    let command="python3 -c \"print('x'*350); [print(f'line-{i}') for i in range(30)]; import sys; sys.exit(1)\"".to_owned();
+    let command="python3 -c \"[print('x'*350 if i==6 else f'line-{i}') for i in range(30)]; import sys; sys.exit(1)\"".to_owned();
     cmds.insert(ws_id,command);
     let mut settings = workspace_settings::load(&t.store).unwrap();
     settings.check_commands = cmds;
@@ -318,6 +348,8 @@ fn run_check_and_has_check_support_run_configured_check_command_and_clip_tail() 
     assert!(!ran.passed);
     assert_eq!(ran.lines.len(), 25);
     assert_eq!(ran.lines[0], "line-5");
+    assert_eq!(ran.lines[1].chars().count(), 300);
+    assert!(ran.lines[1].ends_with('…'));
     assert_eq!(ran.lines[24], "line-29");
 }
 

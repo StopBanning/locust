@@ -70,17 +70,47 @@ fn daily_uses_calendar_slots_and_does_not_catch_up() {
 #[test]
 fn daily_keeps_wall_clock_across_dst_when_host_is_new_york() {
     // Port of main/a-daily-routine-keeps-its-time.test.ts (America/New_York oracle).
-    let offset = chrono::FixedOffset::west_opt(4 * 3600).unwrap();
-    if Local.from_utc_datetime(
-        &chrono::NaiveDate::from_ymd_opt(2026, 3, 8)
-            .unwrap()
-            .and_hms_opt(12, 0, 0)
-            .unwrap(),
-    )
-    .offset()
-    .local_minus_utc()
-        != offset.local_minus_utc()
-    {
+    let winter = Local
+        .from_utc_datetime(
+            &chrono::NaiveDate::from_ymd_opt(2026, 1, 15)
+                .unwrap()
+                .and_hms_opt(12, 0, 0)
+                .unwrap(),
+        )
+        .offset()
+        .local_minus_utc();
+    let summer = Local
+        .from_utc_datetime(
+            &chrono::NaiveDate::from_ymd_opt(2026, 3, 8)
+                .unwrap()
+                .and_hms_opt(12, 0, 0)
+                .unwrap(),
+        )
+        .offset()
+        .local_minus_utc();
+    if winter != -5 * 3600 || summer != -4 * 3600 {
+        #[cfg(unix)]
+        {
+            const CHILD: &str = "LOCUST_ROUTINES_TESTS_DST_NEW_YORK_CHILD";
+            assert!(
+                std::env::var_os(CHILD).is_none(),
+                "TZ=America/New_York did not take effect in child process"
+            );
+            let module = module_path!().split_once("::").unwrap().1;
+            let full = format!("{module}::daily_keeps_wall_clock_across_dst_when_host_is_new_york");
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &full, "--nocapture"])
+                .env("TZ", "America/New_York")
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{stdout}\n{stderr}");
+            assert!(stdout.contains("1 passed"), "child did not execute {full}:\n{stdout}\n{stderr}");
+            return;
+        }
+        #[cfg(not(unix))]
         return;
     }
     let s = json!({"kind":"daily","at":"09:00"});
