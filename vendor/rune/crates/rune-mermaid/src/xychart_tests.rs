@@ -45,6 +45,13 @@ fn bars_rise_with_their_values_upright_and_on_their_side() {
     for (src, horizontal) in [("xychart-beta\nx-axis [low, high]\nbar [1, 9]", false), ("xychart-beta horizontal\nx-axis [low, high]\nbar [1, 9]", true)] {
         let s = crate::scene(src, &paint, None).unwrap();
         let at = |t: &str| s.labels.iter().find(|l| l.text == t).unwrap().at;
+        let axis = if horizontal { 0 } else { 1 };
+        let bars: Vec<f32> = s.ops.iter().filter_map(|op| match op {
+            crate::canvas::Op::Fill(p, _) if p.len() == 4 => Some((p[2][axis] - p[0][axis]).abs()),
+            _ => None,
+        }).collect();
+        assert_eq!(bars.len(), 2, "one bar for each value");
+        assert!(bars[1] > bars[0] && bars[0] > 0.0, "high extends farther than low: {bars:?}");
         if horizontal {
             assert!(at("low")[1] < at("high")[1], "bands run down");
         } else {

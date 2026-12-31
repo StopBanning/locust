@@ -78,6 +78,16 @@ fn draws_tables_and_feet() {
     for t in ["CUSTOMER", "ORDER", "places", "string", "name", "PK"] {
         assert!(texts.contains(&t), "{t} in {texts:?}");
     }
+    use crate::canvas::Op;
+    assert_eq!(s.ops.iter().filter(|op| matches!(op,
+        Op::Stroke { closed: true, .. })).count(), 3, "two table outlines and the optionality ring");
+    assert!(s.ops.iter().any(|op| matches!(op,
+        Op::Stroke { points, closed: false, .. } if points.len() == 2
+            && points[0][1] == points[1][1] && (points[0][0] - points[1][0]).abs() > 30.0)), "a divider under the table heading");
+    assert_eq!(s.ops.iter().filter(|op| matches!(op,
+        Op::Stroke { points, closed: false, .. } if points.len() == 2
+            && (points[0][0] - points[1][0]).abs() > 1.0
+            && (points[0][1] - points[1][1]).abs() > 1.0)).count(), 2, "two angled crow's-foot prongs");
     let budget = format!("erDiagram\n{}", (0..MAX_ITEMS).map(|i| format!("E{i} ||--o{{ F{i} : r")).collect::<Vec<_>>().join("\n"));
     assert!(crate::parse(&budget).is_none(), "past the bounds stays source");
 }

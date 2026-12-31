@@ -34,6 +34,8 @@ fn classes_members_stereotypes_namespaces_and_relations() {
     assert_eq!(c.namespaces[0].title, "core");
     let rt = c.classes.iter().find(|n| n.id == "Runtime").unwrap();
     assert_eq!(rt.label, "Runtime<S>");
+    assert_eq!(rt.namespace, Some(0));
+    assert_eq!(c.classes.iter().find(|n| n.id == "Widget").unwrap().namespace, None);
     assert_eq!(rt.stereo.as_deref(), Some("struct"));
     assert_eq!(rt.fields.len(), 2);
     assert_eq!(rt.methods.len(), 2);
@@ -41,6 +43,8 @@ fn classes_members_stereotypes_namespaces_and_relations() {
     assert_eq!(c.edges.len(), 2);
     assert_eq!(c.edges[0].start, Head::DiamondFilled);
     assert_eq!(c.edges[1].start, Head::OpenTriangle);
+    assert_eq!(c.edges[0].label.as_deref(), Some("1 · builds · *"));
+    assert_eq!(c.edges[1].label.as_deref(), Some("implements"));
     let paint = DiagramStyle::neutral(true);
     assert!(draw(&c, &paint, None).is_some());
 }

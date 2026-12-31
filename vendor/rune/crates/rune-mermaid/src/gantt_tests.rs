@@ -84,8 +84,21 @@ fn draws_bars_labels_and_an_axis() {
     let texts: Vec<&str> = s.labels.iter().map(|l| l.text.as_str()).collect();
     assert!(texts.contains(&"Work") && texts.contains(&"Short") && texts.contains(&"A much longer task name"), "{texts:?}");
     assert!(texts.iter().any(|t| t.starts_with("2024-01-")), "axis ticks: {texts:?}");
+    let widths: Vec<_> = s.ops.iter().filter_map(|op| match op {
+        crate::canvas::Op::Fill(p, _) if p.len() > 4 => {
+            let left = p.iter().map(|v| v[0]).fold(f32::MAX, f32::min);
+            let right = p.iter().map(|v| v[0]).fold(f32::MIN, f32::max);
+            Some(right - left)
+        }
+        _ => None,
+    }).collect();
+    assert_eq!(widths.len(), 2, "both tasks have bars");
+    assert!(widths[1] > widths[0] && widths[0] > 0.0, "the longer task takes more space");
     let late = crate::scene("gantt\nA :a, 2024-01-01, 20d\nA long milestone name at the very end :milestone, after a, 0d", &paint, None).unwrap();
     assert!(late.size[0] <= crate::canvas::room(&paint) + 2.01, "a milestone at the end keeps its label inside: {}", late.size[0]);
+    let milestone = late.labels.iter().find(|l| l.text == "A long milestone name at the very end").unwrap();
+    assert!(milestone.at[0] + milestone.size[0] < late.full[0] - 16.0,
+        "the label fits before the end of the chart");
     let budget = format!("gantt\n{}", (0..=MAX_ITEMS).map(|i| format!("T{i} :2024-01-01, 1d")).collect::<Vec<_>>().join("\n"));
     assert!(crate::parse(&budget).is_none());
 }

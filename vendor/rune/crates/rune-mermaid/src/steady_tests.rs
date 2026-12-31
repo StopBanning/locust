@@ -93,6 +93,8 @@ const CONNECTION: &str = "stateDiagram-v2
 fn a_streaming_diagram_only_grows() {
     for src in [RETRIES, DEPLOY, CONNECTION] {
         let scenes = stream(src);
+        assert!(scenes.len() >= 2, "multiple prefixes draw: {src}");
+        assert!(!centres(scenes.last().unwrap()).is_empty(), "the final prefix has nodes: {src}");
         let sizes: Vec<[f32; 2]> = scenes.iter().map(|s| s.size).collect();
         assert!(sizes.windows(2).all(|w| w[1][0] >= w[0][0] - 0.01 && w[1][1] >= w[0][1] - 0.01), "it never shrinks: {sizes:?}\n{src}");
         let (back, which) = worst_reversal(&scenes.iter().map(|s| &**s).collect::<Vec<_>>());
@@ -125,6 +127,8 @@ fn a_growing_build_is_the_same_however_many_lines_arrived_at_once() {
 fn nodes_keep_their_places_by_name_when_one_before_them_becomes_a_subgraph() {
     // `S` starts as a node and turns into a frame, so `W` and `Y` each move up the node list.
     let scenes = stream("graph TD\n  X -->|in| S\n  S --> W\n  W -->|out| Y\n  subgraph S\n    D\n  end\n");
+    assert!(scenes.len() >= 2, "multiple prefixes draw");
+    assert!(!centres(scenes.last().unwrap()).is_empty(), "the final prefix has nodes");
     let (back, which) = worst_reversal(&scenes.iter().map(|s| &**s).collect::<Vec<_>>());
     assert!(back <= 1.0, "no node doubles back more than a point: {back} at {which}");
 }

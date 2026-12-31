@@ -52,7 +52,12 @@ fn job239_tree_view_scene_measures_names_branches_and_one_description_column(){
             assert_eq!(l.font.weight,weight);
             assert_eq!(l.color,p.text);
         }
+        let rows=["/","src","lib.rs","ui","main.rs","README.md"].map(|name|label(name).at[1]);
+        assert!(rows.windows(2).all(|w|w[1]>w[0]),"rows stack from top to bottom");
         let (a,b)=(label("library"),label("entry"));
+        let center_y=|l:&crate::canvas::Label|l.at[1]+l.size[1]/2.0;
+        assert!((center_y(a)-center_y(label("lib.rs"))).abs()<0.01);
+        assert!((center_y(b)-center_y(label("main.rs"))).abs()<0.01);
         assert!((a.at[0]-b.at[0]).abs()<0.01,"one description column");
         let right=scene.labels.iter().filter(|l|l.text!="library"&&l.text!="entry").map(|l|l.at[0]+l.size[0]).fold(0.0,f32::max);
         assert!((a.at[0]-right-16.0).abs()<0.01);
@@ -70,6 +75,7 @@ fn job239_tree_view_scene_measures_names_branches_and_one_description_column(){
         let vert=lines.iter().find(|pts|pts[0][0]==20.0 && pts[1][0]==20.0).expect("src vertical lane");
         let horiz=lines.iter().filter(|pts|pts[0][1]==pts[1][1]&&pts[0][0]==20.0).collect::<Vec<_>>();
         assert_eq!(horiz.len(),2,"src children have the same branch lane");
+        assert!(vert[1][1]>vert[0][1]);
         assert!((vert[1][1]-horiz[1][0][1]-0.5).abs()<0.01);
         let pic=crate::picture(SOURCE,&p).unwrap();
         assert_eq!(pic.kind,"treeView");

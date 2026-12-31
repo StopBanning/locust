@@ -116,6 +116,11 @@ fn ink_takes_the_colour_of_the_fills_beneath_it() {
     assert_eq!(colors[1], over(ink, over(tint, surface)), "ink inside the tint");
     assert_eq!(colors[2], over(ink, surface), "ink on the surface");
     assert_eq!(colors[3], colors[2], "a head in the line's colour matches its line");
+    // Half-white on this grey, blended in sRGB and stored as linear RGB.
+    for channel in [colors[2].r, colors[2].g, colors[2].b] {
+        assert!((channel - 0.290).abs() < 0.005, "ink on grey: {channel}");
+    }
+    assert!(colors[1].r > colors[2].r + 0.02, "white tint lightens the ink");
 }
 
 #[test]

@@ -36,6 +36,14 @@ fn draws_percentages_and_a_legend() {
         assert!(texts.contains(&t), "{t} in {texts:?}");
     }
     assert!(!texts.contains(&"4%"), "a sliver has no room for its percentage: {texts:?}");
+    let fills: Vec<_> = s.ops.iter().filter_map(|op| match op {
+        crate::canvas::Op::Fill(_, color) => Some(*color),
+        _ => None,
+    }).collect();
+    assert_eq!(fills.len(), 6, "three slices and three swatches");
+    assert_eq!(fills[..3], fills[3..], "each swatch matches its slice");
+    let rows = ["Dogs", "Cats", "Fish"].map(|name| s.labels.iter().find(|l| l.text == name).unwrap().at[1]);
+    assert!(rows.windows(2).all(|w| w[0] < w[1]), "legend rows stack");
     let budget = format!("pie\n{}", (0..=MAX_ITEMS).map(|i| format!("\"s{i}\" : 1")).collect::<Vec<_>>().join("\n"));
     assert!(crate::parse(&budget).is_none());
 }

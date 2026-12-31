@@ -65,6 +65,17 @@ fn draws_cards_inside_their_frames() {
         at(t);
     }
     assert!(at("User")[1] < at("Web")[1], "the person comes first");
+    let fills: Vec<_> = s.ops.iter().filter_map(|op| match op {
+        crate::canvas::Op::Fill(p, _) => Some(p),
+        _ => None,
+    }).collect();
+    let contains = |points: &[[f32; 2]], [x, y]: [f32; 2]| {
+        points.iter().any(|p| p[0] < x) && points.iter().any(|p| p[0] > x)
+            && points.iter().any(|p| p[1] < y) && points.iter().any(|p| p[1] > y)
+    };
+    assert!(contains(fills[0], at("Web")) && !contains(fills[0], at("User")), "only Web is inside Shop");
+    assert!(fills[1..].iter().any(|p| contains(p, at("Web"))), "Web has a card");
+    assert!(fills[1..].iter().any(|p| contains(p, at("User"))), "User has a card");
 }
 
 #[test]

@@ -55,9 +55,14 @@ fn arrows_point_into_the_node_they_reach() {
         Op::Fill(p, col) if *col == paint.line && p.len() == 3 => Some(p.clone()),
         _ => None,
     });
-    let tip = head.expect("an arrowhead")[0];
+    let head = head.expect("an arrowhead");
+    let tip = head[0];
     let b_top = c.regions[1].iter().map(|p| p[1]).fold(f32::MAX, f32::min);
     assert!((tip[1] - b_top).abs() < 0.5, "tip {tip:?} on B's top {b_top}");
+    assert!(head[1][1] < tip[1] && head[2][1] < tip[1], "the arrow points down into B");
+    let b_left = c.regions[1].iter().map(|p| p[0]).fold(f32::MAX, f32::min);
+    let b_right = c.regions[1].iter().map(|p| p[0]).fold(f32::MIN, f32::max);
+    assert!((b_left..=b_right).contains(&tip[0]));
 }
 
 #[test]
@@ -106,14 +111,18 @@ fn every_direction_draws_smooth_edges_that_reach_their_nodes() {
             }
         }
         assert!(lines >= 5, "{dir}: {lines} strokes");
-        let tips: Vec<[f32; 2]> = c.ops.iter().filter_map(|op| match op {
-            Op::Fill(p, col) if *col == paint.line && p.len() == 3 => Some(p[0]),
+        let tips: Vec<_> = c.ops.iter().filter_map(|op| match op {
+            Op::Fill(p, col) if *col == paint.line && p.len() == 3 => Some((p[0], [p[1], p[2]])),
             _ => None,
         }).collect();
         assert_eq!(tips.len(), 5, "{dir}: one arrowhead per edge");
-        for t in tips {
+        for ((t, base), edge) in tips.into_iter().zip(&f.edges) {
             let touching = c.regions.iter().any(|r| (0..r.len()).any(|k| seg_dist(t, r[k], r[(k + 1) % r.len()]) < 1.0));
             assert!(touching, "{dir}: arrow tip {t:?} doesn't touch a node");
+            let target = &c.regions[edge.to];
+            assert!((0..target.len()).any(|k| seg_dist(t, target[k], target[(k + 1) % target.len()]) < 1.0),
+                "{dir}: arrow tip {t:?} must touch its destination");
+            assert!(base.into_iter().all(|p| !inside(target, p)), "{dir}: arrow base stays outside its destination");
         }
     }
 }
