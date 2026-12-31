@@ -153,6 +153,20 @@ fn a_program_that_never_exits_and_ignores_hangups_is_ended_with_everything_it_st
     assert!(gone(pid_in(&kid_file)), "what it started was left running");
 }
 
+/// The longest one alone was watched: with it at rest, a shorter one still being written was cut off.
+#[test]
+fn a_short_transcript_still_growing_beside_a_long_one_counts() {
+    let place = Temp::new("two-written");
+    let began = std::time::SystemTime::now() - Duration::from_secs(60);
+    assert_eq!(super::written_length(&place.0, began), -1, "none yet");
+    std::fs::write(place.0.join("long.jsonl"), "{}\n".repeat(100)).unwrap();
+    std::fs::write(place.0.join("short.jsonl"), "").unwrap();
+    std::fs::write(place.0.join("notes.txt"), "not one").unwrap();
+    let before = super::written_length(&place.0, began);
+    std::fs::write(place.0.join("short.jsonl"), "{}\n").unwrap();
+    assert_eq!(super::written_length(&place.0, began), before + 3);
+}
+
 #[test]
 fn stops_once_a_transcript_is_written_in_the_folder_and_no_longer_grows() {
     let place = Temp::new("written");
@@ -160,7 +174,7 @@ fn stops_once_a_transcript_is_written_in_the_folder_and_no_longer_grows() {
     let pid_file = place.0.join("pid");
     let mut run = sh(
         &format!(
-            "echo $$ > '{pid}'; printf 'Session resumed\\n'; mkdir -p '{dir}'; printf '{{}}\\n' > '{dir}/a.jsonl'; while :; do sleep 1; done",
+            "echo $$ > '{pid}'; printf 'Session resumed\\n'; mkdir -p '{dir}'; printf '{{}}\\n' > '{dir}/a.jsonl'; i=0; while [ \"$i\" -lt 16 ]; do sleep 0.2; printf '{{}}\\n' >> '{dir}/a.jsonl'; i=$((i+1)); done; printf 'Last line written\\n'; while :; do sleep 1; done",
             pid = pid_file.display(),
             dir = transcripts.display()
         ),
@@ -173,6 +187,9 @@ fn stops_once_a_transcript_is_written_in_the_folder_and_no_longer_grows() {
     let text = drawn(run_in_pseudo_terminal(&run));
     assert!(started.elapsed() < Duration::from_secs(10), "waited {:?}", started.elapsed());
     assert!(text.contains("Session resumed"), "{text:?} after {:?}", started.elapsed());
+
+    assert!(text.contains("Last line written"), "{text:?}");
+    assert_eq!(std::fs::read_to_string(transcripts.join("a.jsonl")).unwrap(), "{}\n".repeat(17));
     assert!(gone(pid_in(&pid_file)), "the program was left running");
 }
 
