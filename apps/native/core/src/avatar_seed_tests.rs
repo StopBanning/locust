@@ -12,6 +12,8 @@ fn key(a: &AvatarSpec) -> (u8, u8, u8) {
 #[test]
 fn is_a_pure_function_of_the_id() {
     assert_eq!(seed_avatar("tm_abc123"), seed_avatar("tm_abc123"));
+    assert_eq!(key(&seed_avatar("tm_abc123")), (2, 2, 3));
+    assert_eq!(key(&seed_avatar("tm_test")), (3, 2, 3));
 }
 
 // case: gives two teammates with different ids different faces, whatever their names

@@ -47,6 +47,10 @@ fn counts_the_runs_each_models_copy_passed_it() {
 fn has_no_such_column_where_no_run_was_checked() {
     let rows = benchmark_rows(&[run("cmp_1", vec![answer("haiku", None), answer("sonnet", None)])]);
     assert!(rows.iter().all(|r| r.checked == 0));
+    assert_eq!(rows.len(), 2);
+    for model in ["haiku", "sonnet"] {
+        assert!(rows.iter().any(|row| row.key == model && row.runs == 1), "{model} is still shown");
+    }
     let note = benchmark_note(1, false);
     assert!(!note.contains("Check passed"), "{note}");
     assert!(note.contains("averaged over the run it scored."), "{note}");

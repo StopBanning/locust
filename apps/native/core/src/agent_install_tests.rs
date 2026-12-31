@@ -120,10 +120,22 @@ fn an_update_installs_that_release_and_refuses_what_is_not_a_version() {
 
 #[test]
 fn hands_every_line_npm_prints_to_the_screen_as_it_arrives() {
-    let run = Fake::new(vec![ok("")], &["npm warn deprecated x", "added 213 packages in 12s"]);
-    let mut seen = vec![];
-    let _ = installer(run, true, "macos", None).install("opencode", "OpenCode", None, &mut |l| seen.push(l.to_owned()));
-    assert_eq!(seen, vec!["npm warn deprecated x", "added 213 packages in 12s"]);
+    struct Printing(Arc<Mutex<Vec<String>>>);
+
+    impl Run for Printing {
+        fn run(&self, _: &str, _: &[String], on_line: &mut dyn FnMut(&str)) -> Answer {
+            on_line("npm warn deprecated x");
+            assert_eq!(*self.0.lock().unwrap(), ["npm warn deprecated x"]);
+            on_line("added 213 packages in 12s");
+            assert_eq!(*self.0.lock().unwrap(), ["npm warn deprecated x", "added 213 packages in 12s"]);
+            ok("")
+        }
+    }
+
+    let seen = Arc::new(Mutex::new(vec![]));
+    let installer = Installer::new(Arc::new(Printing(seen.clone())), Box::new(|_| true), None, "macos");
+    let _ = installer.install("opencode", "OpenCode", None, &mut |line| seen.lock().unwrap().push(line.to_owned()));
+    assert_eq!(*seen.lock().unwrap(), ["npm warn deprecated x", "added 213 packages in 12s"]);
 }
 
 #[test]

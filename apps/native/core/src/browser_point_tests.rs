@@ -117,6 +117,11 @@ fn a_trimmed_html_says_it_was_trimmed() {
     let block = browser_point_block(&point("div", &html), "");
     assert!(block.contains("(41 more characters of its code not shown)"), "{block}");
     assert!(block.starts_with(PAGE_POINT_MARK));
+
+    let fixed_html = "x".repeat(1_541);
+    let fixed_block = browser_point_block(&point("div", &fixed_html), "");
+    assert!(fixed_block.contains(&format!("```html\n{}\n```", "x".repeat(1_500))));
+    assert!(fixed_block.contains("(41 more characters of its code not shown)"));
     // A fence in the page's code cannot close the quote.
     assert!(browser_point_block(&point("pre", "<pre>```js</pre>"), "").contains("````html"));
 }
@@ -235,6 +240,7 @@ fn holds_eight_parts_and_takes_a_note_of_five_hundred_characters() {
         add_page_point(&mut chips, chip(&i.to_string(), "", None, point("p", "<p>Hi</p>"))).unwrap();
     }
     assert_eq!(add_page_point(&mut chips, chip("9", "", None, point("p", "<p>Hi</p>"))), Err(EIGHT_IN_THE_BOX));
+    assert_eq!(chips.len(), 8);
     note_on_page_point(&mut chips, "0", &"n".repeat(600));
     assert_eq!(chips[0].note.len(), 500);
 }

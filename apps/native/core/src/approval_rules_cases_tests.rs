@@ -830,6 +830,7 @@ fn a_saved_deny_tells_the_run_which_rule_refused_it() {
                 reason,
                 format!("A rule the person saved says no: {}", rule_sentence(&rule(RuleEffect::Deny, RuleKind::Command, "git push"), None))
             );
+            assert_eq!(reason, "A rule the person saved says no: Any teammate may not run \"git push\".");
         }
         other => panic!("not a saved deny with its sentence: {other:?}"),
     }

@@ -6,7 +6,7 @@ use crate::scout::host::is_free_route;
 use serde_json::json;
 
 const STUB_PY: &str = r#"
-import json, sys
+import json, pathlib, sys
 
 for line in sys.stdin:
     line = line.strip()
@@ -22,6 +22,9 @@ for line in sys.stdin:
             "agentInfo": {"name": "Stub Agent", "version": "2.1.0"},
             "authMethods": [{"id": "login", "name": "Login", "description": "Run stub login in a terminal"}],
         })
+    elif method == "session/prompt":
+        pathlib.Path(__file__).with_suffix(".prompted").touch()
+        reply({"stopReason": "end_turn"})
     elif method == "session/new":
         if "--locked" in sys.argv:
             print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32000, "message": "auth required"}}), flush=True)
@@ -253,6 +256,7 @@ fn is_tested_by_opening_a_session_and_closing_it_its_name_version_and_models_no_
         Duration::from_secs(10),
     )
     .expect("stub answered");
+    assert!(!stub.with_extension("prompted").exists(), "testing an agent must not send it a prompt");
     assert_eq!(
         tested,
         AcpAgentAnswer {

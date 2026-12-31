@@ -111,6 +111,12 @@ fn parity_a_trimmed_html_says_it_was_trimmed() {
     let block = browser_point_block(&read.point, "");
     assert!(block.contains("more characters of its code not shown"), "{block}");
     assert!(block.contains(PAGE_POINT_MARK), "{block}");
+
+    let fixed_html = "x".repeat(1_541);
+    let fixed = read_browser_point(&picked("div", &fixed_html), URL).expect("pick");
+    let fixed_block = browser_point_block(&fixed.point, "");
+    assert!(fixed_block.contains(&format!("```html\n{}\n```", "x".repeat(1_500))));
+    assert!(fixed_block.contains("(41 more characters of its code not shown)"));
 }
 
 // case: several picks become several blocks

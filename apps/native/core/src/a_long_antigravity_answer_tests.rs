@@ -66,12 +66,14 @@ fn steps_response() -> Value {
     })
 }
 
-struct NoopLedger;
-impl MissionLedger for NoopLedger {
+#[derive(Default)]
+struct RecordingLedger(Mutex<Vec<Value>>);
+impl MissionLedger for RecordingLedger {
     fn create_mission(&self, _input: Value) -> Result<(), String> {
         Ok(())
     }
-    fn append_events(&self, _mission_id: &str, _events: &[Value]) -> Result<(), String> {
+    fn append_events(&self, _mission_id: &str, events: &[Value]) -> Result<(), String> {
+        crate::invariants::lock(&self.0).extend_from_slice(events);
         Ok(())
     }
 }
@@ -135,13 +137,14 @@ fn harness(
     cascade: Arc<dyn CascadeApi>,
     read_transcript: Arc<dyn Fn(&str) -> Option<String> + Send + Sync>,
     stat_transcript: Option<Arc<dyn Fn(&str) -> Option<TranscriptStat> + Send + Sync>>,
-) -> (AntigravityMissionService, Arc<Mutex<Vec<Value>>>) {
+) -> (AntigravityMissionService, Arc<Mutex<Vec<Value>>>, Arc<RecordingLedger>) {
+    let ledger = Arc::new(RecordingLedger::default());
     let recorded: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
     let rec = recorded.clone();
     let ids = Arc::new(AtomicUsize::new(0));
     let service = AntigravityMissionService::new(AntigravityMissionOptions {
         workspace_path: "C:\\work\\pebble".into(),
-        ledger: Arc::new(NoopLedger),
+        ledger: ledger.clone(),
         probe: Arc::new(|| Some(test_host())),
         agent_api: Arc::new(|_| Arc::new(FakeAgentApi)),
         cascade_api: Some(Arc::new(move |_| cascade.clone())),
@@ -165,10 +168,10 @@ fn harness(
         not_started_notice_ms: ANTIGRAVITY_NOT_STARTED_NOTICE_MS,
         question_lookups: ANTIGRAVITY_QUESTION_LOOKUPS,
     });
-    (service, recorded)
+    (service, recorded, ledger)
 }
 
-fn answer_text(recorded: &Arc<Mutex<Vec<Value>>>) -> Option<String> {
+fn answer_text(recorded: &Mutex<Vec<Value>>) -> Option<String> {
     crate::invariants::lock(recorded)
         .iter()
         .find(|ev| ev["type"] == "message.delta")
@@ -211,11 +214,12 @@ fn is_recorded_whole_the_gap_in_the_transcript_is_filled_from_the_step_asked_for
     });
     let gapped = format!("{BEFORE}\n<truncated 1066 bytes>\n{AFTER}");
     let content = [user_line(), answer_line(&gapped)].join("\n");
-    let (service, recorded) = harness(cascade, Arc::new(move |_| Some(content.clone())), None);
+    let (service, recorded, ledger) = harness(cascade, Arc::new(move |_| Some(content.clone())), None);
     service
         .start("Who takes what?", None, MissionRoute::default())
         .expect("start");
     wait_until(|| answer_text(&recorded).as_deref() == Some(whole().as_str()));
+    assert_eq!(answer_text(&ledger.0).as_deref(), Some(whole().as_str()));
     assert_eq!(*crate::invariants::lock(&asked), vec![12]);
     service.dispose();
 }
@@ -231,7 +235,7 @@ fn keeps_the_gap_drawn_as_before_when_the_server_cannot_say() {
     let gapped = format!("{BEFORE}\n<truncated 1066 bytes>\n{AFTER}");
     let expected = gapped.clone();
     let content = [user_line(), answer_line(&gapped)].join("\n");
-    let (service, recorded) = harness(cascade, Arc::new(move |_| Some(content.clone())), None);
+    let (service, recorded, _) = harness(cascade, Arc::new(move |_| Some(content.clone())), None);
     service
         .start("Who takes what?", None, MissionRoute::default())
         .expect("start");
@@ -249,7 +253,7 @@ fn is_read_again_after_a_read_of_the_transcript_fails_once() {
     let reads = Arc::new(AtomicUsize::new(0));
     let reads_clone = reads.clone();
     let second = [user_line(), answer_line("Read on the second try.")].join("\n");
-    let (service, recorded) = harness(
+    let (service, recorded, _) = harness(
         cascade,
         Arc::new(move |_| {
             let n = reads_clone.fetch_add(1, Ordering::SeqCst) + 1;
@@ -279,7 +283,7 @@ fn asks_the_server_nothing_when_nothing_is_missing() {
         responder: Arc::new(|| Ok(vec![whole()])),
     });
     let content = [user_line(), answer_line("A short, whole answer.")].join("\n");
-    let (service, recorded) = harness(cascade, Arc::new(move |_| Some(content.clone())), None);
+    let (service, recorded, _) = harness(cascade, Arc::new(move |_| Some(content.clone())), None);
     service
         .start("Who takes what?", None, MissionRoute::default())
         .expect("start");

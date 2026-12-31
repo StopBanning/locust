@@ -226,6 +226,9 @@ fn agy_usage_fails_softly_when_refused_or_unreadable() {
     assert_eq!(read_antigravity_usage_with(&f.spec, f.version.as_ref(), |_, _, _| Some("not json".into())), None);
     let refused = FakeAgy::new("", 1);
     assert_eq!(catalog_reading(fresh_cache(), Some(&refused.found(&[])), wait(), run_usage), None);
+
+    let refused_with_output = FakeAgy::new(&answer(0.2).to_string(), 1);
+    assert_eq!(catalog_reading(fresh_cache(), Some(&refused_with_output.found(&[])), wait(), run_usage), None);
     let garbled = FakeAgy::new("not json", 0);
     assert_eq!(catalog_reading(fresh_cache(), Some(&garbled.found(&[])), wait(), run_usage), None);
 }

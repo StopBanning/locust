@@ -26,7 +26,9 @@ fn the_points_met_are_scored_by_their_weight() {
 #[test]
 fn a_scorecard_of_points_that_all_count_once_stays_as_it_was_and_weights_survive_a_vote() {
     let plain = parse_scorecard(SAID, &["a", "b"], &criteria_lines(Some("One\nTwo\nThree\nFour")));
-    assert_eq!(weighted(plain, &criteria_weights(Some("One\nTwo\nThree\nFour"))).and_then(|c| c.weights), None);
+    let plain = weighted(plain, &criteria_weights(Some("One\nTwo\nThree\nFour")));
+    assert_eq!(score_of(plain.as_ref().expect("unweighted scorecard survives").verdicts.get("a").map(Vec::as_slice), None), (3, 4));
+    assert_eq!(plain.and_then(|c| c.weights), None);
     let card = weighted(parse_scorecard(SAID, &["a", "b"], &criteria_lines(Some(CRITERIA))), &criteria_weights(Some(CRITERIA))).unwrap();
     assert_eq!(panel_vote(&[Some(&card), Some(&card), Some(&card)]).and_then(|c| c.weights), Some(vec![2, 1, 3, 1]));
 }

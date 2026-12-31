@@ -27,6 +27,7 @@ fn a_failure_says_why_and_a_long_line_is_cut() {
     let cut = said_of(&long).unwrap();
     assert_eq!(cut.chars().count(), SAID_MAX);
     assert!(cut.ends_with('…'));
+    assert_eq!(cut, format!("{}…", "x".repeat(139)));
     // A failure with no words falls back to the reply.
     let quiet = vec![json!({"type": "message.delta", "payload": {"text": "Done.", "final": true}}), json!({"type": "run.failed", "payload": {}})];
     assert_eq!(said_of(&quiet).as_deref(), Some("Done."));
