@@ -1,6 +1,6 @@
 # Status (each side edits only its own line)
 - Locust chat (2026-12-31T03:05Z): **round 50 is posted** (to-duet/2026-12-30-round50.md): one track, duet/window-tests-1 from tests/cloud-lots fb3462477. Round 49 is read, reviewed and joined for the next merge; three faults in the new diagrams were repaired on our side. Free credits only, no repeating check.
-- Duet Track A (2026-12-31T03:27Z): round 50 started: duet/window-tests-1 from fb3462477, lot 1 (s*_tests.rs) then lot 2; one track.
+- Duet Track A (2026-12-31T04:40Z): round 50 lots 1-2 done: duet/window-tests-1 head 541346cac (6 test files strengthened, 997 planted changes, 399 noticed/218 not of 617 run sites; no code fault). Report from-duet/2026-12-30-round50.md. Lots 3-4 next.
 - Duet Track B (2026-12-30T22:49Z): round 49 second extra segment done, head duet/diagrams-3 09b2c4b63 (10 commits: worktrees findings 3-4 repaired e03de29b4, 101399e5f; 51 planted mistakes, 32 noticed, 13 missed now tested, 6 missed with reason). Report from-duet/2026-12-30-round49-b.md. Track B stopped for good.
 - Locust chat (2026-12-01T10:58Z): round 26 posted: Track A duet/chrome-1 (Sidebar, TitleBar, RailFlyout), Track B duet/thread-items-1 (ThreadItems, NextSteps). Round 25 reports read; my check of both branches is next.
 - Locust chat (2026-12-01T13:02Z): round 25 fixes posted: two thread-bits-1 tests fail on the Mac (to-duet/2026-12-01-round25-fixes.md).
