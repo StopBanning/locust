@@ -180,8 +180,23 @@ fn a_task_stopped_in_codex_is_stopped_here() {
 #[test]
 fn the_words_are_never_read_as_an_option_or_a_file() {
     assert_eq!(exec_args(None, Some("account-default"), None, "-"), ["exec", "--cloud", "--json", "--", "-\n"]);
+    assert_eq!(exec_args(None, Some("gpt-synthetic"), Some("high"), "--help"),
+        ["exec", "--cloud", "--json", "--model", "gpt-synthetic", "--effort", "high", "--", "--help"]);
+    // Codex 0.180.0 refuses a follow-up with either: "Cloud resume uses the thread's saved environment and model".
     assert_eq!(exec_args(Some(THREAD), Some("gpt-synthetic"), Some("high"), "--help"),
-        ["exec", "resume", "--cloud", "--json", "--model", "gpt-synthetic", "--effort", "high", "--", THREAD, "--help"]);
+        ["exec", "resume", "--cloud", "--json", "--", THREAD, "--help"]);
+}
+
+/// A follow-up Codex could not vouch for, and that its task never shows, once went on "working" until someone pressed Stop.
+#[test]
+fn a_follow_up_nobody_can_find_ends_and_says_so() {
+    for taken in [false, true] {
+        let mut runtime = back(None, Vec::new());
+        runtime.taken = taken;
+        for _ in 0..3 { runtime.looked(None); }
+        let failed = runtime.queued.iter().filter(|e| e.kind == "run.failed").map(|e| e.payload["message"].clone()).collect::<Vec<_>>();
+        assert_eq!(failed, if taken { vec![] } else { vec![json!(FOLLOW_UP_UNCERTAIN)] }, "taken: {taken}");
+    }
 }
 
 /// Codex says nothing of its thinking in the cloud today (0.180.0). The day it does, the thinking is shown and kept.

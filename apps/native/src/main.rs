@@ -1861,6 +1861,12 @@ fn composer_mode_for(s: &State, page: pages::Page) -> Option<&str> {
 
 fn pick_composer_model(s: &mut State, teammate: &str, pick: TurnPick) {
     let page = page_shown(s);
+    if composer_target(s).is_some_and(|target| target.teammate.id == teammate) && cloud_tasks::keeps_its_model(s, &pick) {
+        // Back from another agent it is the chat's own model again; any other one, or another level, cannot be had there.
+        if !cloud_tasks::began_with(s, &pick) { s.composer_note = Some(cloud_tasks::NO_MODEL_HERE.into()); }
+        s.picks.remove(teammate);
+        return;
+    }
     if page == pages::Page::Conversation {
         s.picks.insert(teammate.to_owned(), pick);
     } else {
@@ -2053,6 +2059,9 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
         s.page_picks.remove(&(page, teammate_id.clone()))
             .or_else(|| (page == pages::Page::Home).then_some(s.saved_home_setup.as_ref()).flatten()
                 .map(|(pick, _)| pick.clone()))
+    } else if s.picks.get(&teammate_id).is_some_and(|pick| cloud_tasks::keeps_its_model(s, pick)) {
+        // Picked in another of the teammate's conversations: the chip here never named it, and it waits for that one.
+        None
     } else {
         take_turn_pick(s, &teammate_id)
     }.or_else(|| fresh_model.map(|model| TurnPick {

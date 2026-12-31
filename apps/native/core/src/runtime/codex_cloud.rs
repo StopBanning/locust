@@ -27,6 +27,9 @@ pub(crate) const STOPPED_FOLLOWING: &str =
     "Locust stopped following this task. It may still be working in Codex Cloud: open it in Codex to stop it there.";
 pub(crate) const START_UNCERTAIN: &str =
     "The cloud task may have started. Check your Cloud threads in Codex before you send this again.";
+/// The same of a follow-up, once Codex's own view has not shown it either.
+pub(crate) const FOLLOW_UP_UNCERTAIN: &str =
+    "Codex did not say whether this message arrived, and its task does not show it. Open the task in Codex to check before you send it again.";
 pub(crate) const BUSY: &str =
     "Codex is still working on this cloud task, so it did not take the message. Send it again when it has finished.";
 pub(crate) const NOT_READ: &str =
@@ -48,13 +51,15 @@ const FIRST_LOOK: Duration = Duration::from_secs(2);
 /// Between looks, longer each time nothing new was said.
 const LOOKS: [Duration; 4] = [Duration::from_secs(20), Duration::from_secs(40), Duration::from_secs(90), Duration::from_secs(180)];
 
-/// The words that start a task, or go on with one. A bare dash is a file to Codex even after `--`.
+/// The words that start a task, or go on with one. A bare dash is a file to Codex even after `--`. A task that is there
+/// keeps the model and the level it began with: Codex refuses a follow-up that names one (0.180.0).
 pub(crate) fn exec_args(thread: Option<&str>, model: Option<&str>, effort: Option<&str>, prompt: &str) -> Vec<String> {
     let mut args: Vec<String> = vec!["exec".into()];
     if thread.is_some() {
         args.push("resume".into());
     }
     args.extend(["--cloud".into(), "--json".into()]);
+    let (model, effort) = if thread.is_some() { (None, None) } else { (model, effort) };
     if let Some(model) = model.filter(|model| !model.is_empty() && *model != "account-default") {
         args.extend(["--model".into(), model.into()]);
     }
@@ -263,16 +268,14 @@ impl CodexCloud {
         if error.is_some_and(|why| why.contains("already has an active turn")) {
             return self.fail(BUSY);
         }
-        // Codex's own refusal of the message: it was never handed over.
-        if !self.taken && let Some(why) = error.and_then(|why| why.strip_prefix("turn/start failed: ")) {
-            let why = why.to_owned();
-            return self.fail(&why);
+        // Codex's own refusal of the message: it was never handed over. A line that broke off may have handed it over.
+        let unsure = |why: &str| ["stream disconnected", "outcome unknown", "outcome may be unknown", "timed out"].iter().any(|said| why.contains(said));
+        if !self.taken && !waiting && let Some(why) = error.filter(|why| !unsure(why)) {
+            let why = ["turn/start failed: ", "thread/resume failed: "].iter().find_map(|step| why.strip_prefix(step)).unwrap_or(why);
+            return self.fail(why);
         }
         if self.thread.is_none() {
-            return match error {
-                Some(why) if !why.contains("stream disconnected") => { let why = why.to_owned(); self.fail(&why) }
-                _ => self.fail(START_UNCERTAIN),
-            };
+            return self.fail(START_UNCERTAIN);
         }
         if waiting {
             self.note("warning", "codex.cloud_waits_for_you", WAITS_FOR_YOU);
@@ -340,12 +343,17 @@ impl CodexCloud {
         match seen {
             None => {
                 self.unread += 1;
+                // Never taken as far as anyone knows, and not in the task: there is nothing to wait for.
+                if self.unread >= 3 && !self.taken {
+                    return self.fail(FOLLOW_UP_UNCERTAIN);
+                }
                 if self.unread >= 3 {
                     self.note("warning", "codex.cloud_not_read", NOT_READ);
                 }
             }
             Some(seen) => {
                 self.unread = 0;
+                self.taken = true;
                 match view::missing(&self.said, &seen.messages) {
                     Some(new) => {
                         news = !new.is_empty();
