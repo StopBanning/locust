@@ -313,7 +313,9 @@ pub fn run_claude_context(command: &ContextCommand, stop: &Stop) -> Result<Strin
         .stderr(std::process::Stdio::null());
     let mut child = crate::runtime::process::spawn_when_free(&mut line).map_err(|_| NOT_AVAILABLE.to_owned())?;
     let mut stdout = child.stdout.take().ok_or_else(|| NOT_AVAILABLE.to_owned())?;
-    let reader = std::thread::spawn(move || {
+    // Told, never joined: something the process started may keep its output open after it is gone.
+    let (tell, told) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
         let mut out = Vec::new();
         let mut chunk = [0u8; 8192];
         let mut over = false;
@@ -325,13 +327,12 @@ pub fn run_claude_context(command: &ContextCommand, stop: &Stop) -> Result<Strin
                 Ok(_) => {}
             }
         }
-        (out, over)
+        let _ = tell.send((out, over));
     });
     let status = loop {
         if stop.is_stopped() {
             let _ = child.kill();
             let _ = child.wait();
-            let _ = reader.join();
             return Err(NOT_AVAILABLE.to_owned());
         }
         match child.try_wait() {
@@ -340,7 +341,13 @@ pub fn run_claude_context(command: &ContextCommand, stop: &Stop) -> Result<Strin
             Err(_) => return Err(NOT_AVAILABLE.to_owned()),
         }
     };
-    let (out, over) = reader.join().map_err(|_| NOT_AVAILABLE.to_owned())?;
+    let (out, over) = loop {
+        match told.recv_timeout(Duration::from_millis(10)) {
+            Ok(read) => break read,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) if !stop.is_stopped() => {}
+            Err(_) => return Err(NOT_AVAILABLE.to_owned()),
+        }
+    };
     if !status.success() || over || stop.is_stopped() {
         return Err(NOT_AVAILABLE.to_owned());
     }
