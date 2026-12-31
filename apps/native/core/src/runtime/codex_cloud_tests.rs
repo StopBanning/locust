@@ -193,7 +193,7 @@ fn a_follow_up_nobody_can_find_ends_and_says_so() {
     for taken in [false, true] {
         let mut runtime = back(None, Vec::new());
         runtime.taken = taken;
-        for _ in 0..3 { runtime.looked(None); }
+        for _ in 0..3 { runtime.looked(Some(Seen { messages: Vec::new(), standing: Standing::NotThere })); }
         let failed = runtime.queued.iter().filter(|e| e.kind == "run.failed").map(|e| e.payload["message"].clone()).collect::<Vec<_>>();
         assert_eq!(failed, if taken { vec![] } else { vec![json!(FOLLOW_UP_UNCERTAIN)] }, "taken: {taken}");
     }
@@ -285,4 +285,118 @@ fn a_table_is_read_back_as_a_table() {
     // An empty cell cannot be told from the space between two: left as drawn, with nothing lost.
     let gap = read(&table.replace("  c\r\n", "\r\n"));
     assert!(gap.contains('━') && gap.contains("2. The phone"), "{gap}");
+}
+
+/// Back after a restart with no network yet, nothing can be read: that is no word on whether a message arrived.
+#[test]
+fn a_message_is_not_given_up_while_its_task_cannot_be_opened() {
+    let ended = |runtime: &CodexCloud| runtime.queued.iter().any(|e| e.kind == "run.failed");
+    let mut runtime = back(None, Vec::new());
+    assert!(!runtime.taken, "nothing said to it is saved");
+    for _ in 0..3 { runtime.looked(None); }
+    assert!(!ended(&runtime));
+    assert!(runtime.queued.iter().any(|e| e.payload["message"] == NOT_READ));
+    for _ in 0..7 { runtime.looked(None); }
+    assert!(ended(&runtime), "and not waited for without end");
+    let mut sent = CodexCloud::new("codex".into(), Vec::new(), Arc::new(|_| None));
+    for _ in 0..3 { sent.looked(None); }
+    assert!(ended(&sent), "sent a moment ago, three looks are enough");
+    assert!(back(None, vec!["First words".into()]).taken, "answered: it is there");
+}
+
+/// The view says idle before it has drawn all of a long answer. Half a message, once saved, kept the whole one out.
+#[test]
+fn words_drawn_in_part_are_not_saved() {
+    let quiet = |messages: &[&str]| Some(Seen { messages: messages.iter().map(|m| (*m).to_owned()).collect(), standing: Standing::Quiet });
+    let whole = "A long answer that goes on. ".repeat(8);
+    let mut runtime = back(None, Vec::new());
+    runtime.looked(quiet(&[&whole[..120]]));
+    runtime.looked(quiet(&[&whole[..200]]));
+    assert!(runtime.queued.is_empty() && !runtime.ended, "it still grows");
+    runtime.looked(Some(Seen { messages: vec![whole.clone()], standing: Standing::Done }));
+    assert_eq!(texts(&events(&mut runtime)), [whole.as_str()]);
+    // At rest with the same words twice, those are what there is.
+    let mut runtime = back(None, Vec::new());
+    runtime.looked(quiet(&["All it said"]));
+    runtime.looked(quiet(&["All it said"]));
+    let got = events(&mut runtime);
+    assert_eq!(texts(&got), ["All it said"]);
+    assert_eq!(got.last().unwrap().payload["message"], ENDED_WITHOUT_WORD);
+}
+
+/// Codex says the same thing more than once in a long task. Every one is kept, and nothing between them is lost.
+#[test]
+fn words_said_twice_are_two_messages() {
+    let of = |words: &[&str]| words.iter().map(|one| (*one).to_owned()).collect::<Vec<_>>();
+    let seen = of(&["Running tests.", "Fixed it.", "Running tests.", "All green."]);
+    for saved in 0..=4 {
+        assert_eq!(view::missing(&seen[..saved], &seen), Some(seen[saved..].to_vec()), "{saved} saved");
+    }
+    let start = "The same long beginning of a message that Codex says at each step it takes in a task, ".repeat(2);
+    let seen = of(&[&format!("{start}one"), &format!("{start}two")]);
+    assert_eq!(view::missing(&seen[..1], &seen), Some(seen[1..].to_vec()));
+    // A link in the first words: the live line has its whole address, the view the end of it.
+    let live = of(&["[main.rs](/workspace/demo/src/main.rs:10) holds it."]);
+    let drawn = of(&["main.rs (src/main.rs:10) holds it.", "Next."]);
+    assert_eq!(view::missing(&live, &drawn), Some(of(&["Next."])));
+    // Nothing but a sign.
+    assert_eq!(view::missing(&of(&["✅"]), &of(&["✅", "Next."])), Some(of(&["Next."])));
+    assert_eq!(view::missing(&of(&["✅"]), &of(&["❌", "Next."])), None);
+}
+
+/// "Continue" sent again, and nobody knows whether it arrived: the answer to the first one is not its answer.
+#[test]
+fn an_older_answer_is_not_taken_for_a_message_that_may_not_have_arrived() {
+    let first = "\r\n› Continue\r\n\r\n• Step 1 done.\r\n\r\n  Worked for 10s\r\n";
+    assert_eq!(view::look(first, "Continue", 1), Some(Seen { messages: Vec::new(), standing: Standing::NotThere }));
+    let both = format!("{first}\r\n› Continue\r\n\r\n• Step 2 done.\r\n\r\n  Worked for 4s\r\n");
+    let second = Some(Seen { messages: vec!["Step 2 done.".into()], standing: Standing::Done });
+    assert_eq!(view::look(&both, "Continue", 1), second);
+    assert_eq!(view::look(&both, "Continue", 0), second, "known to be there, it is the newest");
+    assert_eq!(view::look(first, "?", 0).unwrap().standing, Standing::NotThere);
+    assert_eq!(view::look("\r\n› ?\r\n\r\n• Yes.\r\n\r\n  Worked for 1s\r\n", "?", 0).unwrap().messages, ["Yes."]);
+    assert_eq!(view::look("\r\nDo you trust the contents of this directory?\r\n› 1. Yes, continue\r\n", "Continue", 0), None);
+    // The look itself is told, until the message is known to be there.
+    for (taken, says) in [(false, Standing::NotThere), (true, Standing::Done)] {
+        let mut runtime = CodexCloud::new("codex".into(), Vec::new(), Arc::new(move |_| Some(first.to_owned()))).asked_before(1);
+        (runtime.thread, runtime.prompt, runtime.taken) = (Some(THREAD.into()), "Continue".into(), taken);
+        runtime.start_look();
+        let seen = runtime.looking.take().unwrap().recv_timeout(crate::load_waits::UNDER_LOAD).unwrap().unwrap();
+        assert_eq!(seen.standing, says, "known to be there: {taken}");
+    }
+}
+
+/// Only Codex's own line ends an answer, not words that begin the same way.
+#[test]
+fn words_that_begin_like_an_ending_are_kept() {
+    let seen = view::read("\r\n› Look at it\r\n\r\n• The person\r\n  Worked for 5 years at a lab\r\n  and left.\r\n\r\n  Worked for 1h 2m 3s • Dec 27 at 9:44 PM\r\n", "Look at it").unwrap();
+    assert_eq!(seen, Seen { messages: vec!["The person\nWorked for 5 years at a lab\nand left.".into()], standing: Standing::Done });
+}
+
+/// Words that come with the end of the command once hid how it had ended, and a task Codex had stopped was said to go on.
+#[cfg(unix)]
+#[test]
+fn last_words_do_not_hide_that_codex_stopped_the_task() {
+    let mut runtime = back(None, Vec::new());
+    runtime.next_look = None;
+    let mut line = Process::spawn(Command::new("/bin/sh").args(["-c", "trap 'exit 0' INT; echo ready; while :; do sleep 0.02; done"])).unwrap();
+    assert!(line.lines.recv_timeout(crate::load_waits::UNDER_LOAD).unwrap().contains("ready"));
+    let (tx, lines) = mpsc::channel();
+    line.lines = lines;
+    runtime.line = Some(line);
+    runtime.stop().unwrap();
+    let (over, ended) = mpsc::channel::<()>();
+    let teller = std::thread::spawn(move || {
+        let said = json!({"type": "item.completed", "item": {"id": "item_0", "type": "agent_message", "text": "Last words"}}).to_string();
+        // One at a time, so that some come once the command is known to have ended.
+        while matches!(ended.try_recv(), Err(TryRecvError::Empty)) && tx.send(said.clone()).is_ok() {
+            std::thread::sleep(line_wait() + line_wait() / 2);
+        }
+    });
+    let got = events(&mut runtime);
+    drop(over);
+    drop(runtime);
+    teller.join().unwrap();
+    assert_eq!(got.last().unwrap().kind, "run.cancelled");
+    assert!(!got.iter().any(|e| e.payload["message"] == STOPPED_FOLLOWING));
 }

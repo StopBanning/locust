@@ -18,8 +18,11 @@ pub(crate) enum Standing {
     JustEnded,
     Done,
     Failed(String),
-    /// Idle, with neither an ending nor a failure drawn.
+    /// Idle, with neither an ending nor a failure drawn. The view says so before it has drawn anything too, so its words
+    /// can be half of what was said.
     Quiet,
+    /// The conversation was drawn, and the message asked about is not in it.
+    NotThere,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,17 +32,28 @@ pub(crate) struct Seen {
     pub(crate) standing: Standing,
 }
 
-/// The letters and digits of a text: the live line has the markdown (`**`, backticks), the view has it drawn.
+/// The letters and digits of a text: the live line has the markdown (`**`, backticks), the view has it drawn. A link's
+/// address goes from both: the live line has it whole, the view from the repository's folder on.
 fn plain(text: &str) -> String {
-    text.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+    let mut kept = String::new();
+    let mut rest = text;
+    while let Some(open) = rest.find('(') {
+        kept.push_str(&rest[..open]);
+        rest = &rest[open + 1..];
+        if let Some(end) = rest.find(|c: char| c == ')' || c.is_whitespace()) && rest[end..].starts_with(')') {
+            rest = &rest[end + 1..];
+        }
+    }
+    kept.push_str(rest);
+    kept.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
 }
 
-/// The same words, told by how they begin: a link is drawn with its address, so the ends may differ.
-fn same(a: &str, b: &str) -> bool {
-    let (a, b) = (plain(a), plain(b));
+/// The same words, told by how they begin. Those without a letter or a digit ("?") are compared as they are.
+pub(crate) fn same(a: &str, b: &str) -> bool {
+    let (a_words, b_words) = (plain(a), plain(b));
+    if a_words.is_empty() && b_words.is_empty() { return a.trim() == b.trim(); }
     const BEGINNING: usize = 80;
-    let (a_start, b_start): (String, String) = (a.chars().take(BEGINNING).collect(), b.chars().take(BEGINNING).collect());
-    !a.is_empty() && a_start == b_start
+    a_words.chars().take(BEGINNING).eq(b_words.chars().take(BEGINNING))
 }
 
 /// The view's lines in the order Codex wrote them, without colours, and the states it announced. What it paints
@@ -107,6 +121,17 @@ enum Block {
     Ended,
 }
 
+/// `  Worked for 4m 0s • Dec 27 at 9:44 PM`, which Codex draws under an answer that is over. Words that only begin that
+/// way ("Worked for 5 years") are part of what was said.
+fn ending(line: &str) -> bool {
+    let Some(rest) = line.trim().strip_prefix("Worked for ") else { return false };
+    let time = rest.split('•').next().unwrap_or_default();
+    time.split_whitespace().next().is_some() && time.split_whitespace().all(|part| {
+        let unit = part.trim_start_matches(|c: char| c.is_ascii_digit());
+        unit.len() < part.len() && matches!(unit, "d" | "h" | "m" | "s" | "ms")
+    })
+}
+
 fn blocks(lines: &[String]) -> Vec<Block> {
     let mut out: Vec<Block> = Vec::new();
     for line in lines {
@@ -116,7 +141,7 @@ fn blocks(lines: &[String]) -> Vec<Block> {
             out.push(Block::Codex(words.to_owned()));
         } else if let Some(words) = line.strip_prefix("■ ") {
             out.push(Block::Trouble(words.to_owned()));
-        } else if line.trim_start().strip_prefix("Worked for ").is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit())) {
+        } else if ending(line) {
             out.push(Block::Ended);
         } else {
             match out.last_mut() {
@@ -164,10 +189,27 @@ fn tables(words: &str) -> String {
     out.join("\n")
 }
 
-/// What the view shows of the answer to `prompt`. None when it drew no conversation: a question, a sign-in, an error.
-pub(crate) fn read(drawn: &str, prompt: &str) -> Option<Seen> {
+/// What the view shows of the answer to `prompt`, which `earlier` answered messages before it asked in the same words:
+/// until one more is drawn, the newest of those is not taken for it. None when it drew no conversation: a question, a
+/// sign-in, an error.
+pub(crate) fn look(drawn: &str, prompt: &str, earlier: usize) -> Option<Seen> {
     let (lines, states) = lines(drawn);
     let blocks = blocks(&lines);
+    if blocks.iter().filter(|block| matches!(block, Block::Person(words) if same(words, prompt))).count() > earlier {
+        return answer(&blocks, &states, prompt);
+    }
+    blocks.iter().any(|block| matches!(block, Block::Codex(_) | Block::Ended))
+        .then(|| Seen { messages: Vec::new(), standing: Standing::NotThere })
+}
+
+/// The answer to the newest message with these words.
+#[cfg(test)]
+pub(crate) fn read(drawn: &str, prompt: &str) -> Option<Seen> {
+    let (lines, states) = lines(drawn);
+    answer(&blocks(&lines), &states, prompt)
+}
+
+fn answer(blocks: &[Block], states: &[String], prompt: &str) -> Option<Seen> {
     let asked = |block: &Block| matches!(block, Block::Person(words) if same(words, prompt));
     // The newest message with these words; the same words may have been sent before.
     let from = blocks.iter().rposition(asked)?;
@@ -200,16 +242,14 @@ pub(crate) fn read(drawn: &str, prompt: &str) -> Option<Seen> {
 }
 
 /// What was said that is not in the conversation yet, or None when the two do not meet anywhere and nothing can be
-/// placed. Saved words are never changed.
+/// placed. Saved words are never changed. Both are in the order they were said, so each saved message is met once, from
+/// the front: one that says the same as an earlier one is a message of its own.
 pub(crate) fn missing(saved: &[String], seen: &[String]) -> Option<Vec<String>> {
-    let Some(last) = saved.last() else { return Some(seen.to_vec()) };
-    let at = seen.iter().rposition(|one| same(one, last))
-        .or_else(|| seen.iter().rposition(|one| saved.iter().any(|kept| same(one, kept))));
-    match at {
-        Some(at) => Some(seen[at + 1..].iter().filter(|one| !saved.iter().any(|kept| same(one, kept))).cloned().collect()),
-        None if seen.is_empty() => Some(Vec::new()),
-        None => None,
+    let mut at = 0;
+    for kept in saved {
+        if let Some(found) = seen[at..].iter().position(|one| same(one, kept)) { at += found + 1; }
     }
+    (at > 0 || saved.is_empty() || seen.is_empty()).then(|| seen[at..].to_vec())
 }
 
 /// What the person sent, as the view draws it.

@@ -818,7 +818,10 @@ fn give_back_carried(s: &mut State, origin: &Origin, here: bool) {
     s.diff_notes.give_back(carried.notes_of, carried.notes);
     page_points_ui::give_back(s, &origin.draft_key, carried.points);
     if here && s.left_out_by_you.is_empty() { s.left_out_by_you = carried.left_out; }
-    if here && carried.codex_cloud { s.cloud.codex.on = true; }
+    if here && carried.codex_cloud {
+        s.cloud.codex.on = true;
+        s.cloud.codex.on_for = crate::composer_wiring::conversation_draft_key(s);
+    }
     give_back_pick(s, origin, here);
 }
 

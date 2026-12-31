@@ -344,3 +344,104 @@ fn on_windows_a_chat_in_the_cloud_is_refused_in_words() {
     assert!(!rig.root.join("args").exists(), "Codex was never asked");
     assert!(followed(&rig.store()).unwrap().is_empty());
 }
+
+/// A turn left as Locust closed, under an id that names a process which is gone.
+fn left_by_another(rig: &Rig, thread: Option<&str>, goes_on: Option<Continuation>, prompt: &str) -> String {
+    let mut peer = crate::process_identity::tests::HeldPeer::new();
+    let id = peer.mission();
+    peer.release();
+    let store = rig.store();
+    let mut w = LedgerWriter::create_runtime_with(&store, &id, prompt, "synthetic-model", "codex", "codex", &[], goes_on.as_ref(),
+        &json!({"cwd": rig.root.join("work"), "codexCloud": true, "mode": "ask", "sandbox": "workspace-write"})).unwrap();
+    if let Some(thread) = thread {
+        w.append("run.started", json!({"runtimeThreadId": thread, "evidence": {"redacted": true}}), Some(thread)).unwrap();
+    }
+    drop(w);
+    change_followed(&store, |held| held.push(id.clone())).unwrap();
+    id
+}
+
+const AT_WORK: &str = "\u{1b}]7501;state=working:app=codex\u{1b}\\\r\n› Look at it\r\n";
+
+/// Gone back to after a restart, a turn is this engine's: it runs, a browser can stop it, and nothing else starts in its
+/// conversation. Its id names the process that began it, and that once made it nobody's.
+#[test]
+fn a_turn_gone_back_to_is_running_and_can_be_stopped() {
+    let rig = Rig::new();
+    rig.codex("exit 9", AT_WORK);
+    let id = left_by_another(&rig, Some(THREAD), None, "Look at it");
+    assert!(orphaned(&id), "until it is gone back to");
+    // Before the engine has gone back to it, a message would start a second turn beside it.
+    let early = send_from(rig.job(Some(&id), "And then?"), Origin::default()).err();
+    assert!(early.as_deref().is_some_and(|why| why.contains("still running")), "{early:?}");
+    crate::people::record_owner(&rig.store(), &id, "tm_cloud").unwrap();
+    rejoin_all(&rig.store());
+    assert!(owns(&id) && !orphaned(&id));
+    assert!(running_with_live_mission_ids().1.contains(&id));
+    assert!(prior_of(&id).unwrap().running);
+    // Another teammate's urgent message does not end it: its task would never read the message.
+    assert!(!crate::relay::RelayHost::stop_work_of(&NativeRelayHost, "tm_cloud"));
+    assert!(!rig.events(&id).iter().any(|e| e["type"] == "run.cancelled"));
+    stop_mission(&id).unwrap();
+    over(&id);
+    assert!(rig.events(&id).iter().any(|e| e["type"] == "run.cancelled"));
+    assert!(!rig.root.join("args").exists(), "nothing was sent");
+}
+
+/// Closed before Codex answered for a follow-up: its task is known from the turn before, so the answer is read there.
+#[test]
+fn a_follow_up_cut_off_before_codex_answered_is_read_in_its_task() {
+    let rig = Rig::new();
+    rig.codex(&[line("thread", ""), line("turn.started", ""), line("say", "First words"), line("turn.completed", "")].concat(), "");
+    let first = send_from(rig.job(None, "Look at it"), asked()).unwrap().turn.unwrap();
+    over(&first);
+    rig.codex("exit 9", "\r\n› Look at it\r\n\r\n• First words\r\n\r\n  Worked for 2s\r\n\r\n› And then?\r\n\r\n• Later words\r\n\r\n  Worked for 4s\r\n");
+    let id = left_by_another(&rig, None, Some(Continuation { mission_id: first, thread: Some(THREAD.into()) }), "And then?");
+    rejoin_all(&rig.store());
+    over(&id);
+    let events = rig.events(&id);
+    assert_eq!(said_words(&events), ["Later words"]);
+    assert!(events.iter().any(|e| e["type"] == "run.completed"), "{events:?}");
+}
+
+/// The same words sent again are counted, so that an older answer is never taken for a newer one's. A message nothing
+/// answered may not be in the task at all.
+#[test]
+fn messages_asked_before_in_the_same_words_are_counted() {
+    let rig = Rig::new();
+    let answered = [line("thread", ""), line("turn.started", ""), line("say", "Words"), line("turn.completed", "")].concat();
+    rig.codex(&answered, "");
+    let started = send_from(rig.job(None, "Continue"), asked()).unwrap();
+    let mut tip = started.turn.unwrap();
+    over(&tip);
+    assert_eq!((asked_before(None, "Continue"), asked_before(Some(&tip), "Continue"), asked_before(Some(&tip), "Stop")), (0, 1, 0));
+    for (body, words, times) in [("echo 'Error: thread/resume failed: no' >&2\nexit 1\n", "Continue", 1), (answered.as_str(), "Something else", 1), (answered.as_str(), "continue", 2)] {
+        rig.codex(body, "");
+        tip = send_from(rig.job(Some(&started.conversation_id), words), Origin::default()).unwrap().turn.unwrap();
+        over(&tip);
+        assert_eq!(asked_before(Some(&tip), "Continue"), times, "after {words}");
+    }
+}
+
+/// Stop pressed before anything was sent: Codex is never started, only to be ended with nobody knowing what it began.
+#[test]
+fn a_turn_stopped_before_it_was_sent_starts_nothing() {
+    let rig = Rig::new();
+    rig.codex("exit 9", "");
+    let store = rig.store();
+    let id = new_id();
+    let folder = rig.root.join("work");
+    let mut teammate = nobody(Some("codex".into()), None);
+    teammate.folder = Some(folder.to_string_lossy().into_owned());
+    let flag = Arc::new(AtomicBool::new(true));
+    let registered = register_turn(&id, &id, &teammate, &folder, "codex", None, None, None, &flag, None, true, None).unwrap();
+    let writer = LedgerWriter::create_runtime(&store, &id, "Look at it", "account-default", "codex", "codex", &[], None).unwrap();
+    let tools = tools(&store, None, &folder).unwrap();
+    let turn = Turn { prompt: "Look at it".into(), folder, model: None, effort: None, resume: None, mode: Mode::Ask, approvals: None,
+        mission_id: id.clone(), run_id: format!("run_{id}") };
+    follow(Following { id: id.clone(), teammate, row: None }, store, CodexCloud::new(tools.program, tools.env, tools.look), Some(turn), writer, flag, registered, ()).unwrap();
+    over(&id);
+    let events = rig.events(&id);
+    assert!(events.iter().any(|e| e["type"] == "run.cancelled") && !events.iter().any(|e| e["type"] == "run.failed"), "{events:?}");
+    assert!(!rig.root.join("args").exists());
+}
