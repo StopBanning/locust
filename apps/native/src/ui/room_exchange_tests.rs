@@ -782,3 +782,24 @@ fn a_post_sent_to_named_members_says_whom_it_went_to() {
     let caption = text_of(&rt, "room-post-caption-post_1").unwrap_or_default();
     assert!(!caption.contains("To "), "a message to the whole room names no one: {caption}");
 }
+
+/// Above a post, each member's face says where their answer is: answered, still running, or waiting for a slot (with
+/// the line that names who waits); the counts beside the faces say the same.
+#[test]
+fn each_face_above_a_post_says_whether_its_member_answered_is_running_or_waits() {
+    let mut turns = argument_turns();
+    turns.truncate(2);
+    turns[1].phase = "running";
+    turns[1].text = "";
+    let mut post = base_post();
+    post.queued = vec!["tm_pip".into()];
+    let mut s = room_state(vec![post], turns, 6, None);
+    s.teammates.push(tm("tm_pip", "Pip"));
+    s.rooms.rooms[0].teammate_ids.push("tm_pip".into());
+    let rt = render(s);
+    assert_eq!(label_of(&rt, "room-posthead-face-post_1-tm_wren").as_deref(), Some("Wren, answered"));
+    assert_eq!(label_of(&rt, "room-posthead-face-post_1-tm_gem").as_deref(), Some("Gem, running"));
+    assert_eq!(label_of(&rt, "room-posthead-face-post_1-tm_pip").as_deref(), Some("Pip, waiting for a slot"));
+    let waiting = text_in(&rt, "room-post-waiting-post_1");
+    assert!(waiting.starts_with("Waiting for a slot (1)") && waiting.contains("Pip"), "{waiting}");
+}
