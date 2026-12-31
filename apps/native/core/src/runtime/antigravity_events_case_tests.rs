@@ -454,11 +454,18 @@ fn builds_no_patch_for_an_overwrite_whatever_content_the_call_carried() {
 
 // the project id `new-conversation` refuses to start without
 //
-// Electron's `summaries.pb` is a real IDE's file, left out of the public copy of the repository; Electron skips these
-// four where it is missing (`describe.skipIf`), and so do these.
-
-fn summaries() -> Option<std::collections::HashMap<String, String>> {
-    std::fs::read(fixture_path("summaries.pb")).ok().map(|bytes| parse_projects(&bytes))
+// Use both URI spellings from the IDE's project summaries without needing a live IDE's file.
+fn summaries() -> std::collections::HashMap<String, String> {
+    let mut bytes = Vec::new();
+    for uri in [
+        "file:///C:/Users/%3Chome%3E/Documents/antigravtest",
+        "file:///c%3A%5CUsers%5C%3Chome%3E%5CDocuments%5Cantigravtest%5C",
+    ] {
+        bytes.extend_from_slice(&[0x3a, uri.len() as u8]);
+        bytes.extend_from_slice(uri.as_bytes());
+        bytes.extend_from_slice(b"\x92\x01\x24daf0f8ec-bb8e-49e8-a445-954eb0a62d0f");
+    }
+    parse_projects(&bytes)
 }
 
 fn host_with(projects: std::collections::HashMap<String, String>) -> crate::antigravity_host::AntigravityHost {
@@ -475,7 +482,7 @@ fn host_with(projects: std::collections::HashMap<String, String>) -> crate::anti
 #[test]
 fn finds_the_workspace_the_ide_had_open_and_the_project_it_belongs_to() {
     // case: finds the workspace the IDE had open and the project it belongs to
-    let Some(projects) = summaries() else { return eprintln!("skipped: no summaries.pb, as Electron skips it") };
+    let projects = summaries();
     assert_eq!(
         projects.into_iter().collect::<Vec<_>>(),
         [("c:/Users/<home>/Documents/antigravtest".to_owned(), "daf0f8ec-bb8e-49e8-a445-954eb0a62d0f".to_owned())]
@@ -485,14 +492,14 @@ fn finds_the_workspace_the_ide_had_open_and_the_project_it_belongs_to() {
 #[test]
 fn collapses_both_encodings_of_the_same_workspace_onto_one_key() {
     // case: collapses both encodings of the same workspace onto one key
-    let Some(projects) = summaries() else { return eprintln!("skipped: no summaries.pb, as Electron skips it") };
+    let projects = summaries();
     assert_eq!(projects.len(), 1);
 }
 
 #[test]
 fn answers_for_a_path_in_the_form_a_host_would_actually_hold_it() {
     // case: answers for a path in the form a host would actually hold it
-    let Some(projects) = summaries() else { return eprintln!("skipped: no summaries.pb, as Electron skips it") };
+    let projects = summaries();
     let host = host_with(projects);
     let id = Some("daf0f8ec-bb8e-49e8-a445-954eb0a62d0f".to_owned());
     assert_eq!(crate::antigravity_host::project_id_for(&host, "C:\\Users\\<home>\\Documents\\antigravtest\\"), id);
@@ -502,8 +509,10 @@ fn answers_for_a_path_in_the_form_a_host_would_actually_hold_it() {
 #[test]
 fn has_no_answer_for_a_workspace_the_file_never_mentioned() {
     // case: has no answer for a workspace the file never mentioned
-    let Some(projects) = summaries() else { return eprintln!("skipped: no summaries.pb, as Electron skips it") };
-    assert_eq!(crate::antigravity_host::project_id_for(&host_with(projects), "c:/work/pebble"), None);
+    let projects = summaries();
+    let host = host_with(projects);
+    assert!(crate::antigravity_host::project_id_for(&host, "c:/Users/<home>/Documents/antigravtest").is_some());
+    assert_eq!(crate::antigravity_host::project_id_for(&host, "c:/work/pebble"), None);
 }
 
 // the project file's parser, without the file
