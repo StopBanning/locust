@@ -92,6 +92,7 @@ pub(crate) fn parse<'a>(header: &'a str, body: &[&'a str], rejected: &mut Option
         let start = t.i;
         let line = t.line();
         let Some(tok) = t.next() else { break };
+        let read = (r.axes.len(), pending.len());
         let ok = match tok {
             T::Title(s) => {
                 r.title = Some(s.to_string()).filter(|s| !s.is_empty());
@@ -147,6 +148,9 @@ pub(crate) fn parse<'a>(header: &'a str, body: &[&'a str], rejected: &mut Option
         }
         if !ended {
             *rejected = Some(Rejected::Statement(lines[line]));
+            // What it had read before it went wrong goes with it.
+            r.axes.truncate(read.0);
+            pending.truncate(read.1);
             t.i = start;
             t.skip_line();
         }
@@ -178,7 +182,9 @@ fn relative(v: f64, min: f64, max: f64) -> f32 {
     if !(max > min) {
         return 0.0;
     }
-    (R as f64 * (v.clamp(min, max) - min) / (max - min)) as f32
+    // Halved, so that two very large ends do not add up to infinity.
+    let share = (v.clamp(min, max) / 2.0 - min / 2.0) / (max / 2.0 - min / 2.0);
+    (R as f64 * share) as f32
 }
 
 /// renderer.ts closedRoundCurve: a cubic from each point to the next, its handles a tension's

@@ -150,7 +150,11 @@ fn a_subgraph_takes_what_its_own_statements_name_and_a_relationship_stops_on_its
     assert_eq!(d.edges[1].on_cluster, [Some(1), None], "outer -> C leaves outer's border");
     assert_eq!(d.entities[d.edges[1].from].id, "B", "from the subgraph's last entity");
     assert_eq!(d.edges[2].on_cluster, [Some(0), None], "B is outside inner");
-    assert!(crate::scene("erDiagram\nsubgraph S\n A ||--|| B : r\nend\nS ||--|| C : s", &DiagramStyle::neutral(false), None).is_some());
+    let strokes = |from: &str| {
+        let s = crate::scene(&format!("erDiagram\nsubgraph S\n A ||--|| B : r\nend\n{from} ||--|| C : s"), &DiagramStyle::neutral(false), None).unwrap();
+        s.ops.iter().filter_map(|o| match o { crate::canvas::Op::Stroke { points, .. } => Some(points.clone()), _ => None }).collect::<Vec<_>>()
+    };
+    assert_ne!(strokes("S"), strokes("B"), "a line from the frame starts on its border, not at the last entity in it");
 }
 
 #[test]

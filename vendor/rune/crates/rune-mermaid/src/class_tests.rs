@@ -61,6 +61,15 @@ fn a_statement_that_does_not_read_is_skipped_with_its_body() {
     assert_eq!((ids, c.edges.len()), (vec!["A", "B"], 1));
 }
 
+// classDiagram.jison bqstring: a name in backticks is one word. Its `--` was taken for the relation and the arrow was lost.
+#[test]
+fn a_name_in_backticks_may_hold_what_looks_like_a_relation() {
+    let c = cls("classDiagram\n  class `Left -- Right`\n  class Target\n  `Left -- Right` --> Target\n  Target \"a ` b\" --> `Left -- Right`");
+    let ids: Vec<&str> = c.classes.iter().map(|k| k.id.as_str()).collect();
+    assert_eq!(ids, ["Left -- Right", "Target"]);
+    assert_eq!(c.edges.iter().map(|e| (e.from, e.to, e.end)).collect::<Vec<_>>(), [(0, 1, Head::Arrow), (1, 0, Head::Arrow)]);
+}
+
 #[test]
 fn every_prefix_draws_or_falls_back_without_panicking() {
     crate::tests::assert_prefixes_never_panic(
@@ -83,6 +92,12 @@ fn notes_are_drawn_beside_the_diagram_and_their_class() {
     for t in ["This is a general note", "This is a note for a class", "MyClass"] {
         assert!(texts.contains(&t), "{t} in {texts:?}");
     }
+    let strokes = |src: &str| {
+        let s = crate::scene(src, &DiagramStyle::neutral(false), None).unwrap();
+        s.ops.iter().filter(|o| matches!(o, crate::canvas::Op::Stroke { .. })).count()
+    };
+    let (alone, joined) = (strokes("classDiagram\n    note \"Words\"\n    class Mine"), strokes("classDiagram\n    note for Mine \"Words\"\n    class Mine"));
+    assert!(joined > alone, "a dotted line joins a note to its class: {joined} strokes, {alone} without one");
 }
 
 #[test]

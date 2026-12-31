@@ -454,14 +454,15 @@ fn find_colon_outside_quotes(s: &str) -> Option<usize> {
 /// (lollipop). Where the relation starts, how long it is, its two heads and its line.
 fn find_rel(s: &str) -> Option<(usize, usize, Head, Head, Line)> {
     let b = s.as_bytes();
-    let mut quoted = false;
+    // Inside `"…"` or a name in backticks nothing is a relation.
+    let mut quoted = None;
     for i in 0..b.len() {
-        if b[i] == b'"' {
-            quoted = !quoted;
+        if matches!(b[i], b'"' | b'`') && quoted.is_none_or(|q| q == b[i]) {
+            quoted = if quoted.is_some() { None } else { Some(b[i]) };
             continue;
         }
         let line = match b.get(i..i + 2) {
-            _ if quoted => continue,
+            _ if quoted.is_some() => continue,
             Some(b"--") => Line::Solid,
             Some(b"..") => Line::Dotted,
             _ => continue,

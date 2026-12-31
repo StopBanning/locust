@@ -34,6 +34,8 @@ fn a_statement_that_does_not_read_is_named_and_the_rest_draws() {
     let src = "radar-beta\naxis a, b, c\ncurve k{1, 2, 3}\ncurve broken{1, two}\nticks many";
     let r = radar(src);
     assert_eq!(r.curves.len(), 1);
+    let r = radar("radar-beta\naxis a, b, c\naxis d, e nonsense\ncurve k{1, 2, 3}\ncurve ghost{3, 2, 1} nonsense");
+    assert_eq!((r.axes.len(), r.curves.len()), (3, 1), "nothing of a statement that goes wrong at its end");
     assert!(crate::unreadable_reason("radar-beta\ncurve k{1}").is_some_and(|r| r.starts_with("Line 1:")), "nothing reads past the header");
     let big = format!("radar-beta\n{}", (0..=MAX_ITEMS).map(|i| format!("axis a{i}\n")).collect::<String>());
     assert_eq!(crate::unreadable_reason(&big).map(|r| r.ends_with("too big to draw here")), Some(true));
@@ -69,5 +71,7 @@ fn every_value_sits_between_min_and_max_on_its_axis() {
     assert_eq!(relative(-5.0, 0.0, 100.0), 0.0);
     assert_eq!(relative(50.0, 0.0, 100.0), R / 2.0);
     assert_eq!(relative(3.0, 3.0, 3.0), 0.0, "an empty range draws at the centre, not NaN");
+    assert_eq!(relative(1e307, 0.0, 1e307), R, "a very large value is no infinity");
+    assert_eq!(relative(0.0, -1.7e308, 1.7e308), R / 2.0);
     crate::tests::assert_prefixes_never_panic(GRADES, true);
 }
