@@ -1133,3 +1133,23 @@ fn a_phones_answer_waits_for_a_line_that_takes_it() {
     assert_eq!(third.took(), ["for the third line"]);
     pc.dispose();
 }
+
+// M29 conditional: a removed phone no longer keeps its unsent reply in memory.
+#[test]
+fn removing_a_phone_releases_its_waiting_reply_even_before_the_relay_confirms_removal() {
+    let dir=TempDir::new("remove-held-reply");
+    let pc=PhoneAnywhere::new(guard_options(&dir,1_800_000_000_000));
+    let wire=BreakingWire::new(false);
+    let room="fixture-room";
+    let (device,_)=install_paired_device(&pc,wire.clone(),room,pc.inner.now());
+    let link=pc.inner.state.lock().unwrap().keys[&device];
+    let message=DeviceMessage{connection:CURRENT,room:room.into(),link,n:String::new(),c:String::new()};
+    pc.inner.send_device_reply(&device,&message,json!({"t":"send","to":device,"n":"fixture-held"}));
+    assert_eq!(pc.inner.state.lock().unwrap().deferred_replies.len(),1);
+    assert!(pc.remove(&device).devices.is_empty());
+    let st=pc.inner.state.lock().unwrap();
+    assert!(st.saved.as_ref().unwrap().pending_removals.contains(&device));
+    assert!(st.deferred_replies.is_empty(),"the removed phone no longer retains its unsent reply");
+    drop(st);
+    pc.dispose();
+}
