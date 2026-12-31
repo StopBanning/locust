@@ -254,6 +254,7 @@ pub(super) fn completed_turn(s: &mut State, runtime: &str, route: &str, cloud: b
     if s.settings_panel.agents_check_open {
         s.settings_panel.agents_completed_during_check.insert(runtime.to_owned());
     }
+    s.agents_install.turned_since_asked.insert(runtime.to_owned());
     let list = s.settings_panel.agents.get_or_insert_with(Vec::new);
     let changed = mark_turn_ready(list, runtime);
     s.nothing_installed = false;
@@ -798,6 +799,8 @@ pub(super) struct Installing {
     /// Agents asked alone: while a sign-in is under way, and those not ready when the person comes back.
     asked_alone: Latest<Vec<Found>>,
     asked_on_return: Option<std::time::Instant>,
+    /// Agents whose turn went through since those were asked: an answer read before it says nothing about after.
+    turned_since_asked: std::collections::HashSet<String>,
     #[cfg(test)]
     sign_in_fixture: Option<SignInFixture>,
 }
@@ -1324,10 +1327,11 @@ pub(super) fn use_ask_alone(ask: AskAlone) {
     ASK_ALONE.with(|c| *c.borrow_mut() = Some(ask));
 }
 
-fn ask_alone(s: &State, ids: Vec<String>, after: std::time::Duration) -> bool {
+fn ask_alone(s: &mut State, ids: Vec<String>, after: std::time::Duration) -> bool {
     if ids.is_empty() || s.agents_install.asked_alone.is_pending() {
         return false;
     }
+    s.agents_install.turned_since_asked.clear();
     #[cfg(not(test))]
     s.agents_install.asked_alone.request(ids, move |ids| {
         std::thread::sleep(after);
@@ -1372,7 +1376,7 @@ pub(super) fn is_connected(s: &State, id: &str) -> bool {
 }
 
 /// A sign-in under way is looked at until it lands, so the row turns ready without a click back into Locust.
-fn watch_sign_ins(s: &State) {
+fn watch_sign_ins(s: &mut State) {
     let mut ids: Vec<String> = s.agents_sign_in_rows.iter()
         .filter(|(_, row)| matches!(row, SignInRow::Opened { again: false, at } if at.elapsed() < SIGN_IN_WATCHED))
         .map(|(key, _)| agent_of_row(key).to_owned())
@@ -1389,6 +1393,7 @@ fn poll_asked_alone(s: &mut State) -> bool {
     let before = list.clone();
     for answer in answers {
         let id = answer.id.clone();
+        if s.agents_install.turned_since_asked.contains(&id) && !agents::connected(&answer) { continue; }
         let Some(kept) = keep_known(&list, vec![answer]).pop() else { continue };
         match list.iter_mut().find(|row| row.id == id) {
             Some(row) => *row = kept,
