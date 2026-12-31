@@ -1373,6 +1373,25 @@ mod tests {
     }
 
     #[test]
+    fn a_part_kept_in_a_shape_this_locust_does_not_know_is_never_written_over() {
+        for (part, kept) in [("members", json!(["m_1"])), ("left", json!("nobody")), ("groups", json!({"grp_a": {}}))] {
+            let (_d, store) = temp_store();
+            let path = store.groups_json_path().unwrap();
+            let mut file = json!({"groups": [{"groupId": "grp_a", "name": "Alpha", "createdAt": t(1)}], "members": {}, "left": {}});
+            file[part] = kept;
+            let bytes = file.to_string();
+            std::fs::write(&path, &bytes).unwrap();
+            assert_eq!(load_groups(&store).unwrap_err(), GROUPS_UNREADABLE, "{part}");
+            assert_eq!(create_group(&store, "Beta").unwrap_err(), GROUPS_UNREADABLE, "{part}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), bytes, "{part}");
+            // Nothing there is nothing kept.
+            file[part] = Value::Null;
+            std::fs::write(&path, file.to_string()).unwrap();
+            create_group(&store, "Beta").unwrap_or_else(|why| panic!("{part}: {why}"));
+        }
+    }
+
+    #[test]
     fn parses_legacy_bare_string_memberships_without_fake_at_and_drops_dangling() {
         let (_d, store) = temp_store();
         let path = store.groups_json_path().unwrap();
