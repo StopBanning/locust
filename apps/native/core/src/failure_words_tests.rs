@@ -81,6 +81,7 @@ fn a_locked_settings_file_says_the_workspace_was_not_what_it_was_denied() {
 fn a_locked_settings_file_claims_nothing_about_what_the_run_did_before_it_died() {
     let text = cursor_said(EPERM);
     assert!(!text.contains("Nothing in the workspace has changed") && !text.contains("nothing was lost"));
+    assert!(text.contains("its own settings file"), "{text}");
 }
 
 #[test]

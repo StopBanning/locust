@@ -151,10 +151,9 @@ fn does_not_call_a_command_that_never_reported_a_pass() {
 // case: does not count an unfinished turnu2019s open command as unreported
 #[test]
 fn does_not_count_an_unfinished_turns_open_command_as_unreported() {
-    assert_eq!(
-        commands_run(&[detail(None, false, false)], false).unsettled,
-        0
-    );
+    let run = commands_run(&[detail(None, false, false)], false);
+    assert_eq!(run.ran, 1);
+    assert_eq!(run.unsettled, 0);
 }
 #[test]
 fn a_non_zero_exit_outranks_an_unreported_one_the_failure_is_the_news() {

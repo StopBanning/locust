@@ -358,8 +358,9 @@ fn take_copy(store: &Store, workspace: &Path, git_here: bool, now: std::time::In
             Ok(info) => info,
             Err(e) => {
                 // It is there and cannot be looked at (its folder is closed): not kept, so Undo never takes it for a file
-                // the turn made. One that is gone needs no word.
-                if e.kind() != io::ErrorKind::NotFound {
+                // the turn made. One that is gone needs no word, but a name that is not text was read with a stand-in
+                // letter, so the file is there under its own name and is not kept either.
+                if e.kind() != io::ErrorKind::NotFound || p.contains(char::REPLACEMENT_CHARACTER) {
                     not_kept.push(p);
                 }
                 continue;
@@ -2047,6 +2048,27 @@ mod tests {
                 0o755
             );
         }
+    }
+    /// A kept copy damaged on the drive since the turn is never written into the folder: the file keeps what the turn
+    /// left, and Undo says why it was left.
+    #[test]
+    fn undo_leaves_a_file_whose_kept_copy_is_damaged() {
+        let (_t, s, w) = setup();
+        let turn = Turn::begin(&s, &w);
+        edit(&w);
+        turn.finish(&s, "run_damaged").unwrap();
+        let kept = base(&s, &w).unwrap().join("blobs").join(hash(b"one\r\ntwo\r\n"));
+        assert!(kept.is_file(), "the copy of notes is kept");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&kept, fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        fs::write(&kept, b"one\r\ntw").unwrap();
+        let r = undo(&s, &w, "run_damaged").unwrap();
+        assert_eq!(fs::read(w.join("notes")).unwrap(), b"one\r\nTWO\r\n", "the damaged copy is not written over the file");
+        assert!(r["leftAlone"].to_string().contains("kept bytes are damaged"), "{r}");
+        assert!(!r["restored"].to_string().contains("\"notes\""), "{r}");
     }
 }
 

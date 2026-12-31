@@ -4,7 +4,7 @@
 //! in Rust and drawn with [`rune::Shape`]s and text, so they theme with the app and stay crisp at
 //! any scale. No JavaScript, web view or network.
 //!
-//! **Flowcharts** (`graph` or `flowchart`, directions `TD`/`TB`/`BT`/`LR`/`RL`): node shapes
+//! **Flowcharts** (`graph` or `flowchart`, and `flowchart-elk` and `swimlane-beta` laid out the same way; directions `TD`/`TB`/`BT`/`LR`/`RL`): node shapes
 //! `[rect]`, `(rounded)`, `([stadium])`, `[[subroutine]]`, `[(cylinder)]`, `((circle))`,
 //! `(((double circle)))`, `>asymmetric]`, `{diamond}`, `{{hexagon}}`, `[/lean right/]`,
 //! `[\lean left\]`, `[/trapezoid\]`, `[\inverted trapezoid/]`, and every v11
@@ -93,10 +93,21 @@
 //! forms and `RelIndex`, with technology, numbered in `C4Dynamic`. Style and layout updates are
 //! read and left out.
 //!
+//! **Radar charts** (`radar-beta`): `axis` and `curve` (values in axis order or by axis id),
+//! `showLegend`, `ticks`, `max`, `min` and `graticule circle|polygon`.
+//!
+//! **Treemaps** (`treemap-beta`): `"Section"` and `"Leaf": value` rows nested by indentation,
+//! squarified as d3 does, with `classDef` and `:::class` colours.
+//!
+//! **Architecture diagrams** (`architecture-beta`): `group`, `service` and `junction` with `in`
+//! nesting, Mermaid's five built-in icons (`?` for others) or `"text"`, edges `a:R --> L:b` with
+//! arrowheads, titles and `{group}` ends, and `align` hints (read and left out). Laid out on
+//! Mermaid's grid walk from each edge's sides.
+//!
 //! **Leniency.** A statement that doesn't read is skipped and the rest still draws; a shape opener
 //! without its closer (`B[/items split view]`) is a plain rectangle holding the text as written;
 //! blocks left open close at the end. [`render`] returns `None`, so callers can show the source,
-//! only for a diagram type it doesn't know (architecture, treemap, …), when nothing reads,
+//! only for a diagram type it doesn't know (ZenUML, …), when nothing reads,
 //! or past the size bounds (400 items, nesting 8 deep).
 //!
 //! **Streaming.** Each node, edge, participant, message and frame is its own element, keyed by
@@ -109,6 +120,7 @@
 //! [`render_with_hover`] do (they draw everything the frame it mounts), so a diagram settles in
 //! one glide once it has all arrived and doesn't move after.
 
+mod architecture;
 mod block;
 mod c4;
 mod canvas;
@@ -127,11 +139,13 @@ mod ink;
 mod journey;
 mod layered;
 mod layered_draw;
+mod lex;
 mod mindmap;
 mod packet;
 mod parts;
 mod pie;
 mod quadrant;
+mod radar;
 mod requirement;
 mod route;
 mod sankey;
@@ -144,6 +158,7 @@ mod steady;
 mod svg;
 pub use svg::{Picture,picture,MAX_SVG_CHARS};
 mod timeline;
+mod treemap;
 mod tree_view;
 mod xychart;
 
@@ -344,6 +359,9 @@ pub(crate) enum Diagram {
     TreeView(tree_view::Tree),
     Requirement(requirement::Requirements),
     C4(c4::C4),
+    Radar(radar::Radar),
+    Treemap(treemap::Treemap),
+    Architecture(architecture::Architecture),
 }
 
 #[derive(Debug)]
@@ -368,11 +386,12 @@ pub fn may_draw(src: &str) -> bool {
 
 /// Every diagram type [`parse`] reads, by its header's first word.
 const KINDS: &[&str] = &[
-    "graph", "flowchart", "sequenceDiagram", "stateDiagram", "stateDiagram-v2", "classDiagram", "classDiagram-v2", "erDiagram", "gantt", "pie",
+    "graph", "flowchart", "flowchart-elk", "swimlane-beta", "sequenceDiagram", "stateDiagram", "stateDiagram-v2", "classDiagram", "classDiagram-v2", "erDiagram", "gantt", "pie",
     "mindmap", "timeline", "journey", "gitGraph", "gitGraph:", "quadrantChart", "xychart-beta", "xychart", "sankey-beta",
     "sankey", "block-beta", "block", "packet", "packet-beta", "treeView-beta", "requirementDiagram", "C4Context", "C4Container", "C4Component", "C4Dynamic",
     "C4Deployment",
     "kanban",
+    "radar-beta", "radar-beta:", "treemap-beta", "treemap", "architecture-beta",
 ];
 
 /// `src`'s front-matter title, and its lines with their indents, without comments, directives
@@ -451,7 +470,9 @@ fn parse_recording<'a>(src: &'a str, rejected: &mut Option<Rejected<'a>>) -> Opt
     let (kind, rest) = header_parts(header);
     let (indents, body): (Vec<usize>, Vec<&str>) = lines.unzip();
     let (body_title, diagram) = match kind {
-        "graph" | "flowchart" => flowchart::parse(rest, &body, rejected).map(|f| (f.title.clone(), Diagram::Flowchart(f)))?,
+        // Mermaid's other two layouts of a flowchart (ELK, and swimlanes, whose top-level subgraphs
+        // are lanes) read the same; here they are laid out as a flowchart.
+        "graph" | "flowchart" | "flowchart-elk" | "swimlane-beta" => flowchart::parse(rest, &body, rejected).map(|f| (f.title.clone(), Diagram::Flowchart(f)))?,
         "sequenceDiagram" => sequence::parse(rest, &body, rejected).map(|s| (s.title.clone(), Diagram::Sequence(s)))?,
         "stateDiagram" | "stateDiagram-v2" => state::parse(rest, &body, rejected).map(|s| (s.title.clone(), Diagram::State(s)))?,
         "classDiagram" | "classDiagram-v2" => class::parse(rest, &body, rejected).map(|c| (c.title.clone(), Diagram::Class(c)))?,
@@ -471,6 +492,9 @@ fn parse_recording<'a>(src: &'a str, rejected: &mut Option<Rejected<'a>>) -> Opt
         "treeView-beta" => {let _ = fm_title.take(); tree_view::parse(src, rest, &body, &indents, rejected).map(|t| (None, Diagram::TreeView(t)))?},
         "requirementDiagram" => requirement::parse(&body, rejected).map(|r| (None, Diagram::Requirement(r)))?,
         "C4Context" | "C4Container" | "C4Component" | "C4Dynamic" | "C4Deployment" => c4::parse(kind, &body, rejected).map(|c| (c.title.clone(), Diagram::C4(c)))?,
+        "radar-beta" | "radar-beta:" => radar::parse(header, &body, rejected).map(|r| (r.title.clone(), Diagram::Radar(r)))?,
+        "treemap-beta" | "treemap" => treemap::parse(&body, &indents, rejected).map(|t| (t.title.clone(), Diagram::Treemap(t)))?,
+        "architecture-beta" => architecture::parse(&body, rejected).map(|a| (a.title.clone(), Diagram::Architecture(a)))?,
         _ => return None,
     };
     Some(Parsed { title: body_title.or(fm_title), diagram })
@@ -524,6 +548,9 @@ pub(crate) fn draw(parsed: &Parsed, paint: &DiagramStyle, hover: Option<(Hover, 
         Diagram::TreeView(t) => tree_view::draw(t, paint),
         Diagram::Requirement(r) => requirement::draw(r, paint, hover),
         Diagram::C4(c) => c4::draw(c, paint, hover),
+        Diagram::Radar(r) => radar::draw(r, paint),
+        Diagram::Treemap(t) => treemap::draw(t, paint),
+        Diagram::Architecture(a) => architecture::draw(a, paint),
     }?;
     Some(s.with_title(parsed.title.clone()))
 }
@@ -810,6 +837,15 @@ pub(crate) fn word<'a>(l: &'a str, w: &str) -> Option<&'a str> {
     l.strip_prefix(w).filter(|r| r.is_empty() || r.starts_with(char::is_whitespace)).map(str::trim)
 }
 
+/// Whether a `;` right after `before` closes an HTML entity (`&amp;`, `&#38;`). A `#` alone may start a colour
+/// (`fill:#333;`), so only `&` counts.
+fn ends_an_entity(before: &str) -> bool {
+    before.rsplit_once('&').is_some_and(|(_, name)| {
+        matches!(name, "amp" | "lt" | "gt" | "quot" | "apos" | "nbsp")
+            || name.strip_prefix('#').is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric()))
+    })
+}
+
 /// A line split at `;` outside quotes and brackets (and never at an HTML entity's `;`).
 pub(crate) fn statements(line: &str) -> Vec<&str> {
     let mut out = Vec::new();
@@ -831,7 +867,7 @@ pub(crate) fn statements(line: &str) -> Vec<&str> {
             '"' => quoted = true,
             '[' | '(' | '{' => brackets += 1,
             ']' | ')' | '}' => brackets = brackets.saturating_sub(1),
-            ';' if brackets == 0 => {
+            ';' if brackets == 0 && !ends_an_entity(&line[start..i]) => {
                 out.push(&line[start..i]);
                 start = i + 1;
             }

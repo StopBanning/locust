@@ -104,7 +104,70 @@ fn opens_with_every_way_in_github_where_the_relay_offers_it_a_code_and_where_to_
     assert!(script.contains("get.href = 'https://locust.lol'"));
     assert!(!script.contains("Pair this browser first"));
     // A relay with no GitHub shows no GitHub button.
-    assert!(script_of(&desk_page(false)).contains("var GITHUB = false;"));
+    let without = desk_page(false);
+    let script_without = script_of(&without);
+    assert!(script_without.contains("var GITHUB = false;"));
+
+    let run_pair_first = |script_src: &str| -> Value {
+        let harness = format!(
+            r#"
+const crypto = require('node:crypto');
+function el(tag) {{
+  return {{ tag, className: '', textContent: '', href: '', children: [],
+    appendChild(c) {{ this.children.push(c); return c; }},
+    replaceChildren(...cs) {{ this.children = cs; }},
+    addEventListener() {{}} }};
+}}
+const root = el('div');
+global.document = {{ getElementById: () => root, createElement: el }};
+global.indexedDB = {{ open() {{ const r = {{}}; queueMicrotask(() => r.onerror && r.onerror()); return r; }} }};
+global.WebSocket = function() {{}};
+global.crypto = {{ subtle: {{}}, getRandomValues: (a) => crypto.randomFillSync(a) }};
+global.window = global;
+eval({src});
+setTimeout(() => {{
+  const links = [], texts = [];
+  (function walk(n) {{
+    if (n.tag === 'a') links.push({{ text: n.textContent, href: n.href }});
+    if (n.textContent) texts.push(n.textContent);
+    for (const c of n.children || []) walk(c);
+  }})(root);
+  console.log(JSON.stringify({{ links, texts }}));
+}}, 10);
+"#,
+            src = json!(script_src)
+        );
+        let rendered = run_node(&harness).expect("node is required to execute desk_page script");
+        serde_json::from_str(rendered.trim()).expect("valid JSON from desk_page harness")
+    };
+
+    let with_gh = run_pair_first(&script);
+    assert!(
+        with_gh["links"].as_array().unwrap().contains(&json!({ "text": "Sign in with GitHub", "href": "/v1/github/start" })),
+        "expected GitHub link when offered: {with_gh}"
+    );
+    assert!(
+        with_gh["links"].as_array().unwrap().contains(&json!({ "text": "Download Locust", "href": "https://locust.lol" })),
+        "expected download link when GitHub offered: {with_gh}"
+    );
+    assert!(
+        with_gh["texts"].as_array().unwrap().iter().any(|t| t.as_str().unwrap_or("").contains("pair it with a code")),
+        "expected pairing-code copy when GitHub offered: {with_gh}"
+    );
+
+    let no_gh = run_pair_first(&script_without);
+    assert!(
+        !no_gh["links"].as_array().unwrap().iter().any(|l| l["href"] == "/v1/github/start"),
+        "expected no GitHub link when not offered: {no_gh}"
+    );
+    assert!(
+        no_gh["links"].as_array().unwrap().contains(&json!({ "text": "Download Locust", "href": "https://locust.lol" })),
+        "expected download link when GitHub not offered: {no_gh}"
+    );
+    assert!(
+        no_gh["texts"].as_array().unwrap().iter().any(|t| t.as_str().unwrap_or("").contains("Open in your browser opens it there")),
+        "expected pairing-code copy when GitHub not offered: {no_gh}"
+    );
 }
 
 #[test]

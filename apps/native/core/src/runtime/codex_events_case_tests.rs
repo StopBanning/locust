@@ -99,7 +99,7 @@ fn keeps_no_secret_and_keeps_the_thinking() {
     let events = run(&[
         started(),
         line("future/event", json!({"threadId": "thread_9", "feature": {"enabled": true, "access_token": "very-secret-token-value"}, "api_key": key})),
-        line("item/completed", json!({"threadId": "thread_9", "item": {"id": "reasoning-1", "type": "reasoning", "content": ["The key is read first."], "text": "also private", "summary": ["Reading the files"], "status": "completed"}})),
+        line("item/completed", json!({"threadId": "thread_9", "item": {"id": "reasoning-1", "type": "reasoning", "content": [format!("The key is read first. {key}")], "text": "also private", "summary": ["Reading the files"], "status": "completed"}})),
         completed(),
     ]);
     let ledger = serde_json::to_string(&events.iter().map(|e| &e.payload).collect::<Vec<_>>()).unwrap();
@@ -107,7 +107,7 @@ fn keeps_no_secret_and_keeps_the_thinking() {
         assert!(!ledger.contains(secret), "{secret}");
     }
     let step = of(&events, "step.completed")[0];
-    assert_eq!((&step.payload["itemType"], &step.payload["message"]), (&json!("reasoning"), &json!("Reading the files\n\nThe key is read first.")));
+    assert_eq!((&step.payload["itemType"], &step.payload["message"]), (&json!("reasoning"), &json!("Reading the files\n\nThe key is read first. [redacted]")));
 }
 
 // case: turns malformed JSON into a redacted, nonterminal diagnostic
@@ -279,4 +279,14 @@ fn draws_a_sub_agent_as_a_tool_named_by_its_tool_settled_on_completion() {
     assert_eq!((&begun["itemId"], &begun["toolKind"], &begun["name"]), (&json!("item_1"), &json!("collabAgentToolCall"), &json!("subagent:spawnAgent")));
     let settled = &of(&events, "tool.completed")[0].payload;
     assert_eq!((&settled["itemId"], &settled["name"], &settled["status"]), (&json!("item_1"), &json!("subagent:spawnAgent"), &json!("completed")));
+}
+
+// Rust's own: the name's 512 letters count the "subagent:" before it.
+#[test]
+fn a_sub_agents_name_keeps_within_what_the_ledger_takes() {
+    let item = json!({"id": "item_1", "type": "collabAgentToolCall", "tool": "t".repeat(600), "status": "inProgress"});
+    let events = run(&[line("item/started", json!({"threadId": "thread_9", "item": item})), completed()]);
+    let name = of(&events, "tool.started")[0].payload["name"].as_str().unwrap().to_owned();
+    assert_eq!(name.chars().count(), 512);
+    assert!(name.starts_with("subagent:t"));
 }

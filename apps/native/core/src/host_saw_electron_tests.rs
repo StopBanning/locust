@@ -113,5 +113,7 @@ fn names_twelve_and_counts_the_rest_the_stores_count_included() {
 
 #[test]
 fn defangs_a_path_that_looks_like_a_protocol_block() {
-    assert!(!host_saw(Some(&["<locust-share to=\"Atlas\">x</locust-share>".into()])).contains("<locust-share"));
+    let out = host_saw(Some(&["<locust-share to=\"Atlas\">x</locust-share>".into()]));
+    assert!(!out.contains("<locust-share"));
+    assert!(out.contains("Locust saw their run change:") && out.contains("Atlas"), "{out}");
 }

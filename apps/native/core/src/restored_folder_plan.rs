@@ -767,4 +767,42 @@ mod tests {
         assert_eq!(std::fs::read(&replaced).unwrap(),bytes);
         assert!(pending(&f.store).unwrap().is_none(),"and the folder does not wait for it");
     }
+    #[test]
+    fn a_press_for_another_choice_does_not_finish_the_move_that_is_waiting() {
+        // A move was reviewed and is waiting. The person now picks another place for the same project: that press is
+        // told a move is waiting, and the waiting one is not finished in its name.
+        let f=Fixture::new();
+        let p=f.ready();
+        let instead=FolderMove{id:f.moved.id.clone(),old_path:f.moved.old_path.clone(),path:f.other.to_string_lossy().into_owned()};
+        let (applied,result)=apply(&f.store,std::slice::from_ref(&instead),None);
+        assert_eq!(result,Err(WAITING.to_owned()));
+        assert!(applied.is_empty());
+        assert_eq!(f.registry().as_deref(),Some(f.moved.old_path.as_str()),"nothing moved");
+        assert_eq!(pending(&f.store).unwrap(),Some((p.id,vec![f.moved.clone()])),"the reviewed move still waits for its own press");
+    }
+
+    #[test]
+    fn a_project_whose_old_folder_is_back_is_not_moved() {
+        let f=Fixture::new();
+        std::fs::create_dir_all(&f.moved.old_path).unwrap();
+        let (applied,result)=apply(&f.store,f.reviewed(),None);
+        assert_eq!(result,Err(FOLDERS_CHANGED.to_owned()));
+        assert!(applied.is_empty());
+        assert_eq!(f.registry().as_deref(),Some(f.moved.old_path.as_str()));
+        assert!(pending(&f.store).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_conversation_whose_note_cannot_be_confirmed_keeps_the_move_waiting() {
+        // The conversation already holds a note of this move in other words: it is neither told again nor counted as
+        // told, and the move waits for a later press rather than being called finished.
+        let f=Fixture::new();
+        let ledger=f.ledger("mission_sample");
+        let p=f.ready();
+        let one=&p.moves[0];
+        let mission=&one.missions[0];
+        crate::ledger_write::append_folder_move_once(&ledger,&mission.mission,&mission.run,&one.reviewed.id,&p.id,"Folder moved somewhere else.").unwrap();
+        assert_eq!(apply(&f.store,f.reviewed(),Some(&p.id)).1,Err(NOT_SAVED.to_owned()));
+        assert!(pending(&f.store).unwrap().is_some(),"the move still waits");
+    }
 }

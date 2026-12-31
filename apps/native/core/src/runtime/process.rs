@@ -179,6 +179,18 @@ impl Process {
         }
         Ok(None)
     }
+    /// Ctrl-C, once, to the program itself: it passes it on to its own, and a second one could end it before it has done
+    /// what it does on the first. False where there is no such thing to send, or nobody to send it to.
+    pub fn interrupt_once(&mut self) -> bool {
+        if !matches!(self.exited(), Ok(None)) {
+            return false;
+        }
+        #[cfg(unix)]
+        // SAFETY: a plain signal to a child that has not been waited for, so its number is still its own.
+        return unsafe { libc::kill(self.child.id() as i32, libc::SIGINT) == 0 };
+        #[cfg(not(unix))]
+        false
+    }
     pub fn stop(&mut self) -> bool {
         let _g = crate::invariants::gate(&self.lock);
         self.closed.store(true, Ordering::Relaxed);
@@ -894,8 +906,10 @@ pub(super) mod tests {
 
         // 1. Polite CLI (exits immediately on SIGINT) that started a detached grandchild (own process group via `set -m`).
         // It loops at most 90 s, past the 60 s any wait here allows, so even a test runner killed outright leaves no shell
-        // behind for long.
-        let mut command = Command::new("/bin/sh");
+        // behind for long. Bash, not /bin/sh: Linux's dash turns `set -m` off without a terminal ("can't access tty; job
+        // control turned off"), and then its grandchild stays in the CLI's group and ignores SIGINT, as POSIX has a
+        // background command do where there is no job control, so it would be neither detached nor interruptible.
+        let mut command = Command::new("/bin/bash");
         command.args([
             "-c",
             "set -m; trap 'exit 0' INT; (sleep 3; echo done > \"$2\") </dev/null >/dev/null 2>&1 & echo $! > \"$1\"; i=0; while [ $i -lt 900 ]; do sleep 0.1; i=$((i+1)); done",

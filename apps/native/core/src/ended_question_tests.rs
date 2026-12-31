@@ -8,7 +8,7 @@ fn finished(texts:&[&str])->Vec<Item>{let mut t=Transcript::default();t.apply(te
 #[test] fn is_not_offered_while_the_run_is_still_going(){assert!(ended_question(&finished(&[ASK]),true,true).is_none());}
 #[test] fn is_taken_out_of_the_reply_bubble_so_it_is_never_asked_twice(){let items=finished(&[ASK]);let text=items.iter().find_map(|i|if let Item::Assistant{text,..}=i{Some(text.as_str())}else{None}).unwrap();assert_eq!(crate::protocol_tags::shown_text(text),"Here is what I found.");}
 #[test] fn leaves_an_ordinary_finished_run_with_no_card(){assert!(ended_question(&finished(&["Done, two files changed."]),false,true).is_none());}
-#[test] fn reads_the_last_final_message_not_an_earlier_one(){assert!(ended_question(&finished(&["First pass done.",ASK]),false,true).is_some());}
+#[test] fn reads_the_last_final_message_not_an_earlier_one(){assert!(ended_question(&finished(&["First pass done.",ASK]),false,true).is_some());assert!(ended_question(&finished(&[ASK,"Done, all settled."]),false,true).is_none());}
 
 // Review (14 Nov): only a provider-final message can end on a question; a streamed draft is not the answer.
 #[test] fn a_draft_still_streaming_is_not_read_as_the_turns_question(){

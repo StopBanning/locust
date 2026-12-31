@@ -4325,7 +4325,7 @@ pub(super) fn composer_mode_chip(s: &State, l: &crate::look::controls::Look) -> 
     } else if background_on {
         crate::background_runs::DESCRIPTION
     } else if cloud_on {
-        if s.cloud.on { CLAUDE_CLOUD_DESC } else { CODEX_CLOUD_DESC }
+        if s.cloud.on { CLAUDE_CLOUD_DESC } else { codex_cloud_desc(s) }
     } else {
         match mode {
             CompareComposerMode::Direct => "Chat with one model at a time",
@@ -4390,6 +4390,12 @@ pub(super) fn read_catalog_if_needed(s: &mut State) {
 const CLAUDE_CLOUD_DESC: &str = "Runs in Claude’s cloud; follow it on claude.ai, tell it more from here, bring it home when it is done";
 /// The Cloud choice when a Codex model is picked (Composer.tsx `CHAT_MODES` `cloud`, 0.503).
 const CODEX_CLOUD_DESC: &str = "Runs in Codex Cloud on this repository, on the model Codex Cloud chooses; bring the change home when it is done";
+/// The same where the task is a chat, which goes to the model picked for it.
+const CODEX_CLOUD_CHAT_DESC: &str = "Runs in Codex Cloud on this repository, with the model you picked; bring the change home when it is done";
+
+fn codex_cloud_desc(s: &State) -> &'static str {
+    if crate::cloud_tasks::can_be_a_chat(s) { CODEX_CLOUD_CHAT_DESC } else { CODEX_CLOUD_DESC }
+}
 
 /// Composer.tsx:2431–2486: the leading symbol and selected check frame a single column of words.
 fn chat_mode_item(l: &crate::look::controls::Look, key: &str, title: &str, desc: &str,
@@ -4488,7 +4494,7 @@ pub(super) fn composer_mode_menu(s: &State, l: &crate::look::controls::Look) -> 
         || (!s.cloud_computer.switch && crate::cloud_tasks::codex_picked(s))
     {
         let refusal = crate::cloud_tasks::menu_refusal(s);
-        let desc = refusal.unwrap_or(CODEX_CLOUD_DESC);
+        let desc = refusal.unwrap_or(codex_cloud_desc(s));
         let mut item = chat_mode_item(l, "compare-mode-cloud", "Cloud", desc, &CLOUD, computer.is_none() && s.cloud.codex.on, managed.is_some());
         if let Some(why) = refusal {
             item = item.help(why);

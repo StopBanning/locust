@@ -18,7 +18,10 @@ agents_section::agents_artifacts_fold_tests::the_list_is_read_again_when_which_a
 # Fails here, cause not known: failed both whole runs; alone it passed 2 of 5.
 history_cache::unreadable_count_tests::does_not_call_a_damaged_but_recovered_mission_unreadable_when_it_falls_off_the_page
 
-# Fails here, cause not known: the detached grandchild survives interrupt_process (0 of 5 alone; dash's /bin/sh?).
+# Fails here: the detached grandchild survived interrupt_process (0 of 5 alone). Cause (30 Dec): its fixture ran /bin/sh, which is
+# dash on Linux and turns `set -m` off without a terminal, so the grandchild stayed in the group ignoring SIGINT; it now runs
+# bash. It still fails where no init reaps orphans (a container's own first process): Process::stop counts a group of
+# zombies as not yet gone. It passed there under a subreaper; it comes off when it passes on CI's Linux.
 runtime::process::tests::stop_kills_a_grandchild_the_run_started_not_just_the_process_it_launched
 
 # Fails here, cause not known: routines::save says "Teammate id is invalid" (0 of 5 alone).

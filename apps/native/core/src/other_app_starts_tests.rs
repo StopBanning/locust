@@ -138,4 +138,36 @@ fn a_folder_that_stays_quiet_is_looked_at_less_often_until_it_changes() {
     }, || found_at.set(Some(looks.get())), || found_at.get().is_some());
     assert_eq!(found_at.get(), Some(QUIET_LOOKS + 5));
     std::fs::remove_dir_all(dir).unwrap();
+
+    // Verify watch_loop actually slows down after QUIET_LOOKS and speeds back up once a change lands.
+    let dir2 = std::env::temp_dir().join(format!("locust-quiet-pace-{}-{:?}", std::process::id(), std::thread::current().id()));
+    std::fs::create_dir_all(&dir2).unwrap();
+    let mut seen2 = Seen::default();
+    seen2.look(Some(dir2.clone()));
+    let looks2 = std::cell::Cell::new(0u32);
+    let t_slow_start = std::cell::Cell::new(None);
+    let t_slow_end = std::cell::Cell::new(None);
+    let every = Duration::from_millis(25);
+    // The shortest pause after the change: a busy computer makes pauses longer, never shorter.
+    let (last_look, fastest) = (std::cell::Cell::new(None::<std::time::Instant>), std::cell::Cell::new(Duration::MAX));
+    watch_loop(seen2, every, || {
+        let n = looks2.get() + 1;
+        looks2.set(n);
+        if n == QUIET_LOOKS {
+            t_slow_start.set(Some(std::time::Instant::now()));
+        } else if n == QUIET_LOOKS + 10 {
+            t_slow_end.set(Some(std::time::Instant::now()));
+            std::fs::write(dir2.join("new.jsonl"), "{}\n").unwrap();
+        }
+        let now = std::time::Instant::now();
+        if n > QUIET_LOOKS + 11 && let Some(last) = last_look.get() {
+            fastest.set(fastest.get().min(now.duration_since(last)));
+        }
+        last_look.set(Some(now));
+        Some(dir2.clone())
+    }, || {}, || looks2.get() >= QUIET_LOOKS + 20);
+    let slow_span = t_slow_end.get().unwrap().duration_since(t_slow_start.get().unwrap());
+    assert!(slow_span >= every * 28, "expected quiet backoff, got {slow_span:?}");
+    assert!(fastest.get() < every * 4, "expected speedup after change: the shortest pause was {:?}", fastest.get());
+    std::fs::remove_dir_all(dir2).unwrap();
 }

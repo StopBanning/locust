@@ -57,6 +57,8 @@ fn a_listed_conversation_is_read_whole_only_when_it_is_opened() {
     let (_t, dir) = ledgers();
     let opened = read_transcript(dir.join("mission_research.jsonl"));
     assert_eq!(opened.metadata.as_ref().map(|m| m.mission_id.as_str()), Some("mission_research"));
+    assert_eq!(opened.run_end(), Some(RunEnd::Completed));
+    assert_eq!(opened.events_in_view().count(), 1);
 }
 
 // case: still finds an ancestor that is off the end of even the long list

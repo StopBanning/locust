@@ -65,4 +65,23 @@ fn draws_cards_inside_their_frames() {
         at(t);
     }
     assert!(at("User")[1] < at("Web")[1], "the person comes first");
+    let fills: Vec<_> = s.ops.iter().filter_map(|op| match op {
+        crate::canvas::Op::Fill(p, _) => Some(p),
+        _ => None,
+    }).collect();
+    let contains = |points: &[[f32; 2]], [x, y]: [f32; 2]| {
+        points.iter().any(|p| p[0] < x) && points.iter().any(|p| p[0] > x)
+            && points.iter().any(|p| p[1] < y) && points.iter().any(|p| p[1] > y)
+    };
+    assert!(contains(fills[0], at("Web")) && !contains(fills[0], at("User")), "only Web is inside Shop");
+    assert!(fills[1..].iter().any(|p| contains(p, at("Web"))), "Web has a card");
+    assert!(fills[1..].iter().any(|p| contains(p, at("User"))), "User has a card");
+}
+
+#[test]
+fn a_boundary_may_open_on_the_next_line() {
+    let d = c4("C4Context\nBoundary(a, \"A\")\n{\nBoundary(b, \"B\") {\nSystem(s, \"S\")\n}\nSystem(t, \"T\")\n}\nSystem(u, \"U\")");
+    let inside: Vec<_> = d.elements.iter().map(|e| e.boundary).collect();
+    assert_eq!(inside, [Some(1), Some(0), None]);
+    assert_eq!(d.boundaries[1].parent, Some(0));
 }

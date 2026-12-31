@@ -428,3 +428,113 @@ fn a_burst_whose_engine_call_never_returns_fails_instead_of_holding_the_suite() 
     let words = said.expect_err("a call that never returned was taken as an outcome");
     assert!(words.contains("hung inside a call into the engine"), "{words}");
 }
+
+// ---- a stop keeps what was queued (round 49) -------------------------------------------------------------------
+
+/// Records an agent may send before its first numbered one that share the queue with them (its session, its message,
+/// a step's start): OpenCode 1's server sends three.
+const OPENING: usize = 8;
+
+/// A run stopped at the bound keeps what Electron's queue held when it overflowed. `lose()` ends the queue, and its
+/// reader still yields every record queued before the end (codex-app-server-run.ts `NotificationQueue`: `next()` takes
+/// from `queued` before it looks at `ended`), so the mission writes them down before it reads the run's end. A stop
+/// therefore keeps at least the bound, less the agent's opening records: never none.
+fn kept_the_queue(who: &str, bound: usize, o: &Outcome, line: String) -> Result<String, String> {
+    if o.end == "run.failed" && o.seen.len() + OPENING < bound {
+        return Err(format!(
+            "{who}: the stop dropped what was queued before it ({} records kept, Electron keeps the {bound} it queued): {line}",
+            o.seen.len()
+        ));
+    }
+    Ok(line)
+}
+
+/// An ACP burst that also checks its stop kept the queue; with `thoughts`, every other chunk is the agent's thinking.
+fn acp_kept(n: usize, reader: Reader, thoughts: bool) -> Result<String, String> {
+    bounded(move || {
+        let t = Temp::new("burst-acp-kept");
+        let mut c = Command::new("python3");
+        c.arg(fixture("soak-acp-burst.py"))
+            .env("SOAK_RECORDS", n.to_string())
+            .env("SOAK_THOUGHTS", if thoughts { "1" } else { "0" })
+            .current_dir(t.0.join("work"));
+        let mut rt = Acp::spawn(&mut c).unwrap();
+        let o = drive(&mut rt, &turn(&t.0.join("work"), "acp"), reader);
+        let line = judge("acp (acp.rs)", reader, n, BOUND_ACP, true, ELECTRON_ACP, &o)?;
+        kept_the_queue("acp (acp.rs)", BOUND_ACP, &o, line)
+    })
+}
+
+/// An OpenCode 1 serve burst that also checks its stop kept the queue.
+fn opencode_kept(n: usize, reader: Reader) -> Result<String, String> {
+    bounded(move || {
+        let t = Temp::new("burst-opencode-kept");
+        let exe = t.0.join("opencode");
+        fs::copy(fixture("soak-opencode-serve-burst.py"), &exe).unwrap();
+        fs::set_permissions(&exe, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let store = t.store();
+        let folder = t.0.join("work");
+        let mut c = crate::runtime::opencode::command_for_version(exe, "1.18.27", &folder, Mode::Ask, &store, false).unwrap();
+        c.env("SOAK_RECORDS", n.to_string());
+        let mut rt = OpenCode::spawn(&mut c).unwrap();
+        let o = drive(&mut rt, &turn(&folder, "opencode"), reader);
+        let who = "opencode serve (opencode_serve.rs)";
+        let line = judge(who, reader, n, BOUND_OPENCODE, true, ELECTRON_OPENCODE, &o)?;
+        kept_the_queue(who, BOUND_OPENCODE, &o, line)
+    })
+}
+
+/// Held past its bound, the ACP reader's queue fills with 20,000 records and the next one stops the run. Those 20,000
+/// are the turn's answer so far: kept, then the stop said (it kept none).
+#[test]
+fn a_held_acp_burst_stopped_at_its_bound_keeps_what_was_queued() {
+    acp_kept(N, Reader::Held, false).unwrap();
+}
+
+/// The same with the agent thinking between its words: the thoughts queued before the stop are kept as its thinking.
+#[test]
+fn a_held_acp_burst_of_thoughts_and_words_keeps_both_up_to_the_stop() {
+    acp_kept(N, Reader::Held, true).unwrap();
+}
+
+/// Held past its bound, OpenCode's event queue fills with 20,000 events and the next one stops the run: the text they
+/// carry is kept, then the stop said (it kept none).
+#[test]
+fn a_held_opencode_serve_burst_stopped_at_its_bound_keeps_what_was_queued() {
+    opencode_kept(N, Reader::Held).unwrap();
+}
+
+/// A reply far longer than the 262,144 UTF-16 units the driver held of a growing part (50,000 records, about 340,000
+/// units), read as it comes: every piece is passed on, in order. Electron's driver holds the whole text and passes on
+/// what is new each time (opencode-serve-run.ts `held.text += delta`, `sendPartial`), so nothing in its middle is lost.
+#[test]
+fn a_slow_read_opencode_serve_reply_longer_than_a_held_part_keeps_every_piece() {
+    opencode_kept(N, Reader::Slow).unwrap();
+}
+
+/// The long form's every way, for ACP and OpenCode 1's server, once, in the ordinary suite (a few seconds: the runs go
+/// side by side): held and slow, past the bound and under it, ACP with and without its thinking. Each keeps a whole
+/// prefix; each stop keeps what was queued and says Electron's sentence; each run under the bound keeps every record.
+#[test]
+fn acp_and_opencode_serve_bursts_every_way_keep_a_whole_prefix() {
+    let mut runs: Vec<(String, std::thread::JoinHandle<Result<String, String>>)> = Vec::new();
+    for reader in [Reader::Held, Reader::Slow] {
+        for n in [N, BOUND_ACP / 2] {
+            for thoughts in [false, true] {
+                runs.push((format!("acp {reader:?} n={n} thoughts={thoughts}"), std::thread::spawn(move || acp_kept(n, reader, thoughts))));
+            }
+        }
+        for n in [N, BOUND_OPENCODE / 2] {
+            runs.push((format!("opencode {reader:?} n={n}"), std::thread::spawn(move || opencode_kept(n, reader))));
+        }
+    }
+    let faults: Vec<String> = runs
+        .into_iter()
+        .filter_map(|(what, run)| match run.join() {
+            Ok(Ok(_)) => None,
+            Ok(Err(fault)) => Some(fault),
+            Err(_) => Some(format!("{what}: panicked")),
+        })
+        .collect();
+    assert!(faults.is_empty(), "{faults:#?}");
+}

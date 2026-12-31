@@ -4,7 +4,10 @@
 //! Rust has `connectors_off::free_start_model` and `free_models_best_first`; it has no `nextFreeModel`,
 //! `downFreeModels`, `retiredFreeModels` or Compare's `defaultComparePicks`, so where a case
 //! feeds one of those into `freeStartModel`, the set or list it gives is written in (each test says so).
-use crate::connectors_off::{FREE_MODELS_BEST_FIRST, RunSeen, free_models_best_first, free_models_that_answered, free_start_model};
+use crate::connectors_off::{
+    FREE_MODELS_BEST_FIRST, RetiredMission, RunSeen, free_models_best_first, free_models_that_answered,
+    free_start_model, retired_free_models,
+};
 use crate::engine::Model;
 use std::collections::HashSet;
 
@@ -123,21 +126,35 @@ fn never_a_model_of_the_persons_own_even_one_named_free() {
 
 // a-retired-free-model-is-not-offered.test.ts
 const RETIRED_CATALOG: [&str; 4] = ["opencode/exo-free", "opencode/ling-3.0-flash-fin-free", "opencode/glm-5.3-flash-free", "opencode/zz-later-free"];
-fn shown_without(retired: &[&str]) -> Vec<Model> {
-    models(&RETIRED_CATALOG.into_iter().filter(|id| !retired.contains(id)).collect::<Vec<_>>())
+fn shown_without(retired: &HashSet<String>) -> Vec<Model> {
+    models(&RETIRED_CATALOG.into_iter().filter(|id| !retired.contains(*id)).collect::<Vec<_>>())
 }
 
-/// `retiredFreeModels([])` is Electron's known list (exo-free, fledge-alpha-free), written in.
+/// `retired_free_models(&[])` starts with the known retired models (`exo-free`, `fledge-alpha-free`).
 #[test]
 fn with_exo_free_left_out_a_new_person_starts_on_a_free_model_that_can_answer() {
-    let shown = shown_without(&["opencode/exo-free", "opencode/fledge-alpha-free"]);
+    let retired = retired_free_models(&[]);
+    assert!(retired.contains("opencode/exo-free"), "expected exo-free in {retired:?}");
+    let shown = shown_without(&retired);
     assert!(!shown.iter().any(|m| m.id == "opencode/exo-free"));
     assert_eq!(start(&shown, &[], &[]).as_deref(), Some("opencode/glm-5.3-flash-free"));
 }
 
-/// The retired set is what `retiredFreeModels` gives once Ling's run ended "has been deprecated", written in.
+/// `retired_free_models` adds a model whose latest run ended "has been deprecated".
 #[test]
 fn with_a_deprecated_model_left_out_it_starts_on_the_steadiest_left() {
-    let shown = shown_without(&["opencode/exo-free", "opencode/fledge-alpha-free", "opencode/ling-3.0-flash-fin-free"]);
+    let retired = retired_free_models(&[RetiredMission {
+        runtime: "opencode",
+        model: "opencode/ling-3.0-flash-fin-free",
+        phase: "failed",
+        last_updated_at: "2026-06-01T10:00:00Z",
+        failed_message: Some("Model opencode/ling-3.0-flash-fin-free has been deprecated"),
+    }]);
+    assert!(
+        retired.contains("opencode/ling-3.0-flash-fin-free"),
+        "expected deprecated ling model in {retired:?}"
+    );
+    let shown = shown_without(&retired);
+    assert!(!shown.iter().any(|m| m.id == "opencode/ling-3.0-flash-fin-free"));
     assert_eq!(start(&shown, &[], &[]).as_deref(), Some("opencode/glm-5.3-flash-free"));
 }

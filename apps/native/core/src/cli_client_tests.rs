@@ -417,6 +417,9 @@ fn cancels_an_uncertain_turn_when_reading_its_reply_fails() {
     let failed = app.client.prompt(&session(), "Start", None, &mut nothing, None, Duration::from_millis(250)).unwrap_err();
     assert!(failed.0.contains("unreadable"), "{failed}");
     assert_eq!(app.names(), ["cli/prompt", "cli/poll", "cli/cancel"]);
+    let calls = app.requests();
+    let request_id = calls[0].1["requestId"].as_str().expect("the prompt has a request id");
+    assert_eq!(calls[2].1["requestId"].as_str(), Some(request_id));
 }
 
 // case: does not silently duplicate text that an agent rewrote

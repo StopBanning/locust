@@ -344,6 +344,7 @@ pub(crate) fn origin_from(v: &Value) -> Result<Origin, String> {
         rewind,
         allow_cut_off: v["allowCutOff"] == true,
         cloud_queue: false,
+        codex_cloud: false,
         cloud_after: None,
         picked_files: Vec::new(),
         as_runtime_command: v["asRuntimeCommand"] == true,
@@ -522,10 +523,13 @@ fn attach_cloud_revision(reads: &mut Value, revision: Option<u64>) {
     if let Some(revision) = revision { reads["cloud_revision"] = json!(revision); }
 }
 
+const CODEX_CLOUD_SEND: &str = "codex-cloud-send";
+
 fn answer(engine: &dyn EngineApi, request: &Value) -> Value {
     let result: Result<Value, String> = (|| match request["op"].as_str().unwrap_or("") {
-        "send" | "compare-send" => {
-            let origin=origin_from(&request["origin"])?;
+        "send" | "compare-send" | CODEX_CLOUD_SEND => {
+            let mut origin=origin_from(&request["origin"])?;
+            origin.codex_cloud = request["op"] == CODEX_CLOUD_SEND;
             if request["op"]=="compare-send" && !origin.window_send_id.as_deref().is_some_and(crate::compare::comparison_marker){
                 return Err(crate::compare::UNKNOWN_COMPARISON.into());
             }
@@ -1744,7 +1748,8 @@ impl EngineApi for Client {
     fn send(&self, job: Send, origin: Origin) -> Result<Started, String> {
         // An older owner must refuse by operation name, not ignore the
         // new admission marker and launch an unguarded comparison.
-        let op=if origin.window_send_id.as_deref().is_some_and(crate::compare::comparison_marker){"compare-send"}else{"send"};
+        // An older owner must also refuse a cloud task by name, never run it here.
+        let op=if origin.codex_cloud {CODEX_CLOUD_SEND} else if origin.window_send_id.as_deref().is_some_and(crate::compare::comparison_marker){"compare-send"}else{"send"};
         let v = self.changing(self.call(json!({"op":op, "job": send_json(&job), "origin": origin_json(&origin)})))?;
         Ok(Started { conversation_id: needed(&v, "conversationId")?, mode: text(&v, "mode").unwrap_or_default(), turn: text(&v, "missionId") })
     }

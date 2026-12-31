@@ -216,10 +216,12 @@ impl CascadeApi for FakeCascade {
     }
     fn answer_question(
         &self,
-        _conversation_id: &str,
-        _pending: &AntigravityPendingQuestion,
+        conversation_id: &str,
+        pending: &AntigravityPendingQuestion,
         responses: &[AntigravityQuestionResponse],
     ) -> Result<(), String> {
+        assert_eq!(conversation_id, CONVERSATION);
+        assert_eq!((pending.trajectory_id.as_str(), pending.step_index), (TRAJECTORY, 8));
         if let Some(ref err) = self.refuse_answer {
             return Err(err.clone());
         }

@@ -79,6 +79,26 @@ pub fn memories(store: &Store) -> Result<Value, String> {
 fn memories_locked(store: &Store) -> Result<Value, String> {
     memories_from(store, true)
 }
+/// Save the memories under their gate, keeping every saved row this version does not read as a memory (dropped by
+/// `parsed_memories`, so never shown or changed here): a write never leaves the file with less than it held. Clearing
+/// every memory is the one write that takes them too, and it saves with `save_json` itself.
+fn save_memories(store: &Store, file: &Value) -> Result<(), String> {
+    let empty = json!({"schemaVersion":1,"memories":[]});
+    let before = store.seeded_json_locked("memories.json", empty).map_err(|_| MEMORY_UNREADABLE)?;
+    let shown = parsed_memories(before.clone())?;
+    let mut file = file.clone();
+    let rows = file["memories"].as_array_mut().ok_or(MEMORY_UNREADABLE)?;
+    for row in before["memories"].as_array().into_iter().flatten() {
+        let read = shown["memories"].as_array().is_some_and(|all| all.iter().any(|m| m == row));
+        let id = row.get("memoryId");
+        let again = id.is_some_and(|id| rows.iter().chain(shown["memories"].as_array().into_iter().flatten()).any(|m| m.get("memoryId") == Some(id)));
+        if !read && !again {
+            rows.push(row.clone());
+        }
+    }
+    store.save_json("memories.json", &file)
+}
+
 fn memories_from(store: &Store, locked: bool) -> Result<Value, String> {
     let empty = json!({"schemaVersion":1,"memories":[]});
     let file = if locked { store.seeded_json_locked("memories.json", empty) } else { store.seeded_json("memories.json", empty) }
@@ -190,7 +210,7 @@ pub fn remove_memory(store: &Store, id: &str, by: &Value) -> Result<(), String> 
     let _lock = crate::shared_write::lock(store, "memories.json")?;
     let mut file = memories_locked(store)?;
     remove_from(&mut file, id, by)?;
-    store.save_json("memories.json", &file)
+    save_memories(store, &file)
 }
 
 fn remove_from(file: &mut Value, id: &str, by: &Value) -> Result<(), String> {
@@ -1861,7 +1881,7 @@ pub fn add_memory_in(
                 if let Some(mission) = mission {
                     waiting["missionId"] = json!(mission);
                 }
-                return store.save_json("memories.json", &file).map(|_| Added::ProposedChange);
+                return save_memories(store, &file).map(|_| Added::ProposedChange);
             }
             at = Some(held);
         } else {
@@ -1877,7 +1897,7 @@ pub fn add_memory_in(
             if let Some(mission) = mission {
                 row["missionId"] = json!(mission);
             }
-            return store.save_json("memories.json", &file).map(|_| Added::Rewritten);
+            return save_memories(store, &file).map(|_| Added::Rewritten);
         }
     } else if rows.iter().any(|r| here(r) && key(r["text"].as_str().unwrap_or("")) == key(&text)) {
         return Ok(Added::Nothing);
@@ -1904,7 +1924,7 @@ pub fn add_memory_in(
         (false, false) => Added::Proposed,
     };
     rows.push(row);
-    store.save_json("memories.json", &file).map(|_| added)
+    save_memories(store, &file).map(|_| added)
 }
 pub fn change_memory(
     store: &Store,
@@ -1967,7 +1987,7 @@ fn change_memory_value(
                 if let Some(basis) = proposal["basis"].as_str()
                     && (sources.len() != ids.len() || fingerprint(&sources) != basis)
                 {
-                    store.save_json("memories.json", &file)?;
+                    save_memories(store, &file)?;
                     return Err("What this suggestion would change has changed since it was made, so it was dropped. Everything is as it was.".into());
                 }
                 let mut gone = Vec::new();
@@ -2029,7 +2049,7 @@ fn change_memory_value(
             _ => return Err("That change could not be read.".into()),
         }
     }
-    store.save_json("memories.json", &file)
+    save_memories(store, &file)
 }
 /// Electron `protocolTags.defangProtocolBlocks`: only protocol tag openers, not every `<`.
 #[cfg(test)]
@@ -2840,7 +2860,7 @@ pub fn note_briefed(store: &Store, ids: &[String]) -> Result<(), String> {
     if file.get("briefTrackingSince").and_then(Value::as_str).is_none() {
         file["briefTrackingSince"] = json!(now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
     }
-    store.save_json("memories.json", &file)
+    save_memories(store, &file)
 }
 
 /// After a run's brief: note what it was given -- exactly what the section pasted, the same choice made by the same
@@ -3312,7 +3332,7 @@ pub fn record_reply_changes(
                         }
                     }
                     rows.push(proposal);
-                    store.save_json("memories.json", &file)?;
+                    save_memories(store, &file)?;
                 }
             } else {
                 remove_memory(store, target["memoryId"].as_str().unwrap_or(""), &by)?;
@@ -3521,7 +3541,7 @@ pub fn propose_tidy_from(
         }
     }
     if proposed > 0 {
-        store.save_json("memories.json", &file)?;
+        save_memories(store, &file)?;
     }
     Ok((proposed, refused))
 }
@@ -4663,6 +4683,21 @@ mod tests {
             .to_owned();
         let prompted = brief(&store, &id, &dir.0, "What is the secret word for this project?").unwrap();
         assert!(prompted.contains("PELICAN"), "{prompted}");
+    }
+    /// An edit saves what the person changed in it, and only that: a field another window changed since the editor
+    /// opened keeps that window's value.
+    #[test]
+    fn an_edit_keeps_what_another_window_changed_since_it_was_opened() {
+        let (_temp, store) = fixture();
+        let id = save_teammate_id(&store, person("Wren")).unwrap();
+        let opened = team(&store).unwrap()["teammates"][0].clone();
+        change_teammate(&store, &id, "gone", |row| row["instructions"] = json!("Read the tests first.")).unwrap();
+        let mut entry = opened.clone();
+        entry["name"] = json!("Wren Two");
+        save_teammate_edit(&store, &opened, &entry).unwrap();
+        let saved = team(&store).unwrap()["teammates"][0].clone();
+        assert_eq!(saved["name"], "Wren Two");
+        assert_eq!(saved["instructions"], "Read the tests first.", "the other window's change stays");
     }
 }
 

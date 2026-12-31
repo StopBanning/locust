@@ -27,6 +27,7 @@ put_back() {
 trap put_back EXIT
 
 STATUS=0
+cargo test -p procwatch --no-fail-fast || STATUS=1
 cargo test -p rune-motion --no-fail-fast -- ${SKIP[@]+"${SKIP[@]}"} || STATUS=1
 
 TESTS=()
@@ -50,5 +51,6 @@ TESTS=()
 for file in crates/rune-kit/tests/*.rs; do
   grep -q 'rune_ref\|rune_theme_opencode\|themes/' "$file" || TESTS+=(--test "$(basename "$file" .rs)")
 done
+cargo test -p rune-mermaid --no-fail-fast || STATUS=1
 cargo test -p rune-kit --features markdown,mermaid,test-mermaid-cache --no-fail-fast "${TESTS[@]}" || STATUS=1
 exit $STATUS

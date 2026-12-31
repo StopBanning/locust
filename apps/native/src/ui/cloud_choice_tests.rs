@@ -1233,3 +1233,235 @@ fn job215_a_an_older_uncertain_packet_cannot_be_put_in_a_different_unnamed_row_w
     assert_eq!(f.rt.state.draft.text, "First unnamed packet");
     assert_eq!(f.calls.load(Ordering::SeqCst), 1);
 }
+
+/// Cloud with a Codex model is a send like any other. From a conversation that works here, even one at work, the task
+/// starts its own; in one that is in Codex Cloud it goes on there. Refused, the words and the choice come back.
+#[test]
+fn a_codex_cloud_task_opens_as_a_conversation() {
+    use std::time::{Duration, Instant};
+    for (in_the_cloud, goes_to) in [(false, None), (true, Some("older".to_owned()))] {
+        let (_world, mut rt) = window("codex", false, false, Some("tip"));
+        let sent = Arc::new(std::sync::Mutex::new(Vec::<(Option<String>, String)>::new()));
+        let heard = sent.clone();
+        rt.update(|s, tx| {
+            s.engine = Some(crate::Kind::Native);
+            let pane = s.ledger.as_mut().unwrap();
+            pane.snapshot.turn_metas[0].codex_cloud = in_the_cloud;
+            pane.snapshot.running = !in_the_cloud;
+            // As the window has it while a turn on screen works.
+            s.flight = (!in_the_cloud).then(|| crate::Flight {
+                teammate_id: "codec".into(), conversation_id: Some("older".into()), header: None, after_tip: None, message: None,
+            });
+            s.test_send = Some(Arc::new(move |conversation, words| {
+                heard.lock().unwrap().push((conversation, words));
+                Err("Not now".to_owned())
+            }));
+            s.cloud.codex.on = true;
+            s.draft.replace_text("Look at it");
+            crate::submit_composer(s, tx, false);
+        });
+        let end = Instant::now() + Duration::from_secs(20);
+        while sent.lock().unwrap().is_empty() || rt.state.sending.is_pending() || rt.state.draft.text.is_empty() {
+            assert!(Instant::now() < end, "sent {:?}, note {:?}", sent.lock().unwrap(), rt.state.composer_note);
+            rt.update_if(|s, tx| crate::poll(s, 0.0, tx));
+            rt.frame(0.02);
+        }
+        assert_eq!(*sent.lock().unwrap(), [(goes_to, "Look at it".to_owned())], "in the cloud already: {in_the_cloud}");
+        assert_eq!(rt.state.draft.text, "Look at it");
+        assert!(rt.state.cloud.codex.on, "the next press is still for the cloud");
+    }
+}
+
+/// An edit left open with Cloud on: the new cloud chat is no edit, so the files of the conversation it leaves are not put
+/// back to how they were before that message.
+#[test]
+fn a_new_cloud_chat_is_no_edit_of_the_conversation_on_screen() {
+    for on in [true, false] {
+        let (_world, mut rt) = window("codex", false, false, Some("tip"));
+        rt.update(|s, tx| {
+            s.engine = Some(crate::Kind::Native);
+            crate::composer_wiring::sync_draft_key(s);
+            s.edit.editing = Some(crate::edit_message::Editing {
+                conversation: "older".into(), tip: "tip".into(), turn: "tip".into(), before: None, set_aside: vec!["tip".into()],
+                folder: None, offer: None, put_back: true, key: crate::composer_wiring::conversation_draft_key(s), kept: ("A draft of my own".into(), Vec::new()),
+            });
+            s.cloud.codex.on = on;
+            s.draft.replace_text("Look at it");
+            assert_eq!(crate::cloud_tasks::starts_its_own_chat(s), on);
+            assert_eq!(crate::edit_message::for_send(s).is_some(), !on, "Cloud on: {on}");
+            crate::submit_composer(s, tx, false);
+            assert!(s.sending.is_pending(), "{:?}", s.composer_note);
+            assert_eq!(s.edit.editing.is_some(), !on, "the edit is let go with the conversation it was in");
+            assert_eq!(s.draft_return_note, None, "its words went, so none are said to be waiting");
+            // What was being written there before the edit is not sent along, and waits in its own box.
+            assert_eq!(s.flight.as_ref().unwrap().message.as_deref(), Some("Look at it"));
+            if on {
+                let left = crate::composer::draft_key(Some("older"), "codec");
+                assert_eq!(s.drafts.current().as_deref(), Some(left.as_str()));
+                crate::composer_wiring::sync_draft_key(s);
+                assert_eq!((s.drafts.get(&left), s.draft.text.as_str()), (Some("A draft of my own"), ""));
+            }
+        });
+    }
+}
+
+/// Cloud is picked for the box it was picked in. Another conversation of the same teammate once took it along, and a
+/// follow-up meant for this computer went off as a new cloud task.
+#[test]
+fn cloud_picked_in_one_conversation_is_not_on_in_the_next() {
+    let (_world, mut rt) = window("codex", false, false, Some("tip"));
+    rt.update(|s, _| {
+        s.engine = Some(crate::Kind::Native);
+        crate::cloud_tasks::choose(s, true);
+        crate::cloud_tasks::poll(s, 0.0);
+        assert!(s.cloud.codex.on, "it stays on where it was picked");
+        s.conversations.get_mut("codec").unwrap().conversation_id = Some("another".into());
+        s.ledger.as_mut().unwrap().conversation.conversation_id = Some("another".into());
+        crate::cloud_tasks::poll(s, 0.0);
+        assert!(!s.cloud.codex.on);
+    });
+}
+
+/// In Codex Cloud no mode of Locust's reaches the task: the chip says where the chat works, and no road picks a mode.
+#[test]
+fn a_chat_in_codex_cloud_says_so_and_offers_no_mode() {
+    let chip = |rt: &Runtime<State>| row(rt, "mode-chip").label.unwrap();
+    let (_world, mut rt) = window("codex", false, false, Some("tip"));
+    rt.update(|s, _| s.engine = Some(crate::Kind::Native));
+    settle(&mut rt);
+    let here = chip(&rt);
+    assert_ne!(here, "Mode: Codex Cloud");
+    // Cloud picked for a new task, and then a conversation that works there already.
+    for in_the_cloud in [false, true] {
+        rt.update(|s, _| {
+            s.cloud.codex.on = !in_the_cloud;
+            s.ledger.as_mut().unwrap().snapshot.turn_metas[0].codex_cloud = in_the_cloud;
+        });
+        settle(&mut rt);
+        assert_eq!(chip(&rt), "Mode: Codex Cloud");
+        assert!(!row(&rt, "mode-chip").focusable);
+        press(&mut rt, "mode-chip");
+        assert!(!rt.state.mode_menu, "nothing to pick");
+        let before = rt.state.composer_mode.clone();
+        rt.update(|s, _| crate::composer_wiring::cycle_mode(s));
+        assert_eq!(rt.state.composer_mode, before, "Shift+Tab changes no mode there");
+        let plan = crate::composer::SlashCommand { name: "plan".into(), detail: String::new(),
+            action: crate::composer::SlashAction::Mode("plan"), group: None, hint: None, weighted: false };
+        rt.update(|s, _| crate::composer_wiring::run_slash_command(s, &plan));
+        assert_eq!(rt.state.composer_mode, before);
+        assert_eq!(rt.state.composer_note.as_deref(), Some(crate::cloud_tasks::NO_MODE_HERE));
+    }
+    // The conversation is left behind on Home: what is sent from there is a task of its own.
+    rt.update(|s, _| s.cloud.codex.on = true);
+    assert!(!crate::cloud_tasks::starts_its_own_chat(&rt.state));
+    rt.update(|s, _| crate::pages::show(s, crate::pages::Page::Home));
+    assert!(crate::cloud_tasks::starts_its_own_chat(&rt.state), "never sent on in the conversation behind Home");
+    rt.update(|s, _| { crate::pages::show(s, crate::pages::Page::Conversation); s.cloud.codex.on = false; });
+    // A conversation that works here has its mode back.
+    rt.update(|s, _| s.ledger.as_mut().unwrap().snapshot.turn_metas[0].codex_cloud = false);
+    settle(&mut rt);
+    assert_eq!(chip(&rt), here);
+}
+
+/// Home has a model of its own. A conversation left behind it, or a teammate picked last, once decided for it: with a Codex
+/// model on the chip, Cloud said "pick one of their models first".
+#[test]
+fn cloud_on_home_follows_the_model_on_homes_own_chip() {
+    for (beside, picked) in [("claude", "codex"), ("codex", "claude"), ("opencode", "codex")] {
+        let (_world, mut rt) = window(beside, false, false, Some("tip"));
+        rt.update(|s, _| {
+            s.engine = Some(crate::Kind::Native);
+            // A conversation nobody in the team owns leaves nobody picked.
+            s.selected = usize::MAX;
+            crate::pages::show(s, crate::pages::Page::Home);
+            let id = crate::composer_target(s).unwrap().teammate.id.clone();
+            crate::pick_composer_model(s, &id, crate::TurnPick { runtime: Some(picked.into()), model: "synthetic".into(), effort: None, account: None });
+        });
+        assert_eq!(crate::cloud_tasks::codex_picked(&rt.state), picked == "codex", "{beside} behind, {picked} picked");
+        assert_eq!(crate::claude_cloud_panel::claude_picked(&rt.state), picked == "claude", "{beside} behind, {picked} picked");
+        if picked != "codex" { continue; }
+        rt.update(|s, _| s.compare.mode_menu = true);
+        settle(&mut rt);
+        press(&mut rt, "compare-mode-cloud");
+        assert!(rt.state.cloud.codex.on, "{beside} behind");
+        assert_eq!(rt.state.composer_note, None);
+        rt.update(|s, _| { crate::cloud_tasks::poll(s, 0.0); });
+        assert!(rt.state.cloud.codex.on, "it stays on for what is sent next");
+        assert!(!rt.state.cloud.open, "a task that is a chat is followed in the chat, with no list opened beside it");
+    }
+}
+
+/// Codex Cloud keeps a chat's model: another Codex model picked there says why not, and the chip never names it. Another
+/// agent can be picked, which hands the chat to this computer.
+#[test]
+fn a_chat_in_codex_cloud_keeps_its_model() {
+    let (_world, mut rt) = window("codex", false, false, Some("tip"));
+    let on_the_chip = |rt: &Runtime<State>| {
+        let target = crate::composer_target(&rt.state).unwrap();
+        let (runtime, model, ..) = crate::thread_view::route_on_the_chip(&rt.state, &target);
+        (runtime, model)
+    };
+    let route = |runtime: &str, model: &str| (runtime.to_owned(), model.to_owned());
+    let pick = |rt: &mut Runtime<State>, runtime: &str, model: &str| {
+        let pick = crate::TurnPick { runtime: Some(runtime.into()), model: model.into(), effort: None, account: None };
+        rt.update(|s, _| {
+            s.composer_note = None;
+            let id = crate::composer_target(s).unwrap().teammate.id.clone();
+            crate::pick_composer_model(s, &id, pick);
+        });
+    };
+    rt.update(|s, _| {
+        s.engine = Some(crate::Kind::Native);
+        let meta = &mut s.ledger.as_mut().unwrap().snapshot.turn_metas[0];
+        (meta.codex_cloud, meta.model) = (true, "began-with".into());
+    });
+    pick(&mut rt, "codex", "another");
+    assert_eq!(on_the_chip(&rt), route("codex", "began-with"));
+    assert_eq!(rt.state.composer_note.as_deref(), Some(crate::cloud_tasks::NO_MODEL_HERE));
+    pick(&mut rt, "claude", "elsewhere");
+    assert_eq!(on_the_chip(&rt), route("claude", "elsewhere"), "a hand-off to this computer");
+    assert_eq!(rt.state.composer_note, None);
+    assert!(!crate::cloud_tasks::in_codex_cloud(&rt.state));
+    pick(&mut rt, "codex", "began-with");
+    assert_eq!(on_the_chip(&rt), route("codex", "began-with"), "and back");
+    assert_eq!(rt.state.composer_note, None);
+    // One picked in another conversation of the same teammate is not this chat's.
+    rt.update(|s, _| {
+        let id = s.teammates[0].id.clone();
+        s.picks.insert(id, crate::TurnPick { runtime: Some("codex".into()), model: "another".into(), effort: None, account: None });
+    });
+    assert_eq!(on_the_chip(&rt), route("codex", "began-with"));
+    rt.update(|s, _| s.ledger.as_mut().unwrap().snapshot.turn_metas[0].codex_cloud = false);
+    assert_eq!(on_the_chip(&rt), route("codex", "another"));
+}
+
+/// The engine notes a chat's task on its own: the sidebar's Cloud tasks once showed it only after a restart.
+#[test]
+fn the_sidebar_counts_a_cloud_chats_task_while_it_works() {
+    let (_world, mut rt) = window("codex", false, false, Some("tip"));
+    // The answer of a read has landed: only then does a poll have news again.
+    let read = |rt: &mut Runtime<State>| {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        rt.update(|s, _| assert!(crate::cloud_tasks::poll(s, 0.0), "the tasks are read"));
+        while !crate::cloud_tasks::poll(&mut rt.state, 0.0) {
+            assert!(std::time::Instant::now() < end, "the read did not land");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        crate::cloud_tasks::sidebar_count(&rt.state)
+    };
+    rt.update(|s, _| {
+        s.engine = Some(crate::Kind::Native);
+        let pane = s.ledger.as_mut().unwrap();
+        pane.snapshot.turn_metas[0].codex_cloud = true;
+        pane.snapshot.running = true;
+    });
+    assert_eq!(read(&mut rt), 0);
+    let folder = rt.state.teammates[0].folder.clone().unwrap();
+    let store = rt.state.data.clone().unwrap();
+    std::fs::write(locust_core::cloud_task_service::store_path_of(&store), serde_json::json!([{
+        "taskId": "6b000000-0000-83e9-b000-000000000001", "url": "", "runtime": "codex", "repo": "example/demo", "branch": "main",
+        "prompt": "Look at it", "folder": folder, "createdAt": "2026-12-30T00:00:00.000Z", "status": {"state": "pending"},
+    }]).to_string()).unwrap();
+    rt.update(|s, _| s.ledger.as_mut().unwrap().items.push(locust_core::ledger::Item::User("Look at it".into())));
+    assert_eq!(read(&mut rt), 1, "once the chat had news");
+}

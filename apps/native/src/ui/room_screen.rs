@@ -573,15 +573,18 @@ fn give_back(r: &mut RoomsState, sent: Option<&(String, Vec<String>)>, words: &s
     if let Some((room_id, asked)) = elsewhere {
         let left = r.left.entry(room_id.clone()).or_default();
         left.words = crate::composer::drafts::Drafts::restored_text(words, &left.words);
-        if left.ask_to.is_empty() {
-            left.ask_to = asked.clone();
-        }
+        ask_these_too(&mut left.ask_to, asked);
         return;
     }
     let both = crate::composer::drafts::Drafts::restored_text(words, &r.draft.text);
     r.draft.replace_text(&both);
-    if r.ask_to.is_empty() && let Some((_, asked)) = sent {
-        r.ask_to = asked.clone();
+    if let Some((_, asked)) = sent { ask_these_too(&mut r.ask_to, asked); }
+}
+
+/// The words of two posts are in one box now: whoever either of them asked is asked.
+fn ask_these_too(picked: &mut Vec<String>, asked: &[String]) {
+    for id in asked {
+        if !picked.contains(id) { picked.push(id.clone()); }
     }
 }
 
@@ -1233,7 +1236,9 @@ pub(super) fn submit_task(s: &mut State, request: RoomTaskRequest) {
     };
     if s.rooms.change_job.is_pending() {
         // Done as soon as that one is saved. An added task keeps its words in its field, to be pressed again.
-        if !matches!(request, RoomTaskRequest::Add { .. }) && !s.rooms.next_tasks.contains(&request) {
+        // The newest press is the last word: the same one asked before another is not left in its earlier place.
+        if !matches!(request, RoomTaskRequest::Add { .. }) {
+            s.rooms.next_tasks.retain(|waiting| *waiting != request);
             s.rooms.next_tasks.push_back(request);
         }
         return;

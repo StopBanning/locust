@@ -103,6 +103,27 @@ fn a_second_threshold_in_the_same_run_replaces_the_first_where_it_stood() {
     let said = limits(&t);
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(said[0].1.contains("90%"), "{said:?}");
+
+    let t_in_place = turn(vec![
+        event(11, "route.limit_detected", json!({"kind": "temporary-rate-limit", "message": "You've used 80% of your 7-day window"})),
+        event(12, "message.delta", json!({"itemId": "m1", "text": "Working on it.", "final": true})),
+        event(13, "route.limit_detected", json!({"kind": "temporary-rate-limit", "message": "You've used 90% of your 7-day window"})),
+    ]);
+    let limit_pos = t_in_place
+        .items
+        .iter()
+        .position(|i| matches!(i, Item::Limit { text, .. } if text.contains("90%")))
+        .expect("90% limit");
+    let msg_pos = t_in_place
+        .items
+        .iter()
+        .position(|i| matches!(i, Item::Assistant { text, .. } if text == "Working on it."))
+        .expect("intervening message");
+    assert!(
+        limit_pos < msg_pos,
+        "second threshold must replace the first in place, before the message: {:?}",
+        t_in_place.items
+    );
 }
 
 #[test]

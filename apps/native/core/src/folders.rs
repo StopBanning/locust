@@ -218,8 +218,49 @@ pub fn save(store: &Store, folders: &[KnownFolder]) -> Result<(), String> {
     save_locked(store, folders)
 }
 
+/// What a save says when the file holds folders this version cannot read. It is left as it is.
+pub const FOLDERS_NOT_READ: &str = "The list of folders was saved by another version or is damaged, so it was left as it is.";
+/// The fields a folder row is written with; any other a row holds is kept as it was.
+const FOLDER_FIELDS: [&str; 6] = ["id", "path", "name", "previousPath", "remote", "lastUsedAt"];
+
 fn save_locked(store: &Store, folders: &[KnownFolder]) -> Result<(), String> {
-    store.save_json(FOLDERS_FILE, &to_json(folders))
+    // The file as it stands, under the same gate: what this version does not read is kept, never written over.
+    let before = store.seeded_json_locked(FOLDERS_FILE, json!({"schemaVersion": 1, "folders": []}))?;
+    let rows = match (before.as_object(), before.get("folders")) {
+        (Some(_), None) => Vec::new(),
+        (Some(_), Some(Value::Array(rows))) => rows.clone(),
+        _ => return Err(FOLDERS_NOT_READ.into()),
+    };
+    if before.get("schemaVersion").is_some_and(|v| v.as_u64() != Some(1)) {
+        return Err(FOLDERS_NOT_READ.into());
+    }
+    let mut file = to_json(folders);
+    let readable = parse_folders(&json!({"folders": rows}));
+    let written = |id: &str| folders.iter().any(|f| f.id == id);
+    let out = file["folders"].as_array_mut().expect("to_json writes an array");
+    for row in out.iter_mut() {
+        let id = row["id"].as_str().unwrap_or_default().to_owned();
+        if let Some(old) = rows.iter().find(|r| r.get("id").and_then(Value::as_str) == Some(id.as_str())) {
+            for (key, value) in old.as_object().into_iter().flatten() {
+                if !FOLDER_FIELDS.contains(&key.as_str()) {
+                    row[key] = value.clone();
+                }
+            }
+        }
+    }
+    // A row this version could not read is kept, unless the folder it names was written again.
+    for row in &rows {
+        let id = row.get("id").and_then(Value::as_str);
+        if !readable.iter().any(|f| Some(f.id.as_str()) == id) && !id.is_some_and(written) {
+            out.push(row.clone());
+        }
+    }
+    for (key, value) in before.as_object().into_iter().flatten() {
+        if file.get(key).is_none() {
+            file[key] = value.clone();
+        }
+    }
+    store.save_json(FOLDERS_FILE, &file)
 }
 
 pub fn list(store: &Store) -> Result<Vec<KnownFolder>, String> {

@@ -396,7 +396,14 @@ mod tests {
 
     #[test]
     fn oklab_round_trips() {
-        for c in [Color::hex(0xff3b30), Color::hex(0x34c759), Color::hex(0x007aff), Color::WHITE] {
+        for c in [
+            Color::hex(0xff3b30),
+            Color::hex(0x34c759),
+            Color::hex(0x007aff),
+            Color::WHITE,
+            Color::hex(0xff3b30).with_alpha(0.35),
+            Color::TRANSPARENT,
+        ] {
             let back = Color::read_lanes(&lanes(&c)[..4]);
             for (x, y) in [(c.r, back.r), (c.g, back.g), (c.b, back.b), (c.a, back.a)] {
                 assert!((x - y).abs() < 1e-3, "{c:?} → {back:?}");
@@ -428,5 +435,8 @@ mod tests {
         // The anchor stays put.
         let (x, y) = (a * 10.0 + c * 10.0 + tx, b * 10.0 + d * 10.0 + ty);
         assert!((x - 10.0).abs() < 1e-4 && (y - 10.0).abs() < 1e-4);
+        // A non-anchor point rotates +90° around (10, 10): (20, 10) -> (10, 20).
+        let (px, py) = (a * 20.0 + c * 10.0 + tx, b * 20.0 + d * 10.0 + ty);
+        assert!((px - 10.0).abs() < 1e-4 && (py - 20.0).abs() < 1e-4, "({px}, {py})");
     }
 }

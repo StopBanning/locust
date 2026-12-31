@@ -38,10 +38,17 @@ def receive(message):
     if method == "thread/realtime/start":
         if case == "service-error":
             notify("error", message="realtime conversation requires API key auth")
+        elif case == "closed-on-start":
+            messages = [
+                {"jsonrpc": "2.0", "id": message["id"], "result": result},
+                {"jsonrpc": "2.0", "method": "thread/realtime/sdp", "params": {"threadId": "thread_1", "sdp": "v=0\r\nanswer"}},
+                {"jsonrpc": "2.0", "method": "thread/realtime/closed", "params": {"threadId": "thread_1", "reason": "transport"}},
+            ]
+            sys.stdout.write("".join(json.dumps(record) + "\n" for record in messages))
+            sys.stdout.flush()
+            return
         elif case != "hold-answer":
             notify("sdp", sdp="v=0\r\nanswer")
-            if case == "closed-on-start":
-                notify("closed", reason="transport")
     if method == "thread/realtime/stop" and case == "no-stop":
         return
     send(id=message["id"], result=result)

@@ -38,6 +38,8 @@ fn runs_across_until_it_would_not_fit() {
     let across = crate::scene("timeline\n2001 : a\n2002 : b\n2003 : c", &paint, None).unwrap();
     let ys: Vec<f32> = ["2001", "2002", "2003"].iter().map(|t| across.labels.iter().find(|l| l.text == *t).unwrap().at[1]).collect();
     assert!(ys.windows(2).all(|w| (w[0] - w[1]).abs() < 0.5), "one row: {ys:?}");
+    let xs = ["2001", "2002", "2003"].map(|t| across.labels.iter().find(|l| l.text == t).unwrap().at[0]);
+    assert!(xs.windows(2).all(|w| w[1] > w[0] + 100.0), "periods spread across the row: {xs:?}");
     let many = format!("timeline\n{}", (2000..2012).map(|y| format!("{y} : event")).collect::<Vec<_>>().join("\n"));
     let down = crate::scene(&many, &paint, None).unwrap();
     let y = |t: &str| down.labels.iter().find(|l| l.text == t).unwrap().at[1];

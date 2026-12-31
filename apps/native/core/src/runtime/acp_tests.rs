@@ -323,6 +323,9 @@ fn acp_reads_saved_command_and_model() {
     let c = command(&t.0, &t.0, Some("acp_test::picked")).unwrap();
     assert_eq!(c.get_program(), program.as_os_str());
     assert_eq!(c.get_args().collect::<Vec<_>>(), ["acp"]);
+    let envs: Vec<(&std::ffi::OsStr, Option<&std::ffi::OsStr>)> = c.get_envs().collect();
+    assert!(envs.contains(&(std::ffi::OsStr::new("LOCUST_NATIVE_ACP_MODEL_OPTION"), Some(std::ffi::OsStr::new("model")))), "{envs:?}");
+    assert!(envs.contains(&(std::ffi::OsStr::new("LOCUST_NATIVE_ACP_MODEL_VALUE"), Some(std::ffi::OsStr::new("picked")))), "{envs:?}");
     assert!(command(&t.0, &t.0, Some("acp_missing")).is_err());
 }
 #[test]

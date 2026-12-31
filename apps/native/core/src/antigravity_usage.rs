@@ -105,6 +105,7 @@ fn run_bounded_json(
     }
     let mut child = crate::runtime::process::spawn_when_free(&mut cmd).ok()?;
     let mut out = child.stdout.take()?;
+    let until = Instant::now() + limit;
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut buf = Vec::new();
@@ -113,6 +114,11 @@ fn run_bounded_json(
     });
     match rx.recv_timeout(limit) {
         Ok(bytes) => {
+            // It can say all it has to and stay: the time it has is for both.
+            if !crate::runtime::process::confirm_exit(&mut child, until.saturating_duration_since(Instant::now())) {
+                crate::runtime::process::kill_reap(&mut child);
+                return None;
+            }
             let status = child.wait().ok()?;
             if !status.success() || bytes.len() > MAX_OUTPUT {
                 return None;
@@ -615,5 +621,16 @@ mod tests {
             crate::invariants::lock(&late_called).as_deref(),
             Some("Gemini: weekly window 67% left")
         );
+    }
+
+    /// An `agy` that closes its output and never ends is ended when its time is up, not waited for.
+    #[cfg(unix)]
+    #[test]
+    fn a_reading_that_never_ends_is_ended_with_its_time() {
+        let run = |script: &str, limit| run_bounded_json(Path::new("/bin/sh"), &["-c".into(), script.into()], &HashMap::new(), limit);
+        let began = Instant::now();
+        assert_eq!(run("echo '{}'; exec >&-; exec sleep 300", Duration::from_millis(300)), None);
+        assert!(began.elapsed() < Duration::from_secs(150), "it was waited for");
+        assert_eq!(run("echo '{}'", crate::load_waits::UNDER_LOAD).as_deref(), Some("{}\n"));
     }
 }

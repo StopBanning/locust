@@ -6,11 +6,11 @@ use chrono::{DateTime, Local};
 
 #[test]
 fn says_the_time_twelve_hour_with_its_seconds_whatever_the_computers_own_clock_setting() {
-    // case: Colin, 22 Nov: "I think we should just stop using military time, honestly."
     for iso in ["2026-09-22T00:00:00.000Z", "2026-09-22T12:34:56.000Z", "2026-12-31T23:59:59.999Z"] {
         let at = DateTime::parse_from_rfc3339(iso).unwrap().with_timezone(&Local);
         assert_eq!(clock_of(iso), clock(&at, true));
         let said = clock_of(iso);
+        assert_eq!(said, at.format("%-I:%M:%S %p").to_string());
         let (time, half) = said.split_once(' ').unwrap();
         assert!(half == "AM" || half == "PM", "{said}");
         let parts: Vec<&str> = time.split(':').collect();

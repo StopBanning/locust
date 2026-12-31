@@ -1003,3 +1003,9 @@ fn leaves_a_new_file_over_fifty_megabytes_out_of_the_commit_and_where_it_is() {
     assert_eq!(skipped, vec![("data.bin".to_string(), CHECKPOINT_MAX_FILE_BYTES + 1)]);
     assert_eq!(git(&["rev-parse", "HEAD"], &tree), head);
 }
+
+#[test]
+fn two_names_that_differ_in_a_byte_that_is_no_text_stay_two_names() {
+    let listed = "?? \"caf\\351.txt\"\n?? \"caf\\350.txt\"\n?? \"caf\\303\\251.txt\"\n";
+    assert_eq!(would_go(listed), ["\"caf\\351.txt\"", "\"caf\\350.txt\"", "café.txt"]);
+}

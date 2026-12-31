@@ -5,7 +5,7 @@ use rune::{Align, TextStyle};
 
 use super::canvas::{Canvas, Measured, Scene, arc, measure, room, rounded_rect};
 use super::chart::{hue, ink, solid};
-use super::{DiagramStyle, MAX_ITEMS, clean_quoted, statements};
+use super::{DiagramStyle, MAX_ITEMS, clean_quoted, statements, word};
 
 #[derive(Debug)]
 pub(crate) struct Pie {
@@ -19,9 +19,9 @@ pub(crate) fn parse<'a>(header: &'a str, body: &[&'a str], rejected: &mut Option
     for line in std::iter::once(header).chain(body.iter().copied()) {
         for stmt in statements(line) {
             let mut s = stmt;
-            if let Some(rest) = s.strip_prefix("showData") {
+            if let Some(rest) = word(s, "showData") {
                 p.show_data = true;
-                s = rest.trim();
+                s = rest;
             }
             if let Some(rest) = s.strip_prefix("title").filter(|r| r.is_empty() || r.starts_with(char::is_whitespace)) {
                 p.title = Some(clean_quoted(rest)).filter(|t| !t.is_empty());
@@ -39,7 +39,11 @@ pub(crate) fn parse<'a>(header: &'a str, body: &[&'a str], rejected: &mut Option
                 *rejected = Some(crate::Rejected::Limit(stmt));
                 return None;
             }
-            p.slices.push((clean_quoted(label), v));
+            // pieDb.ts addSection: a label already there keeps its first value.
+            let label = clean_quoted(label);
+            if !p.slices.iter().any(|s| s.0 == label) {
+                p.slices.push((label, v));
+            }
         }
     }
     (!p.slices.is_empty()).then_some(p)
@@ -78,36 +82,40 @@ pub(crate) fn draw(p: &Pie, paint: &DiagramStyle) -> Option<Scene> {
         ([R.max(legend_w / 2.0), R], [(R - legend_w / 2.0).max(0.0), 2.0 * R + 20.0])
     };
 
+    // pieRenderer.ts createPieArcs: a slice under 1% of the whole is left out of the pie (still in
+    // the legend, in its colour), and the others share the circle.
+    let drawn: Vec<(usize, &(String, f64))> = p.slices.iter().enumerate().filter(|(_, s)| s.1 / total * 100.0 >= 1.0).collect();
+    let shared: f64 = drawn.iter().map(|(_, s)| s.1).sum();
     let mut c = Canvas::default();
     let mut a = -90.0f32;
     let mut edges = Vec::new();
-    for (i, s) in p.slices.iter().enumerate() {
-        let sweep = (s.1 / total) as f32 * 360.0;
+    for &(i, s) in &drawn {
+        let sweep = (s.1 / shared) as f32 * 360.0;
         let steps = ((sweep / 4.0).ceil() as usize).max(2);
         let mut pts = arc(centre, R, R, a, a + sweep, steps);
-        if p.slices.len() > 1 {
+        if drawn.len() > 1 {
             pts.push(centre);
         }
         c.fill(pts, solid(paint, hue(i)));
         edges.push(a);
         a += sweep;
     }
-    if p.slices.len() > 1 {
+    if drawn.len() > 1 {
         for a in edges {
             let r = a.to_radians();
             c.stroke(vec![centre, [centre[0] + R * r.cos(), centre[1] + R * r.sin()]], false, 2.0, paint.surface);
         }
     }
     let mut a = -90.0f32;
-    for (i, s) in p.slices.iter().enumerate() {
+    for &(i, s) in &drawn {
         let frac = s.1 / total;
-        let sweep = frac as f32 * 360.0;
+        let sweep = (s.1 / shared) as f32 * 360.0;
         let m = measure(&format!("{:.0}%", frac * 100.0), pct_font);
         // Only where the slice is wide enough at that radius to hold it.
         let room_across = 2.0 * R * 0.66 * (sweep / 2.0).min(90.0).to_radians().sin();
-        if p.slices.len() == 1 || m.size[0] + 6.0 <= room_across {
+        if drawn.len() == 1 || m.size[0] + 6.0 <= room_across {
             let mid = (a + sweep / 2.0).to_radians();
-            let at = if p.slices.len() == 1 { centre } else { [centre[0] + R * 0.66 * mid.cos(), centre[1] + R * 0.66 * mid.sin()] };
+            let at = if drawn.len() == 1 { centre } else { [centre[0] + R * 0.66 * mid.cos(), centre[1] + R * 0.66 * mid.sin()] };
             c.label(&m, at, pct_font, ink(solid(paint, hue(i))), Align::Center);
         }
         a += sweep;

@@ -61,6 +61,7 @@ fn a_reply_names_each_linked_local_picture_once_in_order_never_in_code_or_an_ima
 
 #[test]
 fn a_reply_with_many_renders_draws_at_most_twelve() {
+    assert_eq!(MAX_REPLY_PICTURES, 12);
     let body: String = (0..20).map(|n| format!("[r{n}](rounds/r{n}.png) ")).collect();
     assert_eq!(reply_picture_links(&body).len(), MAX_REPLY_PICTURES);
 }

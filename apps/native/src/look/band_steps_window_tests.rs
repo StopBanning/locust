@@ -191,16 +191,23 @@ fn the_band_steps_on_its_own_wake_at_each_50_ms_step() {
     let mut clock = 0.0;
     at_rest(&mut rt, &mut clock);
     let (start, mut last, mut changes, mut animating) = (clock, title_colouring(&rt), Vec::new(), false);
+    let mut held = 0;
     while clock - start < 2.0 {
-        let at = next_frame(&rt, clock, animating);
+        let (at, commits) = (next_frame(&rt, clock, animating), rt.stats.commits);
+        // The host draws no two frames closer than a screen's: a step whose wake falls right after another frame (a
+        // late answer's fade starts frames anywhere) is drawn at the next one it may draw. That step kept its wake.
+        let waited = animating || rt.wake_deadline().is_some_and(|wake| at > wake + 1e-6);
         animating = step(&mut rt, &mut clock, at).2;
         let drawn = title_colouring(&rt);
-        if drawn != last {
-            changes.push(clock);
-            last = drawn;
+        // A worker's late answer rebuilds the window whenever it comes, and draws the title anew: no step of the band,
+        // which is painted where it stands.
+        if drawn != last && rt.stats.commits == commits {
+            if waited { held += 1 } else { changes.push(clock) }
         }
+        last = drawn;
     }
-    assert!(changes.len() >= 30, "the band stepped {} times in two seconds", changes.len());
+    assert!(changes.len() + held >= 30, "the band stepped {} times in two seconds", changes.len() + held);
+    assert!(changes.len() >= 15, "only {} of the band's steps were drawn on a wake of their own, {held} waited for the frame before", changes.len());
     let beat = crate::working_shimmer::FRAME_MS as f64 / 1000.0;
     for at in &changes {
         let off = (at / beat - (at / beat).round()).abs() * beat;

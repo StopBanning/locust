@@ -99,11 +99,29 @@ fn a_follow_up_on_this_computer_is_confirmed_by_claude_codes_receipt() {
 #[cfg(unix)]
 #[test]
 fn a_run_that_never_answers_is_ended_with_what_it_started() {
-    let options = ExecOptions { cwd: String::new(), env: BTreeMap::new(), verbatim: false };
+    let dir = Temp::new("timeout");
+    let options = ExecOptions { cwd: dir.0.to_string_lossy().into_owned(), env: BTreeMap::new(), verbatim: false };
     let began = std::time::Instant::now();
-    let ran = super::run_exec_within("/bin/sh", &["-c".into(), "sleep 300 & wait".into()], &options, std::time::Duration::from_millis(300));
+    let ran = super::run_exec_within(
+        "/bin/sh",
+        &["-c".into(), "sleep 8 & echo $! > child.pid; wait".into()],
+        &options,
+        std::time::Duration::from_millis(500),
+    );
     assert_eq!((ran.code, ran.stdout), (-1, None));
     assert!(began.elapsed() < std::time::Duration::from_secs(120));
+
+    let pid = std::fs::read_to_string(dir.0.join("child.pid")).expect("the command started a child");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        let status = std::process::Command::new("ps").args(["-o", "stat=", "-p", pid.trim()]).output().unwrap();
+        let status = String::from_utf8(status.stdout).unwrap();
+        if status.trim().is_empty() || status.trim().starts_with('Z') {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "the timed-out command left its child running");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
 }
 
 /// Written at 300 characters and read back at 300 characters, whatever they weigh in bytes.

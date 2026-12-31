@@ -251,6 +251,22 @@ pub(crate) fn letter_boxes(layout: &Layout<Ink>, a: usize, b: usize) -> Vec<[f32
     out
 }
 
+/// The byte index of `layout`'s first inline box with `id`, from `ids` (filled on first use).
+fn pill_index(layout: &Layout<Ink>, id: u64, ids: &mut Option<std::collections::HashMap<u64, usize>>) -> Option<usize> {
+    if plain() {
+        return layout.inline_boxes().inspect(|_| step(1)).find(|b| b.id == id).map(|b| b.index);
+    }
+    let ids = ids.get_or_insert_with(|| {
+        let mut ids = std::collections::HashMap::new();
+        for b in layout.inline_boxes() {
+            step(1);
+            ids.entry(b.id).or_insert(b.index);
+        }
+        ids
+    });
+    ids.get(&id).copied()
+}
+
 /// Line boxes (`(BoundingBox, line_idx)`) covering bytes `a..b` of `layout`. When `pill_boxes`
 /// is true, a selected pill's leading and trailing chip boxes are included in the highlight;
 /// when false (underlines, strikethroughs, link hit boxes), inline boxes are excluded so they
@@ -274,8 +290,28 @@ pub(crate) fn range_boxes(
     }
     let range = a..b;
     let mut rects = Vec::new();
-    for (line_ix, line) in layout.lines().enumerate() {
+    // Lines run in text order: start at the first one ending past `a`, found by search, and stop
+    // at the first starting at or past `b`. (A plain lookup walks every line, as before.)
+    let first = if plain() {
+        0
+    } else {
+        let (mut lo, mut hi) = (0, layout.len());
+        while lo < hi {
+            step(1);
+            let mid = (lo + hi) / 2;
+            if layout.get(mid).is_none_or(|l| l.text_range().end <= a) { lo = mid + 1 } else { hi = mid }
+        }
+        lo
+    };
+    // Each pill box's byte, looked up by its id once for the call rather than searched per box.
+    let mut pill_at: Option<std::collections::HashMap<u64, usize>> = None;
+    for line_ix in first..layout.len() {
+        let Some(line) = layout.get(line_ix) else { break };
+        step(1);
         let lr = line.text_range();
+        if lr.start >= b && !plain() {
+            break;
+        }
         if lr.end <= a || lr.start >= b {
             continue;
         }
@@ -310,11 +346,11 @@ pub(crate) fn range_boxes(
                 if let PositionedLayoutItem::InlineBox(ib) = item
                     && ib.id & PILL_BOX != 0
                     && ib.width > 0.0
-                    && layout.inline_boxes().find(|b| b.id == ib.id).is_some_and(|b| {
+                    && pill_index(layout, ib.id, &mut pill_at).is_some_and(|index| {
                         if ib.id & 1 == 0 {
-                            range.contains(&b.index)
+                            range.contains(&index)
                         } else {
-                            b.index > 0 && range.contains(&(b.index - 1))
+                            index > 0 && range.contains(&(index - 1))
                         }
                     })
                 {

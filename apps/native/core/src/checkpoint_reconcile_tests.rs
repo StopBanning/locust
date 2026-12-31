@@ -318,4 +318,6 @@ fn a_checkpoint_after_a_reply_full_of_emoji_leaves_the_ledger_whole() {
     let read = crate::ledger::read_ledger(&path).unwrap();
     assert!(read.issues.is_empty(), "{:?}", read.issues);
     assert!(read.records.iter().any(|r| r["recordType"] == "mission.checkpoint"));
+    let checkpoint = read.records.iter().find(|r| r["recordType"] == "mission.checkpoint").unwrap();
+    assert_eq!(checkpoint["checkpoint"]["assistantSummary"].as_str().unwrap(), "😀".repeat(2_000));
 }

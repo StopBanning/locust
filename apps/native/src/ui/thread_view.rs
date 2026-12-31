@@ -77,7 +77,8 @@ fn composer_route<'a>(s: &'a State, target: &ComposerTarget<'a>) -> ComposerRout
     let pane = target.ledger;
     let tip = pane.and_then(|pane| pane.snapshot.turn_metas.iter().find(|m| m.mission_id == pane.snapshot.tip));
     let running = pane.is_some_and(|pane| pane.snapshot.running);
-    let picked = (!running).then(|| target.pick(s)).flatten();
+    // A chat in Codex Cloud keeps the model it began with; another agent picked there is a hand-off to this computer.
+    let picked = (!running).then(|| target.pick(s)).flatten().filter(|pick| !crate::cloud_tasks::keeps_its_model(s, pick));
     let agents = s.models.get(&id);
     // Composer.tsx names the running route, the next pick, or the opened conversation’s route.
     let runtime = picked.and_then(|p| p.runtime.as_deref())
@@ -1275,10 +1276,14 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         let own_mode = own_mode_chosen(mode_runtime);
         // While models are being picked the chip is the comparison's (Composer.tsx:2647-2657).
         let compare_mode = crate::compare_view::comparison_mode_words(s);
+        // A chat in Codex Cloud has no mode of Locust's: the chip says where it works, and nothing is picked there.
+        let in_cloud = compare_mode.is_none() && crate::cloud_tasks::in_codex_cloud(s);
         let mode_word = compare_mode.as_ref().map(|(word, _)| *word)
+            .or(in_cloud.then_some(crate::cloud_tasks::CHIP))
             .unwrap_or_else(|| own_mode.as_deref().unwrap_or(locust_core::mode_facts::fact(&mode_now).chip));
         let has_connectors = s.connectors.connectors.as_ref().is_some_and(|c| !c.is_empty());
         let mode_tip = compare_mode.as_ref().map(|(_, said)| said.clone())
+            .or_else(|| in_cloud.then(|| crate::cloud_tasks::CHIP_TIP.to_owned()))
             .or_else(|| locust_core::mode_facts::connectors_note(mode_runtime, &mode_now, has_connectors))
             .unwrap_or_else(|| "Permission mode".to_owned());
         // Where the turn runs: the conversation's own folder once it has one (native::resolve_run_folder), else where
@@ -1295,16 +1300,17 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         // Composer.tsx:2618 `disabled={running || ...}`: no mode is chosen while a turn runs; it keeps the muted ink
         // (`.lc-control:disabled`, shell.css:9153-9156).
         // The mode of a comparison on screen is that comparison's, and fixed (Composer.tsx:1142-1147).
-        let mode_locked = composer_running(s) || crate::compare_view::asked(s).is_some();
+        let mode_locked = in_cloud || composer_running(s) || crate::compare_view::asked(s).is_some();
         let slots = crate::compare_view::composer_slots(s, &l, narrow);
         let footer = apart(|| {
-        let mut mode_btn = crate::look::controls::composer_footer_chip(&l, None, mode_word, true, 6.0, s.mode_chip_hover && !mode_locked)
+        let mut mode_btn = crate::look::controls::composer_footer_chip(&l, None, mode_word, !in_cloud, 6.0, s.mode_chip_hover && !mode_locked)
             .key("mode-chip")
             .focusable(!mode_locked)
             .expanded(s.mode_menu)
             .on_hover_change(|s: &mut State, over, _| s.mode_chip_hover = over)
             .role("button")
             .label(format!("Mode: {}", compare_mode.as_ref().map(|(word, _)| *word)
+                .or(in_cloud.then_some(crate::cloud_tasks::CHIP))
                 .unwrap_or_else(|| own_mode.as_deref().unwrap_or(locust_core::mode_facts::fact(&mode_now).name))))
             .disabled(mode_locked);
         if !mode_locked {
@@ -1540,7 +1546,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             let over = if crate::compare_view::checklist_open(s) { "model-chip" } else { "compare-slots" };
             overlays.push(menu.key("compare-model-picker").anchored(over, rune::Side::Top, rune::Align::End, PICKER_GAP));
         }
-        if s.mode_menu {
+        if s.mode_menu && !in_cloud {
             // Composer.tsx:2544,2577: one or the other, over the same chip.
             overlays.push(if crate::compare_view::comparing(s) {
                 let _ = s.mode_digit_menu.replace(Some(ModeDigitMenu::Comparison));
@@ -2657,7 +2663,7 @@ fn own_mode_chosen(runtime: &str) -> Option<String> {
 /// top, as the menu draws them. The window only hears a digit no text field took, so the message box keeps its own.
 pub(super) fn mode_menu_digit(s: &mut State, event: &KeyEvent) -> bool {
     use crate::look::select_keys::{Held, menu_row_from_digit};
-    if !s.mode_menu {
+    if !s.mode_menu || crate::cloud_tasks::in_codex_cloud(s) {
         return false;
     }
     let Key::Text(typed) = &event.key else { return false };

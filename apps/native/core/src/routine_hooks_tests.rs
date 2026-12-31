@@ -938,9 +938,10 @@ fn does_not_leave_the_callers_content_type_outside_the_untrusted_block() {
         },
         "Read this.",
     );
-    let fenced = note.split("webhook-data\n").nth(1).unwrap_or("");
-    let inside = fenced.rsplit_once("\n`").map(|(head, _)| head).unwrap_or("");
+    let (before, fenced) = note.split_once("webhook-data\n").unwrap();
+    let (inside, after) = fenced.rsplit_once("\n`").unwrap();
     assert!(inside.contains(ctype));
+    assert!(!before.contains(ctype) && !after.contains(ctype), "{note}");
 }
 
 #[test]

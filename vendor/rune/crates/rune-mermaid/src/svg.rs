@@ -22,12 +22,12 @@ pub fn picture(source:&str,paint:&DiagramStyle)->Option<Picture>{
     let (_,mut lines)=crate::cleaned(source);
     let (_,header)=lines.next()?;
     let kind=match crate::header_parts(header).0{
-        "flowchart"|"graph"=>"flowchart-v2","sequenceDiagram"=>"sequence","classDiagram"|"classDiagram-v2"=>"class",
+        "flowchart"|"graph"=>"flowchart-v2","flowchart-elk"=>"flowchart-elk","swimlane-beta"=>"swimlane","sequenceDiagram"=>"sequence","classDiagram"|"classDiagram-v2"=>"class",
         "stateDiagram"|"stateDiagram-v2"=>"state","erDiagram"=>"er","gantt"=>"gantt","pie"=>"pie",
         "mindmap"=>"mindmap","timeline"=>"timeline","journey"=>"journey","gitGraph"|"gitGraph:"=>"gitGraph",
         "quadrantChart"=>"quadrantChart","xychart"|"xychart-beta"=>"xychart","sankey"|"sankey-beta"=>"sankey",
         "block"|"block-beta"=>"block","packet"|"packet-beta"=>"packet","treeView-beta"=>"treeView","requirementDiagram"=>"requirement",
-        "kanban"=>"kanban",
+        "kanban"=>"kanban","radar-beta"|"radar-beta:"=>"radar","treemap-beta"|"treemap"=>"treemap","architecture-beta"=>"architecture",
         "C4Context"|"C4Container"|"C4Component"|"C4Dynamic"|"C4Deployment"=>"c4",_=>return None,
     };
     let scene=crate::scenes::built(source,paint,None,None).0?;

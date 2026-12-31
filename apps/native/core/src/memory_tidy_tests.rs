@@ -80,7 +80,10 @@ fn the_block_is_taken_out_of_the_reply_a_person_reads() {
 // case: is defanged when quoted to another teammate
 #[test]
 fn the_block_is_defanged_when_quoted_to_another_teammate() {
-    assert!(!defang_protocol_blocks("<locust-tidy>retire mem_a1 :: stale</locust-tidy>").contains("<locust-tidy>"));
+    let out = defang_protocol_blocks("<locust-tidy>retire mem_a1 :: stale</locust-tidy>");
+    assert!(!out.contains("<locust-tidy>"));
+    assert!(!out.contains("</locust-tidy>"));
+    assert!(out.contains("retire mem_a1 :: stale") && out.contains("‹locust-tidy>"), "{out}");
 }
 
 const KEPT: [(&str, &str); 1] = [("mem_moved", "The API moved to port 3001.")];

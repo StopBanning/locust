@@ -8,6 +8,7 @@ use crate::compare::changes_line;
 fn says_what_each_changed_at_its_foot() {
     assert_eq!(changes_line(2, Some(12), Some(3)), "+12 −3 in 2 files");
     assert_eq!(changes_line(0, Some(0), Some(0)), "no changes");
+    assert_eq!(changes_line(2, None, None), "2 files changed");
 }
 
 #[test]

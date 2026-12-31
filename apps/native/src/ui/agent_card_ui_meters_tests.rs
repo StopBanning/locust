@@ -174,6 +174,14 @@ fn the_chip_card_names_the_version_found_last() {
     let mut s = State::default();
     s.chip_hover = true;
     s.usage_readings.insert("codex".into(), READING.into());
+    s.home.boot.probes.push(crate::boot_view::BootProbe {
+        id: "codex".into(),
+        bin: "codex".into(),
+        product: "Codex CLI".into(),
+        at: 0,
+        outcome: Some(crate::boot_view::READY),
+        version: Some("0.180.0".into()),
+    });
     let mut found = locust_core::agents::pending_found("codex", "Codex CLI");
     found.version = Some("0.181.0".into());
     s.settings_panel.agents = Some(vec![found]);
@@ -184,4 +192,5 @@ fn the_chip_card_names_the_version_found_last() {
     for _ in 0..8 { rt.frame(0.05); }
     let words: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
     assert!(words.iter().any(|w| w.contains("0.181.0")), "{words:?}");
+    assert!(!words.iter().any(|w| w.contains("0.180.0")), "{words:?}");
 }

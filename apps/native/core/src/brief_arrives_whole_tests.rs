@@ -14,6 +14,11 @@ fn is_cut_only_past_6_000_characters_and_says_so_with_a_mark() {
     let cut = bounded_share_text(&"a".repeat(MAX_SHARE_TEXT_LENGTH + 50));
     assert_eq!(cut.encode_utf16().count(), MAX_SHARE_TEXT_LENGTH);
     assert!(cut.ends_with('\u{2026}'));
+
+    let at_limit = "界".repeat(6_000);
+    assert_eq!(bounded_share_text(&at_limit), at_limit);
+    let over_limit = format!("{at_limit}a");
+    assert_eq!(bounded_share_text(&over_limit), format!("{}…", "界".repeat(5_999)));
 }
 
 #[test]

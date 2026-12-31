@@ -140,15 +140,24 @@ fn a_five_megabyte_body_is_answered_and_dropped() {
 
 #[test]
 fn a_second_buddy_finds_the_port_taken() {
-    let (listening, token, _rx) = up();
-    let second = start(listening.port, &token, |_, _| {});
-    assert_eq!(second.err(), Some(StartError::InUse));
-    // Control: once the first has stopped, the port is free again.
-    let port = listening.port;
-    listening.stop();
-    let again = start(port, &token, |_, _| {}).expect("the port is free after the first stopped");
-    assert_eq!(again.port, port);
-    again.stop();
+    for round in 1..=5 {
+        let (listening, token, _rx) = up();
+        let port = listening.port;
+        let second = start(port, &token, |_, _| {});
+        assert_eq!(second.err(), Some(StartError::InUse));
+        // Control: once the first has stopped, the port is free again. The system chose it, and may hand it to another
+        // test at that moment: then a fresh pair tries, and one that never gives its port back fails every round.
+        listening.stop();
+        match start(port, &token, |_, _| {}) {
+            Ok(again) => {
+                assert_eq!(again.port, port);
+                again.stop();
+                return;
+            }
+            Err(StartError::InUse) if round < 5 => {}
+            Err(error) => panic!("the port is free after the first stopped: {error:?}"),
+        }
+    }
 }
 
 #[test]

@@ -25,6 +25,8 @@ pub(super) struct Carried {
     pub(super) left_out: Vec<String>,
     /// The reference ids this start was given.
     pub(super) references: Vec<String>,
+    /// Cloud was on for Codex, which a send turns off.
+    pub(super) codex_cloud: bool,
 }
 
 /// One press of Send. Electron gives each its own key (App.tsx:5771 `pending:N`) and its run remembers its own mode.
@@ -816,6 +818,10 @@ fn give_back_carried(s: &mut State, origin: &Origin, here: bool) {
     s.diff_notes.give_back(carried.notes_of, carried.notes);
     page_points_ui::give_back(s, &origin.draft_key, carried.points);
     if here && s.left_out_by_you.is_empty() { s.left_out_by_you = carried.left_out; }
+    if here && carried.codex_cloud {
+        s.cloud.codex.on = true;
+        s.cloud.codex.on_for = crate::composer_wiring::conversation_draft_key(s);
+    }
     give_back_pick(s, origin, here);
 }
 

@@ -1287,8 +1287,12 @@ fn list(limit: usize, native_engine: bool, first: bool) -> Option<Listed> {
     });
     // A native turn whose process is gone (Locust quit or crashed before its last record) is not running, whatever the
     // file's age says.
-    for summary in all.iter_mut().filter(|s| s.running) {
-        if orphaned(&summary.mission_id) {
+    // One in Codex Cloud works on without it, however long ago it last said something.
+    let in_the_cloud = codex_cloud_turn::followed_now();
+    for summary in &mut all {
+        if summary.run_end.is_none() && in_the_cloud.contains(&summary.mission_id) {
+            summary.running = true;
+        } else if summary.running && orphaned(&summary.mission_id) {
             summary.running = false;
         }
     }
@@ -1935,11 +1939,12 @@ fn live_turns(m: &HashMap<String, Arc<AtomicBool>>) -> usize {
 }
 
 /// A native turn id names the process that ran it (`mission_native_<pid>_<nanos>`, with its Windows birth suffix). It is orphaned when that process is
-/// this one and no longer runs it, or another process that is gone. Ids of any other shape are never orphaned here.
+/// this one and no longer runs it, or another process that is gone, unless this one took it up again (a cloud task
+/// Locust went back to). Ids of any other shape are never orphaned here.
 pub fn orphaned(mission_id: &str) -> bool {
     let Some(owner)=crate::process_identity::exact_mission_owner(mission_id) else{return false;};
-    if owner.pid==std::process::id(){return !owns(mission_id);}
-    owner.gone_now()
+    if owns(mission_id){return false;}
+    owner.pid==std::process::id()||owner.gone_now()
 }
 
 /// Starts doing admission work before their run has an address. This is
@@ -2076,7 +2081,7 @@ fn start_shutdown(limit: Duration, stop_chat: bool) {
             let mut local = HashMap::new();
             for (key, flag) in m.iter() {
                 if !cloud.as_ref().is_some_and(|cloud| cloud.contains(&(Arc::as_ptr(flag) as usize))) {
-                    flag.store(true, Ordering::Relaxed);
+                    flag.store(true, Ordering::Release);
                     local.insert(key.clone(), flag.clone());
                 }
             }
@@ -2125,23 +2130,24 @@ pub(crate) fn shutdown_receipt() -> Result<(), String> {
 }
 
 /// Each running turn's own id, oldest first: of the keys that share one stop flag (its conversation's anchor, a slot,
-/// and the turn itself), the newest id this process gave a turn (`new_id`). Keys of any other shape are never a turn
-/// this process could have records for.
+/// and the turn itself), the newest id this process gave a turn (`new_id`). With none of its own, the turn is one this
+/// process went back to after a restart, under the id it had. Keys of any other shape are never a turn this process
+/// could have records for.
 fn running_turn_ids(m: &HashMap<String, Arc<AtomicBool>>) -> Vec<String> {
     let pid=std::process::id();
     let current=crate::process_identity::observe(pid);
     let unix=crate::process_identity::self_unix_birth();
-    let mut newest: HashMap<*const AtomicBool, (u128, &String)> = HashMap::new();
+    let mut newest: HashMap<*const AtomicBool, ((bool, u128), &String)> = HashMap::new();
     for (key, flag) in m {
         let Some(owner)=crate::process_identity::exact_mission_owner(key) else{continue;};
-        if owner.pid!=pid||owner.gone(current,unix){continue;}
-        let nanos=owner.nanos;
-        let held = newest.entry(Arc::as_ptr(flag)).or_insert((nanos, key));
-        if nanos > held.0 {
-            *held = (nanos, key);
+        let own=owner.pid==pid&&!owner.gone(current,unix);
+        let rank=(own,owner.nanos);
+        let held = newest.entry(Arc::as_ptr(flag)).or_insert((rank, key));
+        if rank > held.0 {
+            *held = (rank, key);
         }
     }
-    let mut turns: Vec<(u128, String)> = newest.into_values().map(|(nanos, key)| (nanos, key.clone())).collect();
+    let mut turns: Vec<(u128, String)> = newest.into_values().map(|((_, nanos), key)| (nanos, key.clone())).collect();
     turns.sort();
     turns.into_iter().map(|(_, id)| id).collect()
 }
@@ -3066,6 +3072,8 @@ pub struct Origin {
     pub allow_cut_off: bool,
     pub cloud_queue: bool,
     pub cloud_after: Option<String>,
+    /// The person chose Cloud for a new conversation with a Codex model: it works in Codex Cloud, never here.
+    pub codex_cloud: bool,
     /// The files the person picked for this message, by the names the composer holds. Only these may be copied from
     /// outside the project for a turn on another computer.
     pub picked_files: Vec<String>,
@@ -3472,6 +3480,8 @@ impl crate::relay::RelayHost for NativeRelayHost {
             .filter(|(t, _, _)| t == teammate_id)
             .map(|(_, m, _)| m.clone())
             .collect();
+        // A cloud task is given the person's words alone: stopping it would end it for a message it never reads.
+        let missions = missions.into_iter().filter(|m| !turn_header(m).is_some_and(|meta| codex_cloud_turn::marked(&meta)));
         let mut any = false;
         for m in missions {
             if stop(&m).is_ok() {
@@ -3720,6 +3730,10 @@ pub fn send_cloud(job: Send, origin: Origin) -> Result<Started, crate::cloud_tur
 #[cfg(unix)]
 #[path = "native/cloud_native.rs"]
 mod cloud_native;
+#[path = "native/codex_cloud_turn.rs"]
+pub(crate) mod codex_cloud_turn;
+/// Whether a Codex Cloud task can be a conversation here: Locust has to be able to read it back.
+pub use codex_cloud_turn::CAN_FOLLOW as CODEX_CLOUD_CHATS;
 
 fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_handoff::Reservation>, cloud_error: Option<&mut Option<crate::cloud_turn_dispatch::CloudDispatchError>>, checkpoint_resume:Option<&ResumePrepared>, panel_prompt: bool) -> Result<Started, String> {
     let cloud = cloud_error.is_some();
@@ -3957,6 +3971,9 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
                 .map_err(|failure| { *error = Some(failure); "Cloud start was refused.".into() });
         }
         return Err("Cloud is not available in this window.".into());
+    }
+    if codex_cloud_turn::wanted(&job, &origin, runtime_name) {
+        return codex_cloud_turn::send(job, origin, store, mode, clock, effective_account, conversation_route.as_ref().map(|(tip, _)| tip.as_str()));
     }
     // codex-mission.ts: whether the runtime is ready is asked before anything is recorded or started, and a start on
     // one that is not says which kind of not ready.
@@ -4414,7 +4431,8 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
     let id = new_id();
     // Best effort: a record that is not written costs the next turn a full brief, and nothing else.
     if let Some(record) = &brief_record
-        && let Err(error) = crate::brief_sessions::BriefSessions::for_store(&store).record(&id, record)
+        && let Err(error) = crate::brief_sessions::BriefSessions::for_store(&store)
+            .record_in_place_of(&id, continues.as_ref().filter(|_| !is_side).map(|c| c.mission_id.as_str()), record)
     {
         eprintln!("What this session was told was not recorded: {error}");
     }
@@ -6240,7 +6258,9 @@ fn drive_loop(
             return DriveEnd::Unknown;
         }
         pass_on_denials(runtime, channel, mission_id);
-        if !stopped && flag.load(Ordering::Relaxed) {
+        // Closing Locust raises every turn's flag too, after `closing`: that is not the person's Stop, which ends a cloud
+        // task where it runs.
+        if !stopped && flag.load(Ordering::Acquire) && !closing.is_some_and(|closing| closing.load(Ordering::Acquire)) {
             stopped = true;
             let _ = runtime.stop();
         }

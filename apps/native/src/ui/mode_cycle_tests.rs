@@ -16,7 +16,11 @@ fn with(runtime: &str, auto_on: bool) -> State {
 }
 
 fn cycle(s: &mut State, times: usize) -> Vec<String> {
-    (0..times).map(|_| { cycle_mode(s); s.composer_mode.clone().unwrap_or_default() }).collect()
+    let shift_tab = KeyEvent { key: Key::Tab, mods: rune::Mods { shift: true, ..Default::default() } };
+    (0..times).map(|_| {
+        assert!(composer_input_key(s, &shift_tab, &mut Tx::default()), "Shift+Tab should cycle the mode");
+        s.composer_mode.clone().unwrap_or_default()
+    }).collect()
 }
 
 #[test]

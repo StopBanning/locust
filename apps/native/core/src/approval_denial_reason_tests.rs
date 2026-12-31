@@ -122,6 +122,10 @@ fn on_opencode_the_reason_rides_the_reject_itself_and_nothing_is_steered() {
         open_code_reply_for(&reply),
         json!({"reply": "reject", "message": denied_saying("use the build script instead")})
     );
+    assert_eq!(
+        open_code_reply_for(&reply)["message"],
+        "The person declined this, and said: use the build script instead"
+    );
     assert_eq!(channel.take_denied_saying("run_1"), vec![]);
 }
 

@@ -99,6 +99,22 @@ fn overlapping_presses_happen_one_at_a_time_and_the_original_copy_is_never_overw
     assert!(all.into_iter().all(|t| t.join().unwrap().is_ok()));
     assert_eq!(json_of(&file), json!({"preferences": {"theme": "dark"}, "mcpServers": {"locust": entry_json(&entry)}}));
     assert_eq!(std::fs::read_to_string(format!("{}{BACKUP_SUFFIX}", file.display())).unwrap(), original);
+    let connector = connector(&file, &entry);
+    let edits = std::cell::Cell::new(0);
+    connector.change(&|mut settings| {
+        if edits.get() == 0 {
+            let mut concurrent = settings.clone();
+            concurrent.insert("preferences".into(), json!({"theme": "light"}));
+            std::fs::write(&file, Value::Object(concurrent).to_string()).unwrap();
+        }
+        edits.set(edits.get() + 1);
+        settings.insert("newSetting".into(), json!(true));
+        Ok(Some(settings))
+    }).unwrap();
+    assert_eq!(edits.get(), 2);
+    assert_eq!(json_of(&file)["preferences"]["theme"], "light");
+    assert_eq!(json_of(&file)["newSetting"], true);
+    assert_eq!(std::fs::read_to_string(format!("{}{BACKUP_SUFFIX}", file.display())).unwrap(), original);
 }
 
 #[test]

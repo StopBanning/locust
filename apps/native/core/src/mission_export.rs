@@ -1013,12 +1013,13 @@ fn run_line(mission: &Value) -> String {
         .map(str::to_owned)
         .unwrap_or_else(|| format!("{NOT_RECORDED} (this turn predates it)"));
     let sandbox = meta.get("sandbox").and_then(Value::as_str).unwrap_or("");
-    let mut parts = vec![
-        runtime_display_name(runtime).to_owned(),
-        format!("model {}", model_of(mission)),
-        format!("mode {mode}"),
-        format!("sandbox {sandbox}"),
-    ];
+    let mut parts = vec![runtime_display_name(runtime).to_owned(), format!("model {}", model_of(mission))];
+    // Codex Cloud is told no mode of Locust's, and decides itself what the turn may do.
+    if meta.get("codexCloud") == Some(&Value::Bool(true)) {
+        parts.push("in Codex Cloud".to_owned());
+    } else {
+        parts.extend([format!("mode {mode}"), format!("sandbox {sandbox}")]);
+    }
     if let Some(cli) = meta.get("cliVersion").and_then(Value::as_str) {
         parts.push(format!("CLI {cli}"));
     }

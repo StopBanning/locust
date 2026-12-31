@@ -190,10 +190,24 @@ fn a_cli_under_a_moved_npm_prefix_is_found_after_path_misses() {
 // Nothing but the app's launch asks npm: a lookup in a process that never adopted the terminal's PATH runs no npm.
 #[test]
 fn npm_is_not_asked_unless_the_launch_asked_it() {
+    const CHILD: &str = "LOCUST_NPM_NOT_ASKED_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        assert!(!NPM_BIN_ASKED.load(std::sync::atomic::Ordering::SeqCst));
+        assert_eq!(npm_bin_directory(), None);
+        assert!(NPM_BIN_DIRECTORY.get().is_none());
+        return;
+    }
     if !NPM_BIN_ASKED.load(std::sync::atomic::Ordering::SeqCst) {
         assert_eq!(npm_bin_directory(), None);
         assert!(NPM_BIN_DIRECTORY.get().is_none());
     }
+    let ran = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "shell_path::npm_prefix_tests::npm_is_not_asked_unless_the_launch_asked_it"])
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&ran.stdout);
+    assert!(ran.status.success() && out.contains("1 passed"), "{out}\n{}", String::from_utf8_lossy(&ran.stderr));
 }
 
 // The app's own lookup goes there once the launch has asked: discovery's `find_named`, which every agent row uses.

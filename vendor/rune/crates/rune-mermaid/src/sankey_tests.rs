@@ -25,6 +25,7 @@ fn sinks_go_last_and_cycles_stay_bounded() {
     let s = sankey("sankey-beta\nA,B,5\nB,C,3\nA,D,2\nC,B,1");
     let col = columns(&s);
     assert_eq!(col[0], 0);
+    assert!(col[1..].iter().all(|&c| c > col[0]), "B, C and D are downstream of A");
     assert_eq!(col[3], *col.iter().max().unwrap(), "a sink sits in the last column");
     assert!(col.iter().all(|&c| c < s.nodes.len()));
 }
@@ -36,4 +37,10 @@ fn flows_run_left_to_right() {
     let at = |t: &str| s.labels.iter().find(|l| l.text.starts_with(t)).unwrap().at;
     assert!(at("Solar")[0] < at("Grid")[0] && at("Grid")[0] < at("Homes")[0]);
     assert!(s.labels.iter().any(|l| l.text == "Grid 30"), "a node shows its flow");
+    let bands: Vec<_> = s.ops.iter().filter_map(|op| match op {
+        crate::canvas::Op::Fill(p, _) if p.len() > 4 => Some((p.last().unwrap()[1] - p[0][1]).abs()),
+        _ => None,
+    }).collect();
+    assert_eq!(bands.len(), 3, "one band per flow");
+    assert!(bands[0] > 0.0 && bands[0] < bands[1] && bands[1] < bands[2], "larger flows make thicker bands");
 }

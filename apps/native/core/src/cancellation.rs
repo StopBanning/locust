@@ -14,6 +14,8 @@ pub struct Summary {
     pub plan: Option<(usize, usize, usize)>,
     /// The runtime reports a tool only once it finished (OpenCode), so one running when it stopped is in neither list.
     pub tools_reported_when_done: bool,
+    /// It worked in Codex Cloud, which tells what the agent says and none of its steps.
+    pub in_codex_cloud: bool,
 }
 
 /// The turn's items, as the thread holds them; `runtime` the agent that ran it; `workspace` the folder.
@@ -101,15 +103,17 @@ pub fn summary_with_planned(items: &[Item], runtime: &str, workspace: Option<&st
         never_started: total.saturating_sub(finished + cut_off),
         plan: (total > 0).then_some((finished, cut_off, total)),
         tools_reported_when_done: runtime == "opencode",
+        in_codex_cloud: false,
     }
 }
 
 /// No tool call settled, none was cut off, none was planned: what "nothing happened" means on the card.
 pub fn stopped_before_any_tool(s: &Summary) -> bool {
-    s.settled.is_empty() && s.interrupted.is_empty() && s.never_started == 0 && s.plan.is_none()
+    !s.in_codex_cloud && s.settled.is_empty() && s.interrupted.is_empty() && s.never_started == 0 && s.plan.is_none()
 }
 
 pub const BEFORE_ANY_TOOL: &str = "Stopped before it used any tools, so nothing is half-done.";
+pub const IN_CODEX_CLOUD: &str = "Codex Cloud doesn't report its steps, so what it had finished isn't known. Your files here didn't change.";
 pub const UNREPORTED_COMMAND: &str = "An unreported OpenCode command may have been running when stopped. OpenCode reports tools only after they finish; check the folder before sending again.";
 pub const NONE_OPEN: &str = "No tool call was open when you stopped it.";
 pub const NOTHING_FINISHED: &str = "Nothing reported finishing.";

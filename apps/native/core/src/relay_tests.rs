@@ -762,6 +762,19 @@ fn cursor_widens_only_when_machine_cannot_hold_read_only_and_appends_read_only_s
     assert!(notices(&st).iter().any(|n| n.contains("replies in Edit mode rather than read-only: Cursor Agent cannot be held read-only on this system.")));
     assert_eq!(st.starts[1].mode, "ask");
     assert!(st.starts[1].prompt.contains(read_only_reply_sentence()));
+    drop(st);
+
+    // Where Cursor can be held to reading, nothing is widened and nothing is said.
+    let held = Relay::new(MockHost::new());
+    {
+        let mut st = held.host().st.lock().unwrap();
+        st.cursor_holds_read_only = true;
+        st.peers.insert("tm_cur".into(), peer("tm_cur", "Cur", "Review", Some(route("cursor", Some("auto"), "ask"))));
+    }
+    held.on_shared(&sharing_wren("m_2", None), &[msg("wm_3", ("tm_wren", "Wren", "m_2"), ("tm_cur", "Cur"), "check?", false, false, true)]);
+    let st = held.host().st.lock().unwrap();
+    assert_eq!(st.starts[0].mode, "ask");
+    assert!(!notices(&st).iter().any(|n| n.contains("Edit mode rather than read-only")));
 }
 
 #[test]
@@ -1288,6 +1301,9 @@ fn still_waiting_false_skips_deferred_delivery_and_eviction_keeps_live_exchanges
     assert!(notices(&relay2.host().st.lock().unwrap())
         .iter()
         .any(|n| n.contains("Stopped after 2 automatic replies.")));
+    let remembered = relay2.state.lock().unwrap();
+    assert_eq!(remembered.spent_by_exchange.len(), EXCHANGES_REMEMBERED);
+    assert!(!remembered.spent_by_exchange.contains_key("old_0"), "the oldest one went");
 }
 
 #[test]

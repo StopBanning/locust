@@ -308,6 +308,7 @@ fn starts_its_states_loops_as_the_eyes_open_on_it_on_its_own_clock_the_eyes_are_
             .filter(|f| f.change.open && eyes_of(&f.change) == "^^")
             .collect();
         assert!(opened.len() > 40);
+        assert!(opened.iter().any(|f| f.motion[0].dy < -1.0), "the new eyes must actually rise during the loop");
         for f in opened {
             let elapsed = f.s - f.change.since;
             assert!(approx(f.change.since, at + SWAP_S, FRAME + 1e-6));

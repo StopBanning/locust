@@ -4157,7 +4157,10 @@ fn job257_f506_an_alert_raised_while_reconnecting_reaches_the_same_paired_phone_
 fn alerts_held_while_the_relay_is_away_are_kept_to_the_newest_thirty_two() {
     let pushed = Arc::new(AtomicUsize::new(0));
     let count = pushed.clone();
-    let relay = MemoryRelay::new(Some(Arc::new(move |_,_| {
+    let bodies: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let bodies_cb = bodies.clone();
+    let relay = MemoryRelay::new(Some(Arc::new(move |_,body| {
+        bodies_cb.lock().unwrap().push(body.to_owned());
         count.fetch_add(1,Ordering::SeqCst); 201
     })));
     let dir = TempDir::new("locust-held-alerts-bound");
@@ -4201,4 +4204,19 @@ fn alerts_held_while_the_relay_is_away_are_kept_to_the_newest_thirty_two() {
     std::thread::sleep(std::time::Duration::from_millis(500));
     pc.dispose();
     assert_eq!(pushed.load(Ordering::SeqCst),32,"only the newest thirty-two are kept");
+    let titles: std::collections::HashSet<String> = bodies
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|body| {
+            let opened: Value = serde_json::from_str(
+                &open_push(&from_base64url(body).unwrap(), &receiver, &auth).unwrap(),
+            )
+            .unwrap();
+            opened["title"].as_str().unwrap().to_owned()
+        })
+        .collect();
+    let expected: std::collections::HashSet<String> =
+        (8..40).map(|n| format!("Fixture alert {n}")).collect();
+    assert_eq!(titles, expected, "must keep the newest 32 alerts (8..40), not the oldest");
 }

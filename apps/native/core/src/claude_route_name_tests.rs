@@ -62,4 +62,5 @@ fn names_the_version_on_the_controls_that_pick_a_route_and_nothing_else_changes(
     assert_eq!(model_display_name("claude", "opus"), "Opus");
     // The picker's row says the same words (RoutePicker's label: routeModelName with the run's report).
     assert_eq!(crate::route_rows::picker_row_label("claude", "opus", "Opus 5.5", Some("claude-opus-5-5-20260901")), "Opus 5.5");
+    assert_eq!(crate::route_rows::picker_row_label("claude", "opus", "Opus 5.5", Some("claude-opus-4-7")), "Opus 4.7");
 }

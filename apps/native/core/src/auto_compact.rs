@@ -24,6 +24,7 @@ pub(crate) fn cloud(store: &Store, tip: &str) -> bool {
     [store.root(), store.electron()]
         .iter()
         .any(|dir| crate::cloud_turns::recorded_of(&dir.join("cloud-turns.json"), tip).is_some())
+        || crate::native::turn_header(tip).is_some_and(|metadata| crate::native::codex_cloud_turn::marked(&metadata))
 }
 
 pub(crate) const SETTING: &str = "autoCompactSetting";

@@ -120,8 +120,12 @@ fn glows_cyan_at_work_in_thought_at_rest_and_done_amber_waiting_red_stuck_green_
 
 #[test]
 fn has_a_lit_colour_and_a_glow_for_each_none_of_them_the_teammates_own() {
+    let mut lits = std::collections::HashSet::new();
+    let mut glows = std::collections::HashSet::new();
     for glow in [Phosphor::Cyan, Phosphor::Green, Phosphor::Amber, Phosphor::Red] {
         assert!(glow.lit_css().starts_with("hsl("), "{glow:?}");
         assert!(glow.glow_css().starts_with("hsla("), "{glow:?}");
+        assert!(lits.insert(glow.lit_css()), "duplicate lit colour for {glow:?}: {}", glow.lit_css());
+        assert!(glows.insert(glow.glow_css()), "duplicate glow colour for {glow:?}: {}", glow.glow_css());
     }
 }

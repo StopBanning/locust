@@ -155,7 +155,10 @@ fn lays_the_threads_own_config_on_start_resume_and_fork() {
 // case: reads the person's settings before the thread starts, and lays what it makes under Locust's own config (0.824)
 #[test]
 fn reads_the_settings_first_and_lays_locusts_own_config_over_them() {
-    let (codex, told) = stand_in(json!({"config/read": [{"result": {"config": {"mcp_servers": {"notes": {"command": "notes-server"}}}}}]}));
+    let (codex, told) = stand_in(json!({"config/read": [{"result": {"config": {"mcp_servers": {
+        "notes": {"command": "notes-server"},
+        "locust_browser": {"command": "browser-server"},
+    }}}}]}));
     let mut codex = codex.with_thread_config(Some(json!({"mcp_servers.locust_browser.enabled": true})));
     codex.start(&turn_in(Mode::Ask)).unwrap();
     let asked = told.asked();

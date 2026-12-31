@@ -68,6 +68,7 @@ fn every_shape_stays_in_its_box_and_holds_its_label() {
         assert!(poly.iter().all(|&p| inside(p, c, size, 0.5)), "{shape:?} outline leaves its box");
         let mut canvas = Canvas::default();
         draw(&mut canvas, shape, &label, c, size, [paint.node_fill, paint.node_border, paint.text], &paint);
+        assert!(shape == S::Text || !canvas.ops.is_empty(), "{shape:?} draws a node");
         for op in &canvas.ops {
             let (Op::Fill(points, _) | Op::Stroke { points, .. }) = op;
             assert!(points.iter().all(|&p| inside(p, c, size, 0.5)), "{shape:?} draws outside its box");

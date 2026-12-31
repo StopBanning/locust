@@ -137,6 +137,7 @@ fn remembers_that_its_names_are_hidden() {
 fn gives_each_column_a_run_slot_of_its_own() {
     assert_ne!(compare_slot_key(Some("tm_wren"), "cmp_1", A), compare_slot_key(Some("tm_wren"), "cmp_1", B));
     assert_ne!(compare_slot_key(Some("tm_wren"), "cmp_1", A), "tm_wren");
+    assert_ne!(compare_slot_key(Some("tm_wren"), "cmp_1", A), compare_slot_key(Some("tm_wren"), "cmp_2", A));
 }
 
 // case: in copies, or in the folder itself, survives a restart

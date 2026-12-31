@@ -1326,6 +1326,43 @@ impl LedgerWriter {
         }
         Ok(writer)
     }
+    /// The writer of a turn that has not ended, from where its record stands: a turn that went on elsewhere while
+    /// Locust was closed. Refused when it ended, or does not read whole.
+    pub(crate) fn reopen(store: &Store, id: &str) -> io::Result<Self> {
+        let path = store.write_path(id)?;
+        let unavailable = || io::Error::other("Mission ledger is unavailable");
+        if !std::fs::symlink_metadata(&path)?.is_file() { return Err(unavailable()); }
+        ledger_turn(&path, || {
+            let tail = known_tail(&path)?.ok_or_else(unavailable)?;
+            if tail.state.run_end.is_some() { return Err(io::Error::other("That turn has ended.")); }
+            let file = std::fs::OpenOptions::new().append(true).open(&path)?;
+            store.check_open_file(&file)?;
+            let meta = &tail.state.header["metadata"];
+            let text = |key: &str| meta[key].as_str().map(str::to_owned).ok_or_else(unavailable);
+            let view = tail.state.view();
+            Ok(Self {
+                #[cfg(windows)]
+                _checked_parent: (None, Vec::new()),
+                unsynced: std::sync::Arc::default(),
+                mission: id.into(),
+                run: text("runId")?,
+                route: text("requestedRouteId")?,
+                resolved_route: text("resolvedRouteId")?,
+                runtime: text("runtime")?,
+                sequence: view.next_sequence() - 1,
+                ledger_seq: view.next_ledger,
+                poisoned: false,
+                bytes: tail.len,
+                tail_end: tail.end,
+                keys: Vec::new(),
+                unsure: Vec::new(),
+                on_began: Vec::new(),
+                file: std::sync::Arc::new(file),
+                tail: Some(tail.state),
+                path: path.clone(),
+            })
+        })
+    }
     fn line(&mut self, value: Value) -> io::Result<()> {
         self.lines(vec![value])
     }

@@ -287,7 +287,10 @@ fn puts_the_description_on_the_live_line_not_the_tool() {
 // case: keeps the clock from when the call began
 #[test]
 fn keeps_the_clock_from_when_the_call_began() {
-    let events = long_call();
+    let mut events = long_call();
+    events[0]["occurredAt"] = json!("2026-09-30T09:00:00.000Z");
+    events[1]["occurredAt"] = json!("2026-09-30T09:00:05.000Z");
+    events[2]["occurredAt"] = json!("2026-09-30T09:00:12.000Z");
     assert_eq!(live_line(&events, true, "", false).unwrap().started_at, events[0]["occurredAt"].as_str().unwrap());
 }
 

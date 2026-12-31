@@ -129,9 +129,16 @@ fn animated_value_retargets_keeping_velocity() {
     a.animate_to(-50.0, motion::GLIDE, 0.1);
     assert!((a.sample(0.1) - x1).abs() < 1e-4);
     assert!((a.velocity(0.1) - v1).abs() < 1e-2);
+    let end = a.settle_time();
     a.retarget(-50.0, 0.2); // unchanged: no-op
+    assert_eq!(a.settle_time(), end, "unchanged retarget must not restart");
+    a.animate_to(-50.0, motion::DRIFT, 0.2);
+    assert_eq!(a.settle_time(), end, "unchanged animate_to must not restart");
     assert!(a.is_settled(5.0));
     assert!((a.sample(5.0) + 50.0).abs() < 1e-3);
+    a.retarget(25.0, 5.1);
+    assert_eq!(a.target(), 25.0);
+    assert!((a.sample(10.0) - 25.0).abs() < 1e-3);
     // Decay coasts to x + v/k.
     let mut d = Animated::new(0.0f32);
     d.release(1000.0, 0.0, Curve::Decay(Decay::IOS_NORMAL), 0.0);
@@ -173,6 +180,20 @@ fn css_linear_export() {
     let (css, ms) = motion::SETTLE.css_linear();
     assert!(css.starts_with("linear(0,") && css.ends_with(",1)"));
     assert!(ms > 200 && ms < 1000, "{ms}");
+    let stops: Vec<f32> = css
+        .strip_prefix("linear(")
+        .unwrap()
+        .strip_suffix(')')
+        .unwrap()
+        .split(',')
+        .map(|s| s.parse::<f32>().unwrap())
+        .collect();
+    assert!(stops.len() > 10, "enough stops to capture curve: {}", stops.len());
+    assert!(stops.windows(2).all(|w| w[1] >= w[0]), "critically damped SETTLE is monotone");
+    let mid = stops.len() / 2;
+    let t_mid = (mid as f32 / (stops.len() - 1) as f32) * (ms as f32 / 1000.0);
+    let expected_mid = motion::SETTLE.sample(0.0, 0.0, 1.0, t_mid).0;
+    assert!((stops[mid] - expected_mid).abs() < 2e-3 && stops[mid] > 0.7, "midpoint stop {} vs {}", stops[mid], expected_mid);
 }
 
 #[test]

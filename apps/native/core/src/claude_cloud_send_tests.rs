@@ -193,6 +193,10 @@ fn a_send_nobody_confirmed_is_said_to_be_unconfirmed_never_not_sent() {
     );
     assert_eq!(res1, expected);
 
+    assert_eq!(res1, CloudSendResult::Err {
+        message: "Locust could not confirm that Claude Code sent that. Look at the session on claude.ai before sending it again, so it does not arrive twice.".into(),
+    });
+
     let (res2, _) = send_with(
         ExecReply {
             code: 1,

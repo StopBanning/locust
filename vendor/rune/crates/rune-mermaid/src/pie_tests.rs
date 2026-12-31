@@ -36,6 +36,39 @@ fn draws_percentages_and_a_legend() {
         assert!(texts.contains(&t), "{t} in {texts:?}");
     }
     assert!(!texts.contains(&"4%"), "a sliver has no room for its percentage: {texts:?}");
+    let fills: Vec<_> = s.ops.iter().filter_map(|op| match op {
+        crate::canvas::Op::Fill(_, color) => Some(*color),
+        _ => None,
+    }).collect();
+    assert_eq!(fills.len(), 6, "three slices and three swatches");
+    assert_eq!(fills[..3], fills[3..], "each swatch matches its slice");
+    let rows = ["Dogs", "Cats", "Fish"].map(|name| s.labels.iter().find(|l| l.text == name).unwrap().at[1]);
+    assert!(rows.windows(2).all(|w| w[0] < w[1]), "legend rows stack");
     let budget = format!("pie\n{}", (0..=MAX_ITEMS).map(|i| format!("\"s{i}\" : 1")).collect::<Vec<_>>().join("\n"));
     assert!(crate::parse(&budget).is_none());
+}
+
+#[test]
+fn a_label_used_again_keeps_its_first_slice() {
+    // pieDb.ts addSection: a section whose label is already there is left out.
+    let p = pie("pie\n\"Dogs\" : 10\n\"Cats\" : 5\n\"Dogs\" : 99");
+    assert_eq!(p.slices, [("Dogs".to_owned(), 10.0), ("Cats".to_owned(), 5.0)]);
+}
+
+#[test]
+fn a_slice_under_one_percent_is_in_the_legend_but_not_the_pie() {
+    // pieRenderer.ts createPieArcs leaves out values under 1% of the whole; the legend lists every section.
+    let paint = DiagramStyle::neutral(false);
+    let with = crate::scene("pie\n\"Big\" : 995\n\"Tiny\" : 5", &paint, None).unwrap();
+    let without = crate::scene("pie\n\"Big\" : 995", &paint, None).unwrap();
+    assert!(with.labels.iter().any(|l| l.text == "Tiny"), "listed in the legend");
+    let fills = |s: &crate::canvas::Scene| s.ops.iter().filter(|o| matches!(o, crate::canvas::Op::Fill(..))).count();
+    assert_eq!(fills(&with), fills(&without) + 1, "one more fill: the legend's swatch, no slice");
+}
+
+#[test]
+fn a_slice_named_like_a_keyword_is_a_slice() {
+    let p = pie("pie\nshowDataFlag : 10");
+    assert!(!p.show_data);
+    assert_eq!(p.slices, [("showDataFlag".to_owned(), 10.0)]);
 }

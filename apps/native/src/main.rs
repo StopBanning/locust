@@ -1861,6 +1861,12 @@ fn composer_mode_for(s: &State, page: pages::Page) -> Option<&str> {
 
 fn pick_composer_model(s: &mut State, teammate: &str, pick: TurnPick) {
     let page = page_shown(s);
+    if composer_target(s).is_some_and(|target| target.teammate.id == teammate) && cloud_tasks::keeps_its_model(s, &pick) {
+        // Back from another agent it is the chat's own model again; any other one, or another level, cannot be had there.
+        if !cloud_tasks::began_with(s, &pick) { s.composer_note = Some(cloud_tasks::NO_MODEL_HERE.into()); }
+        s.picks.remove(teammate);
+        return;
+    }
     if page == pages::Page::Conversation {
         s.picks.insert(teammate.to_owned(), pick);
     } else {
@@ -1869,6 +1875,7 @@ fn pick_composer_model(s: &mut State, teammate: &str, pick: TurnPick) {
 }
 
 fn pick_composer_mode(s: &mut State, mode: String) {
+    if cloud_tasks::in_codex_cloud(s) { return; }
     let page = page_shown(s);
     if page == pages::Page::Conversation {
         s.composer_mode = Some(mode);
@@ -1900,7 +1907,7 @@ fn can_send(s: &State) -> bool {
     !s.demo
         && (s.load_error.is_none() || target.ledger.is_some())
         && !s.team.is_pending()
-        && s.flight.is_none()
+        && (s.flight.is_none() || leaves_a_running_turn(s))
         && !send_away::blocks_send(s)
         && (target.conversation.is_none() || s.opening_teammate.is_none())
         && !target.ledger.is_some_and(|pane| pane.loading)
@@ -1911,8 +1918,14 @@ fn can_send(s: &State) -> bool {
         && (!s.draft.text.trim().is_empty() || !s.attached.is_empty() || !s.diff_notes.waiting.is_empty() || !s.page_points.chips.is_empty())
 }
 
+/// A new cloud chat leaves the conversation on screen, and the turn running in it goes on: nothing waits for that.
+fn leaves_a_running_turn(s: &State) -> bool {
+    cloud_tasks::starts_its_own_chat(s) && !s.sending.is_pending() && s.flight.as_ref().is_some_and(|flight| flight.message.is_none())
+}
+
 fn can_queue(s: &State) -> bool {
     !startup_engine_waiting(s) && !recent_owner_waiting(s) && !background_runs::chosen(s) && !background_runs::pending(s) && compare_view::asked(s).is_none()
+        && !cloud_tasks::starts_its_own_chat(s)
         && composer_wiring::composer_queue_waiting(s)
         && composer_target(s).is_some()
         && queue_front(s).is_none()
@@ -2005,12 +2018,15 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
         Some(row) => row.issue.as_ref().and_then(locust_core::github_issues::StartedIssue::from_json),
         None => original.as_ref().and_then(|draft| issue_list::staged_for(s, &draft.words)),
     };
-    let draft_key = composer::draft_key(target.conversation_id(), &target.teammate.id);
+    // Only the box's own press is the one Cloud was turned on for.
+    let codex_cloud = original.is_some() && cloud.is_none() && cloud_tasks::as_a_chat(s);
+    let own_chat = codex_cloud && cloud_tasks::starts_its_own_chat(s);
+    let draft_key = composer::draft_key(target.conversation_id().filter(|_| !own_chat), &target.teammate.id);
     let queue_key = queue_key_now(s);
     let mut header = target.teammate.clone();
     let teammate_id = header.id.clone();
-    let conversation_id = target.conversation_id().map(str::to_owned);
-    let after_tip = target.ledger.map(|p| p.snapshot.tip.clone()).filter(|tip| !tip.is_empty());
+    let conversation_id = target.conversation_id().filter(|_| !own_chat).map(str::to_owned);
+    let after_tip = target.ledger.filter(|_| !own_chat).map(|p| p.snapshot.tip.clone()).filter(|tip| !tip.is_empty());
     let page = target.page;
     let from_page = page != pages::Page::Conversation;
     let crosses_runtimes = handoff_divider::crosses_runtimes(s);
@@ -2049,6 +2065,9 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
         s.page_picks.remove(&(page, teammate_id.clone()))
             .or_else(|| (page == pages::Page::Home).then_some(s.saved_home_setup.as_ref()).flatten()
                 .map(|(pick, _)| pick.clone()))
+    } else if s.picks.get(&teammate_id).is_some_and(|pick| cloud_tasks::keeps_its_model(s, pick)) {
+        // Picked in another of the teammate's conversations: the chip here never named it, and it waits for that one.
+        None
     } else {
         take_turn_pick(s, &teammate_id)
     }.or_else(|| fresh_model.map(|model| TurnPick {
@@ -2061,7 +2080,9 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
         if pick.model != locust_core::models::ACCOUNT_DEFAULT { header.model = Some(pick.model.clone()); }
         if let Some(account) = &pick.account { header.account = account.clone(); }
     }
-    if from_page {
+    // Sent as a new cloud chat, the edit is let go. What it had set aside goes back to its box once these words have gone.
+    let left_edit = own_chat.then(|| s.edit.editing.take()).flatten();
+    if from_page || own_chat {
         // The new flight will be observed in the workroom. Retire the old view before giving it the flight.
         detach(s);
         s.ledger = None;
@@ -2074,6 +2095,9 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
             s.selected = usize::MAX;
         }
     }
+    // What is written while the task starts waits for it, not for the conversation left behind.
+    let queue_key = if own_chat && !from_page { queue_key_now(s) } else { queue_key };
+    if codex_cloud { s.cloud.codex.on = false; }
     let comment_card = s.scout.pending_send_card_id.take().or_else(|| {
         s.scout
             .composer_card
@@ -2104,6 +2128,7 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
         pick: picked_here,
         left_out: s.left_out_by_you.clone(),
         references: references.clone().unwrap_or_default(),
+        codex_cloud,
     };
     send_away::begin(s, send_away::Origin { draft_key, queue_key, words: original_words, files, carried });
     send_away::set_named_project(s,named_project.clone());
@@ -2130,6 +2155,7 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
     }
     s.draft.clear();
     if consumes_files { s.attached.clear(); }
+    if let Some(left) = left_edit { edit_message::leave(s, left); }
     if from_page {
         pages::show(s, pages::Page::Conversation);
     }
@@ -2212,7 +2238,7 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
                         rewind,
                         folder: cloud.as_ref().map(|c| c.folder()).or_else(||named_project.as_ref().map(|m|m.to.clone())),
                         named_project_from: named_project.as_ref().map(|m|m.from.clone()),
-                        cloud_queue, cloud_after, picked_files,
+                        cloud_queue, cloud_after, picked_files, codex_cloud: own_chat,
                         ..Default::default()
                     };
                 if let Some(cloud) = cloud {
@@ -3311,7 +3337,7 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         }
     }
     if event.mods.shift && !event.mods.alt && event.is_command('m') {
-        if selected_conversation(s).is_some() {
+        if selected_conversation(s).is_some() && !cloud_tasks::in_codex_cloud(s) {
             thread_view::close_composer_menus(s);
             s.mode_menu = true;
         }
@@ -5023,7 +5049,12 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             .w_full().wrap().pretty_lines()
     }));
     let right = col().key("app-workroom").grow(1.0).min_w(0.0).min_h(0.0).h_full()
-        .child(col().key("workroom-policy-lane").w_full().children(policy_alert))
+        .child(col().key("workroom-policy-lane").w_full().children(policy_alert)
+            // Beside the sidebar (App.tsx:10760-10798), never across the glass panel it stands on.
+            .children(restored_folders_card::card(s, &p))
+            .children(backup_section::restore_notice_banner(s, &p))
+            .children(update_banner::restart_notice_banner(s, &p))
+            .children(window_crash_notice::view(s, &p)))
         .child(right.min_h(0.0).shrink());
     let mut body = row()
         .key("app-body")
@@ -5047,10 +5078,6 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let mut app = window_glass::window_ground(col().key("app-window").w_full().h_full(), s, &p)
         .children(window_glass::liquid_panel(s, &p, side_width))
         .child(rail::title_bar(s, &p, running))
-        .children(restored_folders_card::card(s, &p))
-        .children(backup_section::restore_notice_banner(s, &p))
-        .children(update_banner::restart_notice_banner(s, &p))
-        .children(window_crash_notice::view(s, &p))
         .children(remote_mcp_card::card(s, &p))
         .children(background_runs::header_badge(s, &p))
         .child(body)

@@ -950,6 +950,8 @@ impl Scout {
                 && mark.as_deref() != from.folder_mark.as_deref()
                 && !self.deps.folder_busy()
                 && let Some(result) = self.deps.run_check()
+                // Another project opened meanwhile: the check may have run there, and is not said of this one.
+                && self.deps.workspace_id() == workspace
                 && !self.deps.folder_busy()
             {
                 // Another project's check says nothing about this one's.

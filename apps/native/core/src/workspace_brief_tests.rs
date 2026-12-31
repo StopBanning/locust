@@ -81,4 +81,8 @@ fn a_runs_brief_is_bounded_after_the_other_runtimes_sections_are_gone() {
     // A file that is only another runtime's section is no brief for this one.
     let only = Folder::with(Some("<claude>\nOnly Claude.\n</claude>"));
     assert_eq!(read_workspace_brief(&only.0, Some("codex")), None);
+    // Another runtime's oversized section is stripped before the line cap is applied.
+    let claude_filler: Vec<String> = (0..MAX_BRIEF_LINES + 10).map(|i| format!("claude line {i}")).collect();
+    let big = Folder::with(Some(&format!("<claude>\n{}\n</claude>\n<codex>\nUse apply_patch.\n</codex>\nShared rule.", claude_filler.join("\n"))));
+    assert_eq!(read_workspace_brief(&big.0, Some("codex")), Some(LocustMdSetup { lines: 2, truncated: false }));
 }

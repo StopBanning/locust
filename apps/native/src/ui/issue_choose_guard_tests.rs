@@ -35,6 +35,17 @@ fn issue_choose_ignores_unlisted_or_stale_picker_requests() {
     s.ledger.as_mut().unwrap().conversation.conversation_id = Some("conv-a".into());
     let at = target(&s).expect("target");
     s.draft.replace_text("Keep my draft.");
+    s.issues.gh = Some(Arc::new(|args: &[&str], _at: &Path| {
+        let num = args.get(2).copied().unwrap_or("0");
+        Ok(serde_json::json!({
+            "title": "Crashes on start",
+            "url": format!("https://github.com/acme/hearth/issues/{num}"),
+            "body": "Should open only when listed and open.",
+            "labels": [],
+            "comments": []
+        })
+        .to_string())
+    }));
     s.issues.open = true;
     s.issues.picker_target = Some(at);
     s.issues.issues = vec![ListedIssue {
@@ -58,4 +69,13 @@ fn issue_choose_ignores_unlisted_or_stale_picker_requests() {
     settle(&mut s);
     assert!(s.issues_job.take().is_none(), "a closed/stale picker must not start a gh read");
     assert_eq!(s.draft.text, "Keep my draft.");
+
+    // With the picker open on the same target, choosing listed issue #5 must start a gh read.
+    s.issues.open = true;
+    choose(&mut s, 5);
+    settle(&mut s);
+    assert!(
+        matches!(s.issues_job.take(), Some(Answer::Opened(_, _, Some((_, started, _)))) if started.number == 5),
+        "a listed issue on an open current picker must start and complete a gh read"
+    );
 }

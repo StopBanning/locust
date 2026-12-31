@@ -560,6 +560,9 @@ pub fn save_theme(store: &Store, theme: ThemeChoice) -> Result<(), String> {
     let _lock=crate::shared_write::lock(store,"appearance.json")?;
     let empty = json!({"theme":"dark","look":"standard","glassGround":"desktop"});
     let mut file = store.seeded_json_locked("appearance.json", empty)?;
+    if !file.is_object() {
+        return Err("The saved appearance could not be read.".into());
+    }
     file["theme"] = json!(theme.as_str());
     if file.get("look").is_none() {
         file["look"] = json!("standard");
@@ -743,11 +746,13 @@ pub fn load_appearance(store: &Store) -> AppearancePrefs {
 pub fn change_appearance(store:&Store,change:impl FnOnce(&mut AppearancePrefs))->Result<AppearancePrefs,String>{
     let _lock=crate::shared_write::lock(store,"appearance.json")?;
     let mut file=store.seeded_json_locked("appearance.json",json!({"theme":"dark","look":"standard","glassGround":"desktop"}))?;
-    let mut prefs=appearance_from(&file)?;
+    let before=appearance_from(&file)?;
+    let mut prefs=before;
     change(&mut prefs);
-    file["theme"]=json!(prefs.theme.as_str());
-    file["look"]=json!(prefs.look.as_str());
-    file["glassGround"]=json!(prefs.glass_ground.as_str());
+    // Only what changed is written: a value a newer version saved reads as the default here and is kept.
+    if prefs.theme!=before.theme||file.get("theme").is_none(){file["theme"]=json!(prefs.theme.as_str());}
+    if prefs.look!=before.look||file.get("look").is_none(){file["look"]=json!(prefs.look.as_str());}
+    if prefs.glass_ground!=before.glass_ground||file.get("glassGround").is_none(){file["glassGround"]=json!(prefs.glass_ground.as_str());}
     store.save_json("appearance.json",&file)?;
     Ok(prefs)
 }

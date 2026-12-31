@@ -85,6 +85,14 @@ fn uses_the_windows_known_folder_even_if_the_process_changes_program_data() {
 #[test]
 fn reads_a_development_override_once_without_changing_its_bytes() {
     let contents = b"{ \"version\": 1, \"highestMode\": \"plan\", \"otherApps\": false }\n";
+    if std::env::var_os("LOCUST_POLICY_OVERRIDE_ONCE_CHILD").is_some() {
+        let path = std::env::var("LOCUST_POLICY_FILE").unwrap();
+        let first = current();
+        assert_eq!(Value::Object(first.policy.clone()), json!({"version": 1, "highestMode": "plan", "otherApps": false}));
+        std::fs::write(&path, "{}").unwrap();
+        assert_eq!(current(), first);
+        return;
+    }
     let f = Fixture::new(Some(contents));
     let (loaded, notes) = f.read();
     std::fs::write(f.path(), "{}").unwrap();
@@ -99,6 +107,14 @@ fn reads_a_development_override_once_without_changing_its_bytes() {
     let env = move |k: &str| (k == "LOCUST_POLICY_FILE").then(|| path.clone());
     let known = || Ok("C:\\ProgramData".to_owned());
     assert_eq!(organization_policy_path(&options(true, "linux", &env, &known)).unwrap(), "/etc/locust/policy.json");
+    let ran = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "org_policy::tests::reads_a_development_override_once_without_changing_its_bytes"])
+        .env("LOCUST_POLICY_OVERRIDE_ONCE_CHILD", "1")
+        .env("LOCUST_POLICY_FILE", f.path())
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&ran.stdout);
+    assert!(ran.status.success() && out.contains("1 passed"), "{out}\n{}", String::from_utf8_lossy(&ran.stderr));
 }
 
 #[test]
@@ -346,6 +362,14 @@ fn a_policy_on_one_thread_is_not_seen_on_another_and_leaves_when_cleared() {
 // case: loads once at launch, keeps the test seam out of packaged builds and exposes errors in the window
 #[test]
 fn the_launch_read_happens_once_and_its_seam_is_only_for_unpackaged_builds() {
+    if std::env::var_os("LOCUST_POLICY_ONCE_CHILD").is_some() {
+        let path = std::env::var("LOCUST_POLICY_FILE").unwrap();
+        let first = current();
+        assert_eq!(Value::Object(first.policy.clone()), json!({"phone": false}));
+        std::fs::write(&path, "{}").unwrap();
+        assert_eq!(current(), first);
+        return;
+    }
     let f = Fixture::new(Some(br#"{"phone":false}"#));
     // A test build is unpackaged (debug or release), so the app's own launch read takes the override...
     assert_eq!(Value::Object(f.read().0.policy), json!({"phone": false}));
@@ -356,6 +380,14 @@ fn the_launch_read_happens_once_and_its_seam_is_only_for_unpackaged_builds() {
     assert_eq!(read_organization_policy(&options(true, "linux", &env, &known), &|_| Err(std::io::Error::from(std::io::ErrorKind::NotFound)), &mut |_| {}).path, "/etc/locust/policy.json");
     // Read once: what the process holds stays as it was read (the window shows its error: settings_panel's broken-policy alert).
     assert_eq!(current(), current());
+    let ran = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "org_policy::tests::the_launch_read_happens_once_and_its_seam_is_only_for_unpackaged_builds"])
+        .env("LOCUST_POLICY_ONCE_CHILD", "1")
+        .env("LOCUST_POLICY_FILE", f.path())
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&ran.stdout);
+    assert!(ran.status.success() && out.contains("1 passed"), "{out}\n{}", String::from_utf8_lossy(&ran.stderr));
 }
 
 // case: refuses an unmetered launch when the monthly cap cannot be enforced

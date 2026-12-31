@@ -129,7 +129,7 @@ impl AnimationStore {
         let mut at = self.time_of(t) + kf.delay as f64;
         let mut prev = init;
         let frames = &kf.frames;
-        for _ in 0..kf.repeat {
+        for round in 1..=kf.repeat {
             for (k, frame) in frames.iter().enumerate() {
                 let v = lanes(&frame.value());
                 let dur = frame.duration();
@@ -139,8 +139,9 @@ impl AnimationStore {
                         Keyframe::Spring { spring, .. } => (Curve::Spring(spring), None),
                         Keyframe::Move { .. } => (Curve::Instant, None),
                         Keyframe::Cubic { duration, .. } => {
-                            // Catmull-Rom tangent at this keyframe's end, if the next one is cubic too.
-                            let next = frames.get(k + 1).or(if kf.repeat > 1 { frames.first() } else { None });
+                            // Catmull-Rom tangent at this keyframe's end, if the next one is cubic too: the last
+                            // round's end has none, and comes to rest.
+                            let next = frames.get(k + 1).or(if round < kf.repeat { frames.first() } else { None });
                             let m = match next {
                                 Some(Keyframe::Cubic { value, duration: d2 }) => {
                                     let nv = lanes(value);

@@ -313,3 +313,255 @@ fn painting_a_paragraph_of_ringed_code_and_struck_words_grows_with_their_number_
     });
     assert!(g < 8.0, "four times the pieces took {g:.1} times the steps");
 }
+
+struct Coded { pieces: usize, pills: bool }
+
+/// A paragraph of `n` pieces: inline code on a rounded background (which reserves its padding with
+/// boxes in the line, as a chip does), struck-out words and highlighted ones; with `pills`, a
+/// selectable paragraph of pills instead.
+fn coded(c: &Coded, _: &mut rune::Cx<Coded>) -> rune::El {
+    use rune::{PillStyle, TextHighlight};
+    let (mut text, mut spans, mut strikes, mut highlights, mut pills) = (String::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for i in 0..c.pieces {
+        let start = text.len();
+        match i % 4 {
+            0 => { text.push_str("code"); spans.push(Span::new(start, text.len()).mono().inline_bg(ink(i), 2.0, 4.0)); }
+            1 => { text.push_str("gone"); strikes.push((start, text.len(), None)); }
+            2 => { text.push_str("seen"); highlights.push(TextHighlight::new(start..text.len(), ink(i))); }
+            _ => text.push_str("word"),
+        }
+        if c.pills && i % 4 == 3 {
+            pills.push((start..text.len(), PillStyle::new().bg(ink(i))));
+        }
+        text.push(' ');
+    }
+    let style = TextStyle::new(14.0, 400.0).lh(20.0);
+    let para = rune::rich(text, spans).key("coded").font(style).w(300.0);
+    if c.pills {
+        para.pills(pills).selectable(true)
+    } else {
+        para.strikes(strikes).text_highlights(highlights)
+    }
+}
+
+fn press_key(rt: &mut rune::Runtime<Coded>, c: char) {
+    rt.key(rune::KeyEvent { key: rune::Key::Command(c), mods: rune::Mods { cmd: true, ..rune::Mods::default() } });
+    rt.frame(1.0 / 60.0);
+}
+
+/// Selects the whole of `coded`: a double-click on its first word, then Cmd+A.
+fn select_all(rt: &mut rune::Runtime<Coded>) {
+    let e = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("coded")).unwrap();
+    let (x, y) = (e.rect[0] + 6.0, e.rect[1] + 10.0);
+    for _ in 0..2 {
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+    }
+    press_key(rt, 'a');
+    assert!(rt.selected_text().is_some_and(|t| t.len() > 20), "{:?}", rt.selected_text());
+}
+
+#[test]
+fn painting_strikes_highlights_and_a_selection_over_inline_code_and_pills_grows_with_their_number_not_its_square() {
+    let g = growth(160, |n| {
+        let mut rt = rune::Runtime::new(Coded { pieces: n, pills: false }, coded, (640.0, 8000.0), rune::Env::new(true, 2.0));
+        rt.frame(0.0);
+        assert!(rt.instances.len() > n, "{} drawn", rt.instances.len());
+    });
+    assert!(g < 8.0, "strikes and highlights: four times the pieces took {g:.1} times the steps");
+    let g = growth(160, |n| {
+        let mut rt = rune::Runtime::new(Coded { pieces: n, pills: true }, coded, (640.0, 8000.0), rune::Env::new(true, 2.0));
+        rt.frame(0.0);
+        select_all(&mut rt);
+        rt.frame(1.0);
+    });
+    assert!(g < 8.0, "a selection over pills: four times the pieces took {g:.1} times the steps");
+}
+
+struct Marked { words: usize }
+
+/// A paragraph of `n` words, each its own highlight with its own letter colour.
+fn marked(m: &Marked, _: &mut rune::Cx<Marked>) -> rune::El {
+    use rune::TextHighlight;
+    let (mut text, mut highlights) = (String::new(), Vec::new());
+    for i in 0..m.words {
+        let start = text.len();
+        text.push_str(["lit", "word", "glow"][i % 3]);
+        highlights.push(TextHighlight::new(start..text.len(), ink(i).alpha(0.3)).color(ink(i + 1)));
+        text.push(' ');
+    }
+    rune::rich(text, Vec::new()).key("marked").font(TextStyle::new(14.0, 400.0).lh(20.0)).w(600.0).text_highlights(highlights)
+}
+
+#[test]
+fn colouring_the_letters_of_many_highlights_grows_with_their_number_not_its_square() {
+    let g = growth(150, |n| {
+        let mut rt = rune::Runtime::new(Marked { words: n }, marked, (640.0, 8000.0), rune::Env::new(true, 2.0));
+        rt.frame(0.0);
+        assert!(rt.instances.len() > 3 * n, "{} drawn", rt.instances.len());
+    });
+    assert!(g < 8.0, "four times the highlights took {g:.1} times the steps");
+}
+
+struct Mixed { pieces: usize }
+
+/// Paragraphs every looked-up decoration serves at once: inline code, struck and pill words,
+/// overlapping highlights (some colouring their letters, one ringed, one only a background over a
+/// coloured one), a link across lines, right-to-left words, a selectable paragraph of pills, and
+/// texts cut short by "…" (at the end, the start, the middle, and after two lines) whose
+/// highlights reach past the cut, and pills whose labels wrap.
+fn mixed(m: &Mixed, _: &mut rune::Cx<Mixed>) -> rune::El {
+    use rune::{Link, LinkPaint, PillStyle, TextHighlight, col};
+    let style = TextStyle::new(14.0, 400.0).lh(20.0);
+    let (mut text, mut spans, mut strikes, mut highlights, mut pills) = (String::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for i in 0..m.pieces {
+        let start = text.len();
+        text.push_str(["code", "gone", "seen", "word", "שלום", "pill"][i % 6]);
+        let r = start..text.len();
+        match i % 6 {
+            0 => spans.push(Span::new(r.start, r.end).mono().inline_bg(ink(i), 2.0, 4.0)),
+            1 => strikes.push((r.start, r.end, if i % 4 == 1 { Some(ink(i)) } else { None })),
+            5 => pills.push((r.clone(), PillStyle::new().bg(ink(i)))),
+            _ => {}
+        }
+        let hl = TextHighlight::new(r.start..(r.end + 6).min(r.start + 40), ink(i).alpha(0.3));
+        highlights.push(match i % 5 {
+            0 | 2 => hl.color(ink(i + 2)),
+            1 => hl,
+            3 => hl.color(ink(i + 3)).ring(ink(i + 4), 1.0),
+            _ => TextHighlight::new(r, ink(i).alpha(0.2)),
+        });
+        text.push(' ');
+    }
+    let len = text.len();
+    highlights.retain(|h| h.range().end <= len);
+    let paint = LinkPaint::new().bg(ink(3)).ring(ink(4), 1.0).underline(ink(5));
+    let link_end = (len / 2).max(1);
+    let link_end = (link_end..=len).find(|&k| text.is_char_boundary(k)).unwrap_or(len);
+    let link_start = (len / 4..link_end).find(|&k| text.is_char_boundary(k)).unwrap_or(0);
+    let para = |key: &str, w: f32| rune::rich(text.clone(), spans.clone()).key(key).font(style).w(w)
+        .strikes(strikes.clone()).text_highlights(highlights.clone());
+    col().w_full().h_full().padding(8.0).gap(8.0)
+        .child(para("mixed", 260.0).link(Link::new(link_start..link_end, "half").hover(paint)).on_link(|_: &mut Mixed, _, _| {}))
+        .child(para("pills", 300.0).pills(pills.clone()).selectable(true))
+        .child(para("cut", 220.0).truncate())
+        .child(para("head", 220.0).truncate_head())
+        .child(para("middle", 220.0).truncate_middle())
+        .child(para("clamped", 240.0).max_lines(2))
+        .child(long_pills(m.pieces))
+}
+
+/// A narrow paragraph of pills whose labels are wider than a line, so each wraps onto the next.
+fn long_pills(pieces: usize) -> rune::El {
+    use rune::PillStyle;
+    let (mut text, mut pills) = (String::new(), Vec::new());
+    for i in 0..pieces.div_ceil(6) {
+        text.push_str(["see ", "and ", "then "][i % 3]);
+        let start = text.len();
+        text.push_str("a label far too long for one line of this narrow paragraph");
+        pills.push((start..text.len(), PillStyle::new().bg(ink(i))));
+        text.push_str(" done. ");
+    }
+    rune::rich(text, Vec::new()).key("long pills").font(TextStyle::new(14.0, 400.0).lh(20.0)).w(150.0).pills(pills)
+}
+
+#[test]
+fn indexed_line_and_highlight_lookups_draw_what_walking_every_line_and_highlight_did() {
+    let new = |plain: bool, pieces: usize| {
+        rune::text::set_plain_span_lookups(plain);
+        let mut rt = rune::Runtime::new(Mixed { pieces }, mixed, (640.0, 2400.0), rune::Env::new(true, 2.0));
+        rt.frame(0.0);
+        rt.frame(1.0);
+        rune::text::set_plain_span_lookups(false);
+        rt
+    };
+    let picture = |rt: &rune::Runtime<Mixed>| -> Vec<String> {
+        rt.instances.iter().map(|i| format!("{:?} {:?} {:?} {:?} {:?} {:?} {:?}", i.rect, i.radii, i.fill, i.border, i.params, i.uv, i.clip)).collect()
+    };
+    let same = |what: &str, a: &rune::Runtime<Mixed>, b: &rune::Runtime<Mixed>| {
+        let (a, b) = (picture(a), picture(b));
+        assert!(!b.is_empty(), "{what}: nothing drawn");
+        assert_eq!(a.len(), b.len(), "{what}: instance count");
+        for (k, (x, y)) in a.iter().zip(&b).enumerate() {
+            assert_eq!(x, y, "{what}: instance {k}");
+        }
+    };
+    let run = |rt: &mut rune::Runtime<Mixed>, plain: bool, f: &dyn Fn(&mut rune::Runtime<Mixed>)| {
+        rune::text::set_plain_span_lookups(plain);
+        f(rt);
+        rune::text::set_plain_span_lookups(false);
+    };
+    for pieces in [1, 7, 30, 61, 120] {
+        let (mut walked, mut indexed) = (new(true, pieces), new(false, pieces));
+        same(&format!("{pieces} pieces"), &walked, &indexed);
+        let marked = indexed.instances.iter().filter(|i| i.params[1] == rune::render::KIND_GLYPH).count();
+        assert!(marked > 4 * pieces, "{pieces} pieces: {marked} glyphs");
+        // The pills' paragraph selected whole, and then the link hovered on its second line.
+        let pick = |rt: &mut rune::Runtime<Mixed>| {
+            let e = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("pills")).unwrap();
+            let (x, y) = (e.rect[0] + 6.0, e.rect[1] + 10.0);
+            for _ in 0..2 {
+                rt.pointer_move(x, y);
+                rt.pointer_down(x, y);
+                rt.pointer_up(x, y);
+                rt.frame(1.0 / 60.0);
+            }
+            rt.key(rune::KeyEvent { key: rune::Key::Command('a'), mods: rune::Mods { cmd: true, ..rune::Mods::default() } });
+            rt.frame(1.0 / 60.0);
+            rt.frame(1.0);
+        };
+        run(&mut walked, true, &pick);
+        run(&mut indexed, false, &pick);
+        assert!(indexed.selected_text().is_some_and(|t| t.len() >= 4 * pieces), "{pieces} pieces: {:?}", indexed.selected_text());
+        same(&format!("{pieces} pieces, pills selected"), &walked, &indexed);
+        // Selections that begin or end at a pill's edges, which take its chips or leave them.
+        let content = indexed.elements().into_iter().find(|e| e.key.as_deref() == Some("pills")).and_then(|e| e.text).unwrap();
+        let at: Vec<usize> = content.match_indices("pill").map(|(k, _)| k).collect();
+        let mut picks = Vec::new();
+        for (k, &p) in at.iter().enumerate().take(3) {
+            picks.push(p..p + 4);
+            picks.push(p + 1..p + 4);
+            picks.push(p..p + 3);
+            if let Some(&q) = at.get(k + 1) {
+                picks.push(p + 4..q);
+                picks.push(p + 2..q + 2);
+            }
+        }
+        for r in picks {
+            let select = |rt: &mut rune::Runtime<Mixed>| {
+                let r = r.clone();
+                rt.update(move |_, tx| tx.select_text("pills", r));
+                rt.frame(1.0 / 60.0);
+                rt.frame(1.0);
+            };
+            run(&mut walked, true, &select);
+            run(&mut indexed, false, &select);
+            assert_eq!(indexed.selected_text().as_deref(), content.get(r.clone()), "{pieces} pieces: {r:?}");
+            same(&format!("{pieces} pieces, {r:?} selected"), &walked, &indexed);
+        }
+        let link = indexed.elements().into_iter().find(|e| e.key.as_deref() == Some("half"));
+        if let Some(l) = link {
+            let aim = (l.rect[0] + 2.0, l.rect[1] + l.rect[3] - 4.0);
+            let hover = move |rt: &mut rune::Runtime<Mixed>| {
+                rt.pointer_move(aim.0, aim.1);
+                rt.frame(1.0 / 60.0);
+                rt.frame(1.0);
+            };
+            run(&mut walked, true, &hover);
+            run(&mut indexed, false, &hover);
+            same(&format!("{pieces} pieces, link hovered"), &walked, &indexed);
+        }
+    }
+}
+
+#[test]
+fn painting_a_paragraph_of_many_pills_grows_with_their_number_not_its_square() {
+    let g = growth(160, |n| {
+        let mut rt = rune::Runtime::new(Coded { pieces: 4 * n, pills: true }, coded, (640.0, 16000.0), rune::Env::new(true, 2.0));
+        rt.frame(0.0);
+        assert!(rt.instances.len() > n, "{} drawn", rt.instances.len());
+    });
+    assert!(g < 8.0, "four times the pills took {g:.1} times the steps");
+}

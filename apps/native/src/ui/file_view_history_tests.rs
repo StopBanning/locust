@@ -140,6 +140,17 @@ fn historical_chips_live_in_one_hairlined_band_with_their_prompt_titles() {
     let first = node("file-history-turn-0");
     let second = node("file-history-turn-1");
     let now = node("file-history-now");
+    let band = node("file-history-strip");
+    let tokens = crate::look::tokens(false);
+    assert_eq!(band.border, tokens.color("border-hairline"));
+    let edges = rt.instances.iter().find(|instance| instance.params[1] == rune::render::KIND_RECT
+        && instance.params[0] > 0.0 && instance.rect.iter().zip(band.rect).all(|(a, b)| (*a - b).abs() <= 1.0)
+        && instance.border[3] > 0.0).map(|instance| instance.uv).unwrap_or([0.0; 4]);
+    assert_eq!(edges, [0.0, 0.0, 1.0, 0.0], "only the bottom hairline is painted on the strip: {edges:?}");
+    assert!((first.rect[1] - band.rect[1] - tokens.px("space-3")).abs() < 0.5,
+        "strip top padding: {:?} inside {:?}", first.rect, band.rect);
+    assert!((band.rect[0] + band.rect[2] - (now.rect[0] + now.rect[2]) - tokens.px("space-5")).abs() < 0.5,
+        "strip right padding: {:?} inside {:?}", now.rect, band.rect);
     assert_eq!(first.help.as_deref(), Some("Write the plan"));
     assert_eq!(second.help.as_deref(), Some("Change the day"));
     assert_eq!(now.help.as_deref(), Some("The file as it is on disk now"));

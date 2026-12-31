@@ -115,6 +115,25 @@ fn throws_when_the_process_fails_so_the_menu_shows_nothing_from_it() {
     assert_eq!(run_claude_context(&command("exit 3"), &Stop::default()), Err(NOT_AVAILABLE.to_owned()));
 }
 
+/// Something the process started kept its output open, and the next turn waited for that to end.
+#[cfg(unix)]
+#[test]
+fn stopping_does_not_wait_for_what_the_process_left_running() {
+    for script in ["sleep 60 & wait", "sleep 60 & exit 0"] {
+        let stop = Arc::new(Stop::default());
+        let begun = Instant::now();
+        std::thread::spawn({
+            let stop = stop.clone();
+            move || {
+                std::thread::sleep(Duration::from_millis(300));
+                stop.stop();
+            }
+        });
+        assert_eq!(run_claude_context(&command(script), &stop), Err(NOT_AVAILABLE.to_owned()), "{script}");
+        assert!(begun.elapsed() < Duration::from_secs(40), "{script}: waited {:?}", begun.elapsed());
+    }
+}
+
 // the reader
 
 fn launch() -> ClaudeContextLaunch {

@@ -407,7 +407,8 @@ impl Apple {
                 match super::process::read_line(&mut reader, &mut line) {
                     Ok(0) => break,
                     Ok(_) if line.len() as u64 > MAX_LINE => {
-                        let _ = tx.try_send(Err(err("Apple's on-device model sent a line longer than 1 MiB")));
+                        eprintln!("Apple's helper sent a line longer than {MAX_LINE} bytes.");
+                        reader_control.fail(OVERFLOW_MESSAGE);
                         break;
                     }
                     Ok(_) => {
@@ -431,7 +432,7 @@ impl Apple {
                         }
                     }
                     Err(e) => {
-                        let _ = tx.try_send(Err(e));
+                        reader_control.fail(format!("Locust could not read what Apple's on-device model sent: {e}"));
                         break;
                     }
                 }

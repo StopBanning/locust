@@ -443,6 +443,14 @@ impl<S: 'static> Runtime<S> {
             self.text.set_glide(glide);
             let r_origin = if scale_motion == ScaleMotion::Still { origin } else { [0.0, 0.0] };
             let has_hl_fg = spec.highlights.iter().any(|h| h.fg.is_some());
+            // The highlight colouring each byte's letters (the latest with a colour over it), looked
+            // up per glyph rather than scanned; a plain lookup scans as before.
+            let hl_fg = (has_hl_fg && !crate::text::plain()).then(|| {
+                crate::text::Latest::new(spec.highlights.iter().enumerate().filter(|(_, h)| h.fg.is_some()).map(|(k, h)| {
+                    let (a, b) = n.elided.map_or((h.start as usize, h.end as usize), |e| e.mark(h.start as usize, h.end as usize, false));
+                    (a.min(u32::MAX as usize) as u32, b.min(u32::MAX as usize) as u32, k)
+                }))
+            });
             // A cell of a longer run draws its slice of the run's glyphs, shaped in context.
             let zoom = if let (Some(r), Some((_, at))) = (&n.run_layout, &spec.advance_in)
                 && let Some(x) = r.x(*at)
@@ -488,10 +496,13 @@ impl<S: 'static> Runtime<S> {
                     f = premul(c, o, srgb);
                 }
                 if has_hl_fg
-                    && let Some(c) = spec.highlights.iter().rev().find_map(|h| {
-                        let (a, b) = n.elided.map_or((h.start as usize, h.end as usize), |e| e.mark(h.start as usize, h.end as usize, false));
-                        ((q.byte as usize) >= a && (q.byte as usize) < b).then_some(h.fg).flatten()
-                    })
+                    && let Some(c) = match &hl_fg {
+                        Some(cover) => cover.at(q.byte).and_then(|k| spec.highlights[k].fg),
+                        None => spec.highlights.iter().rev().inspect(|_| crate::text::step(1)).find_map(|h| {
+                            let (a, b) = n.elided.map_or((h.start as usize, h.end as usize), |e| e.mark(h.start as usize, h.end as usize, false));
+                            ((q.byte as usize) >= a && (q.byte as usize) < b).then_some(h.fg).flatten()
+                        }),
+                    }
                 {
                     f = premul(c, o, srgb);
                 }

@@ -550,6 +550,34 @@ fn holds_the_session_to_the_mode_that_asks_with_allow_all_off_by_copilots_own_id
     events_until_end(&mut acp, |_, _| {});
     assert!(!agent.methods().iter().any(|m| m == "session/set_mode"));
     assert_eq!(AGENT_MODE, "https://agentclientprotocol.com/protocol/session-modes#agent");
+    let drifting = Agent::new(
+        r#"
+session = dict(sessionId='s1',
+    modes=dict(currentModeId=AUTOPILOT, availableModes=[dict(id=AGENT_MODE, name='Agent'), dict(id=AUTOPILOT, name='Autopilot')]),
+    configOptions=[dict(type='select', id='allow_all', currentValue='on', options=[dict(value='on'), dict(value='off')])])
+for m in messages():
+    if usual(m, session): continue
+    if m.get('method') == 'session/set_mode':
+        answer(m, {})
+    elif m.get('method') == 'session/set_config_option':
+        answer(m, dict(configOptions=[dict(type='select', id='allow_all', currentValue=m['params']['value'], options=[dict(value='on'), dict(value='off')])]))
+    elif m.get('method') == 'session/prompt':
+        ended(m)
+"#,
+    );
+    let mut drifting_cmd = drifting.command();
+    drifting_cmd.arg("--acp");
+    let super::super::copilot::Copilot::Acp(mut drifting_acp) = super::super::copilot::Copilot::spawn(&mut drifting_cmd).unwrap() else {
+        panic!("Copilot with --acp is the ACP driver");
+    };
+    drifting_acp.start(&turn(&drifting.dir, Mode::Ask, None, None)).unwrap();
+    events_until_end(&mut drifting_acp, |_, _| {});
+    let sent = drifting.sent();
+    let set_mode = sent.iter().find(|m| m["method"] == "session/set_mode").expect("switches Copilot back to Agent mode");
+    assert_eq!(set_mode["params"]["modeId"], AGENT_MODE);
+    let set_opt = sent.iter().find(|m| m["method"] == "session/set_config_option").expect("turns allow_all off");
+    assert_eq!(set_opt["params"]["configId"], "allow_all");
+    assert_eq!(set_opt["params"]["value"], "off");
 }
 
 #[cfg(windows)]

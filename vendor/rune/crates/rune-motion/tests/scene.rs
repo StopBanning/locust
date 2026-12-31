@@ -324,6 +324,13 @@ fn matched_geometry_morphs_one_surface() {
     let last = seen.last().unwrap().1;
     assert_eq!(last.rect, Rect::new(0.0, 100.0, 300.0, 200.0));
     assert_eq!(last.radius, Corners::all(12.0));
+    assert!(
+        (last.fill.r - white.r).abs() < 2e-3
+            && (last.fill.g - white.g).abs() < 2e-3
+            && (last.fill.b - white.b).abs() < 2e-3,
+        "panel fill morphed to white: {:?}",
+        last.fill
+    );
 }
 
 #[test]
@@ -495,9 +502,18 @@ fn a_frozen_ancestor_holds_screen_travel_without_frames() {
         s.frame_at(t);
     }
     assert!(!s.frame_at(t).animating, "the child arrived and its frozen parent asks for no frames");
+    assert_eq!(
+        s.presented(c).unwrap().rect.origin(),
+        Vec2::new(300.0, 300.0),
+        "child holds its screen destination while its ancestor stays frozen"
+    );
     s.set_time_scale(p, 1.0);
     let (seen, _) = run(&mut s, t, t + 3.0, c);
     assert!(!s.frame_at(t + 3.1).animating);
+    assert!(
+        seen.iter().all(|(_, pr)| pr.rect.origin() == Vec2::new(300.0, 300.0)),
+        "child stays pinned at destination while ancestor resumes"
+    );
     assert_eq!(seen.last().unwrap().1.rect.origin(), Vec2::new(300.0, 300.0));
 }
 
@@ -709,4 +725,41 @@ fn presenting_from_marked_nodes_presents_what_walking_every_node_did() {
             }
         }
     }
+}
+
+#[test]
+fn a_shape_half_drawn_turns_back_from_there() {
+    let id = NodeId(1);
+    let drawn = |s: &Scene| s.presented(id).unwrap().draw;
+    // Taken away while it still draws itself on, by an exit that doesn't undraw it.
+    let mut s = Scene::new();
+    let half = spec(0.0, 0.0, 100.0, 40.0).transition(Transition::asymmetric(Transition::draw(), Transition::opacity()));
+    s.insert(id, half, Mount::Animated);
+    s.frame_at(0.0);
+    let mut t = 0.0;
+    while drawn(&s) < 0.4 {
+        t += 1.0 / HZ;
+        s.frame_at(t);
+    }
+    let before = drawn(&s);
+    assert!(before < 0.9, "{before}");
+    s.remove(id);
+    s.frame_at(t);
+    assert!((drawn(&s) - before).abs() < 0.02, "{before} then {}", drawn(&s));
+    // Brought back while it undraws.
+    let mut s = Scene::new();
+    let both = spec(0.0, 0.0, 100.0, 40.0).transition(Transition::draw());
+    s.insert(id, both, Mount::Initial);
+    s.frame_at(0.0);
+    s.remove(id);
+    let mut t = 0.0;
+    while drawn(&s) > 0.6 {
+        t += 1.0 / HZ;
+        s.frame_at(t);
+    }
+    let before = drawn(&s);
+    assert!(before > 0.1, "{before}");
+    s.insert(id, both, Mount::Animated);
+    s.frame_at(t);
+    assert!((drawn(&s) - before).abs() < 0.02, "{before} then {}", drawn(&s));
 }

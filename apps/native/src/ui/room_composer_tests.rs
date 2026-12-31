@@ -355,3 +355,36 @@ fn a_finished_create_or_remove_leaves_the_room_opened_since() {
         assert!(crate::pages::is(s, crate::pages::Page::Rooms));
     });
 }
+
+#[test]
+fn a_task_given_to_one_then_another_then_the_first_again_ends_with_the_first() {
+    let (_temp, store, [a, _b], mut rt, _posted, changed) = two_rooms();
+    room_store::update_task(&store, RoomTaskRequest::Add { room_id: a.clone(), text: "Sort the shelves".into(), owner_id: None }).unwrap();
+    let task_id = room_store::get(&store, &a).unwrap().unwrap().tasks[0].task_id.clone();
+    let give = |to: &str| RoomTaskRequest::Assign { room_id: a.clone(), task_id: task_id.clone(), owner_id: Some(to.into()) };
+    let (hold, held) = channel::<()>();
+    rt.update(|s, _| {
+        s.rooms.change_job.request((), move |()| {
+            let _ = held.recv_timeout(Duration::from_secs(8));
+            Err("late".into())
+        });
+        for to in ["tm_wren", "tm_pip", "tm_pip", "tm_wren"] { submit_task(s, give(to)); }
+        assert_eq!(Vec::from(s.rooms.next_tasks.clone()), [give("tm_pip"), give("tm_wren")]);
+    });
+    let _ = hold.send(());
+    for _ in 0..3 {
+        wait(&changed);
+        rt.update(|s, tx| { poll_at(s, tx, 0); });
+    }
+    assert_eq!(room_store::get(&store, &a).unwrap().unwrap().tasks[0].owner_id.as_deref(), Some("tm_wren"));
+}
+
+/// A post for one teammate that failed joined the words being written for another, and then asked only the other.
+#[test]
+fn a_post_that_comes_back_still_asks_the_teammate_it_was_for() {
+    let mut rooms = RoomsState { draft_room: Some("room".into()), ask_to: vec!["tm_pip".into()], ..Default::default() };
+    rooms.draft.replace_text("For Pip.");
+    let sent = ("room".to_owned(), vec!["tm_wren".to_owned(), "tm_pip".to_owned()]);
+    give_back(&mut rooms, Some(&sent), "For Wren.");
+    assert_eq!((rooms.draft.text.as_str(), rooms.ask_to.join(" ")), ("For Wren.\n\nFor Pip.", "tm_pip tm_wren".into()));
+}

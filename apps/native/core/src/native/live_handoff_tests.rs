@@ -213,6 +213,10 @@ fn a_turn_on_a_cloud_computer_is_not_stopped_to_be_handed_over() {
     let marked = format!("{first}\n{rest}");
     std::fs::write(&path, marked).unwrap();
     assert_eq!(crate::engine_api::InProcess.handoff(request(&source)).unwrap_err(), super::super::live_handoff::ON_THE_CLOUD);
+    first["metadata"].as_object_mut().unwrap().remove("cloudComputer");
+    first["metadata"]["codexCloud"] = json!(true);
+    std::fs::write(&path, format!("{first}\n{rest}")).unwrap();
+    assert_eq!(crate::engine_api::InProcess.handoff(request(&source)).unwrap_err(), super::super::live_handoff::IN_CODEX_CLOUD);
     assert!(!with_running(|m| m[&source].load(Ordering::Acquire)), "it goes on");
     std::fs::write(&path, whole).unwrap();
     let_start.send(()).unwrap();

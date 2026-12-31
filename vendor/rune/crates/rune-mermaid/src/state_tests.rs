@@ -30,6 +30,20 @@ fn transitions_pseudostates_descriptions_and_composites() {
     assert!(s.states.iter().any(|st| st.kind == StateKind::End));
     assert!(s.states.iter().any(|st| st.id == "Check" && st.kind == StateKind::Choice));
     assert_eq!(s.states.iter().find(|st| st.id == "Applied").unwrap().desc, vec!["Card moves to Review"]);
+    let endpoint = |i: usize| match s.states[i].kind {
+        StateKind::Start => "start",
+        StateKind::End => "end",
+        _ => s.states[i].id.as_str(),
+    };
+    let transitions: Vec<_> = s.edges.iter().map(|e| (endpoint(e.from), endpoint(e.to), e.label.as_deref())).collect();
+    assert_eq!(transitions, [
+        ("start", "Queued", None),
+        ("Queued", "Applying", Some("turn starts")),
+        ("Applying", "Check", None),
+        ("Check", "Applied", Some("commit landed")),
+        ("Check", "Unapplied", Some("stalled")),
+        ("Applied", "end", None),
+    ]);
     let paint = DiagramStyle::neutral(true);
     assert!(draw(&s, &paint, None).is_some());
 }

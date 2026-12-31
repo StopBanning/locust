@@ -161,7 +161,7 @@ impl Scene {
             // Mid-entrance: keep the current look at p, land exactly on the removal effect at 0.
             let cur = lerp_fx(&n.fx_a, &n.fx_b, p);
             n.fx_a = target;
-            for k in 0..8 {
+            for k in 0..FX_ID.len() {
                 n.fx_b[k] = target[k] + (cur[k] - target[k]) / p.max(1e-3);
             }
         }
@@ -236,7 +236,7 @@ impl Scene {
             // Keep the current look at p, land exactly on identity at 1.
             let cur = lerp_fx(&n.fx_a, &n.fx_b, p);
             let q = (1.0 - p).max(1e-3);
-            for k in 0..8 {
+            for k in 0..FX_ID.len() {
                 n.fx_a[k] = (cur[k] - FX_ID[k] * p) / q;
             }
         }

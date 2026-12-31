@@ -56,7 +56,7 @@ fn reads_nothing_from_an_image_without_one_or_from_something_that_is_not_a_png()
 fn carries_name_role_look_and_model_and_no_id_folder_limit_or_model_of_your_own() {
     let card = team_card_of(&[
         json!({"teammateId": "tm_wren", "name": "Wren", "role": "Code & Migrations", "hue": "lime", "avatar": {"seed": 4321}, "createdAt": "2026-09-27T05:00:00.000Z",
-            "route": {"runtime": "claude", "model": "opus", "mode": "accept-edits", "effort": "high"}, "monthlyLimitUsd": 20, "worktree": true}),
+            "folder": "/Users/me/secret-project", "route": {"runtime": "claude", "model": "opus", "mode": "accept-edits", "effort": "high"}, "monthlyLimitUsd": 20, "worktree": true}),
         json!({"teammateId": "tm_juno", "name": "Juno", "role": "Code & Migrations", "hue": "lime", "avatar": {"seed": 8765}, "createdAt": "2026-09-27T05:00:00.000Z",
             "route": {"runtime": "opencode", "model": "own-1a2b3c4d/acme-70b", "mode": "ask"}}),
     ]);
@@ -68,7 +68,7 @@ fn carries_name_role_look_and_model_and_no_id_folder_limit_or_model_of_your_own(
     assert_eq!(card["teammates"][0]["route"], json!({"runtime": "claude", "model": "opus", "mode": "accept-edits", "effort": "high"}));
     assert!(card["teammates"][1].get("route").is_none(), "a model of the person's own does not travel");
     let said = card.to_string();
-    for kept_home in ["tm_", "monthlyLimitUsd", "worktree", "own-1a2b"] {
+    for kept_home in ["tm_", "folder", "secret-project", "monthlyLimitUsd", "worktree", "own-1a2b"] {
         assert!(!said.contains(kept_home), "{kept_home}: {said}");
     }
 }

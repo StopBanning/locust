@@ -78,6 +78,26 @@ fn ask_user_question_is_a_question_card_and_the_pick_is_the_tools_answer() {
     assert_eq!(told["behavior"], "allow", "{told}");
     assert_eq!(told["updatedInput"]["answers"], json!({"Which database should the fixture use?": "Postgres"}), "{told}");
     assert_eq!(told["updatedInput"]["questions"], which_database()["questions"], "{told}");
+    let mut two = which_database();
+    two["questions"].as_array_mut().unwrap().push(json!({
+        "question": "Which time zone?",
+        "options": [{"label": "UTC"}, {"label": "Local"}],
+    }));
+    let asked = ask(&host, "AskUserQuestion", two);
+    let next = self::card(&host);
+    assert_eq!(next.questions.len(), 2);
+    host.channel.decide(Answer::Answers {
+        approval_id: next.approval_id.clone(),
+        answers: vec![
+            (next.questions[1].id.clone(), vec!["UTC".into()]),
+            (next.questions[0].id.clone(), vec!["SQLite".into()]),
+        ],
+    }).unwrap();
+    let told = asked.join().unwrap().unwrap();
+    assert_eq!(told["updatedInput"]["answers"], json!({
+        "Which database should the fixture use?": "SQLite",
+        "Which time zone?": "UTC",
+    }), "{told}");
 }
 
 #[test]

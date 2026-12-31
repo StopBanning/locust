@@ -142,6 +142,7 @@ fn is_trusted_only_for_a_turn_that_resumes_a_session_that_did_not_compact() {
 
 #[test]
 fn is_set_aside_every_few_turns_regardless_so_the_whole_brief_comes_back() {
+    assert_eq!(FULL_BRIEF_EVERY, 8);
     let near = BriefRecord { turns: FULL_BRIEF_EVERY - 2, ..record() };
     assert!(brief_plan(true, false, Some(&near)).already_given.is_some());
     let due = BriefRecord { turns: FULL_BRIEF_EVERY - 1, ..record() };

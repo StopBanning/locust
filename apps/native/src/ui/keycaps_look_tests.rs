@@ -88,6 +88,19 @@ fn a_cap_is_a_small_raised_key_on_the_chip_ground_corners_of_6() {
     assert!(same(cap.border, l.c(token(edge.split_whitespace().nth(2).unwrap()))), "the control edge");
     assert!(same(cap.text_color.unwrap(), l.c(token(decl(".lc-keycaps kbd", "color")))), "secondary words");
     assert_eq!(decl(".lc-keycaps kbd", "box-shadow"), "inset 0 -1px 0 var(--lc-border-control)", "the key's lip");
+    let lip_color = l.c("border-control");
+    let lip_fills = [lip_color.premul(1.0), lip_color.premul_srgb(1.0)];
+    let has_lip = rt.instances.iter().any(|i| {
+        i.params[1] == rune::render::KIND_INSET
+            && (i.uv[0] - 0.0).abs() < 0.05
+            && (i.uv[1] + 1.0).abs() < 0.05
+            && (i.rect[0] - (cap.rect[0] + 1.0)).abs() < 0.75
+            && (i.rect[1] - (cap.rect[1] + 1.0)).abs() < 0.75
+            && (i.rect[2] - (cap.rect[2] - 2.0)).abs() < 0.75
+            && (i.rect[3] - (cap.rect[3] - 2.0)).abs() < 0.75
+            && lip_fills.iter().any(|want| (0..4).all(|k| (i.fill[k] - want[k]).abs() < 2e-3))
+    });
+    assert!(has_lip, "the drawn 1 cap must paint its inset bottom lip inside {:?}", cap.rect);
     // A wider key grows past the minimum by its padding and edge, centred.
     let pc = sheet("win32");
     let (_, words) = drawn_under(&pc, "Home");

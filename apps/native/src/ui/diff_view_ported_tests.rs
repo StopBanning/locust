@@ -382,6 +382,7 @@ fn a_diff_note_rounds_only_its_right_corners() {
         let drawn = rt.instances.iter()
             .find(|i| (0..4).all(|k| (i.rect[k] - note.rect[k]).abs() <= 1.0) && i.radii.iter().any(|r| *r > 0.0))
             .expect("the note's rounded box is drawn");
+        assert_eq!(drawn.radii, [0.0, control, control, 0.0], "only the right two corners are rounded");
         let mut radii = drawn.radii;
         radii.sort_by(f32::total_cmp);
         assert_eq!(radii, [0.0, 0.0, control, control], "two square corners and two of radius-control");

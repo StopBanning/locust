@@ -199,11 +199,23 @@ fn a_removed_lines_hatch_is_drawn_for_every_row_it_wraps_onto() {
     let line = "word ".repeat(60);
     let patch = format!("--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +1 @@\n-{line}\n same\n");
     for width in [820.0, 520.0, 380.0] {
-        let els = draw(&patch, true, width, false).elements();
+        let rt = draw(&patch, true, width, false);
+        let els = rt.elements();
         let tall = |key: &str| els.iter().find(|el| el.key.as_deref() == Some(key)).unwrap().rect[3];
         let rows = (tall("diff-row-0-0") / tall("diff-row-0-1")).round() as usize;
         assert!(rows > 1, "the line wraps at {width}");
         assert!(crate::diff_view::most_lines(&line) >= rows, "{rows} rows at {width}");
+        let edge = cell(&els, "diff-row-0-0", "diff-edge").unwrap();
+        let deepest = rt.instances.iter()
+            .filter(|i| {
+                i.params[1] == rune::render::KIND_TRIANGLE
+                    && i.rect[0] >= edge.rect[0] - 0.5
+                    && i.rect[0] + i.rect[2] <= edge.rect[0] + edge.rect[2] + 0.5
+            })
+            .map(|i| i.rect[1] + i.rect[3])
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert!(deepest >= edge.rect[1] + edge.rect[3] - 0.5,
+            "hatch stops above row foot at {width}: {deepest} < {:?}", edge.rect);
     }
 }
 
@@ -215,6 +227,15 @@ fn a_removed_lines_hatch_stays_inside_its_own_row() {
     let els = rt.elements();
     let (edge, line) = (cell(&els, "diff-row-0-0", "diff-edge").unwrap(), cell(&els, "diff-row-0-1", "diff-code").unwrap());
     assert!(edge.rect[1] + edge.rect[3] <= line.rect[1] + 0.5);
+    let hatches: Vec<_> = rt.instances.iter().filter(|i| {
+        i.params[1] == rune::render::KIND_TRIANGLE
+            && i.rect[0] >= edge.rect[0] - 0.5
+            && i.rect[0] + i.rect[2] <= edge.rect[0] + edge.rect[2] + 0.5
+    }).collect();
+    assert!(!hatches.is_empty(), "removed line draws its hatch");
+    assert!(hatches.iter().all(|i| i.clip[3] <= line.rect[1] + 0.5),
+        "hatch is not clipped to its own row before {:?}: {:?}",
+        line.rect, hatches.iter().map(|i| i.clip).collect::<Vec<_>>());
 }
 
 #[test]

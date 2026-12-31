@@ -193,35 +193,47 @@ pub fn claude_plans_dir_for_home(launch_env: &[(&str, String)], home: Option<&Pa
 }
 
 
-/// A path made absolute against `cwd` with `.` and `..` taken out by their names, then with every part that exists
-/// resolved through its links, so a link out of a folder is seen for where it leads.
+/// Where a path leads as the system walks it: each part that exists is resolved through its links before the next one,
+/// so `..` after a link climbs out of the folder the link leads to. A name that does not exist yet is kept. `None` when
+/// a part cannot be told: a link to nothing (a write would make the file it names), or a folder that cannot be read.
 #[cfg(not(windows))]
-fn resolved(path: &Path, cwd: &Path) -> PathBuf {
+fn walked(path: &Path) -> Option<PathBuf> {
+    let mut at = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::ParentDir => {
+                at.pop();
+            }
+            Component::CurDir => {}
+            other => {
+                at.push(other);
+                match at.canonicalize() {
+                    Ok(real) => at = real,
+                    Err(_) if std::fs::symlink_metadata(&at).is_err_and(|e| e.kind() == io::ErrorKind::NotFound) => {}
+                    Err(_) => return None,
+                }
+            }
+        }
+    }
+    Some(at)
+}
+
+/// The two places a path can mean, against `cwd`: with `..` taken out by name first, as Claude Code reads it, and as the
+/// system walks it. They differ only where a link stands before a `..`.
+#[cfg(not(windows))]
+fn resolved(path: &Path, cwd: &Path) -> Option<[PathBuf; 2]> {
     let joined = if path.is_absolute() { path.to_path_buf() } else { cwd.join(path) };
-    let mut lexical = PathBuf::new();
+    let mut by_name = PathBuf::new();
     for part in joined.components() {
         match part {
             Component::ParentDir => {
-                lexical.pop();
+                by_name.pop();
             }
             Component::CurDir => {}
-            other => lexical.push(other),
+            other => by_name.push(other),
         }
     }
-    // The longest part that exists, resolved; the rest (a file not written yet) kept by name.
-    let mut existing = lexical.clone();
-    let mut rest: Vec<std::ffi::OsString> = Vec::new();
-    while !existing.as_os_str().is_empty() {
-        if let Ok(real) = existing.canonicalize() {
-            return rest.iter().rev().fold(real, |at, name| at.join(name));
-        }
-        match existing.file_name() {
-            Some(name) => rest.push(name.to_owned()),
-            None => break,
-        }
-        existing.pop();
-    }
-    lexical
+    Some([walked(&by_name)?, walked(&joined)?])
 }
 
 #[cfg(windows)]
@@ -346,8 +358,10 @@ pub fn plan_write_answer(plans: &Path, cwd: &str, tool: &str, input: &Value) -> 
     let Some(target) = target else { return Some(refused) };
     #[cfg(not(windows))]
     let allowed = {
-        let (plans,target) = (resolved(plans, Path::new("/")), resolved(Path::new(target), Path::new(cwd)));
-        target != plans && target.starts_with(&plans)
+        match (walked(plans), resolved(Path::new(target), Path::new(cwd))) {
+            (Some(plans), Some(places)) => places.iter().all(|at| *at != plans && at.starts_with(&plans)),
+            _ => false,
+        }
     };
     #[cfg(windows)]
     let allowed = windows_plan_target(plans, Path::new(target), Path::new(cwd));

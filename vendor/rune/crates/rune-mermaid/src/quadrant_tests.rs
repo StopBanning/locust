@@ -37,4 +37,16 @@ fn points_land_by_their_values() {
     let at = |t: &str| s.labels.iter().find(|l| l.text == t).unwrap().at;
     assert!(at("High")[0] > at("Low")[0] && at("High")[1] < at("Low")[1]);
     assert!(at("Q1")[0] > at("Q3")[0] && at("Q1")[1] < at("Q3")[1]);
+
+    let off_axis = crate::scene(
+        "quadrantChart\nHigh: [0.9, 0.9]\nLow: [0.1, 0.1]\nMixed: [0.9, 0.1]", &paint, None,
+    ).unwrap();
+    let centre = |name: &str| {
+        let l = off_axis.labels.iter().find(|l| l.text == name).unwrap();
+        [l.at[0] + l.size[0] / 2.0, l.at[1]]
+    };
+    assert!((centre("Mixed")[0] - centre("High")[0]).abs() < 0.01);
+    assert!((centre("Mixed")[1] - centre("Low")[1]).abs() < 0.01);
+    assert_eq!(off_axis.ops.iter().filter(|op| matches!(op,
+        crate::canvas::Op::Fill(p, _) if p.len() > 4)).count(), 3, "one dot per point");
 }

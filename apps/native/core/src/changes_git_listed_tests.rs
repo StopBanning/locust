@@ -205,6 +205,7 @@ fn a_repository_with_no_commit_yet_shows_what_is_staged_and_a_failed_read_is_sai
     assert_eq!(names, vec!["loose.md", "staged.md"]);
     let pending = crate::commit_draft::pending(&dir).unwrap();
     assert!(format!("{pending:?}").contains("staged.md"), "{pending:?}");
+    assert!(pending.diff.contains("+staged\n"), "{}", pending.diff);
     git(&dir, &["commit", "-qm", "first"]).unwrap();
     fs::write(dir.join(".git/index"), "not an index").unwrap();
     let why = changes::read(&dir, None).unwrap_err();

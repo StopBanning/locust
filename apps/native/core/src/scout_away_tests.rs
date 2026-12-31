@@ -550,11 +550,26 @@ fn make_desk() -> (PathBuf, Arc<Mutex<DeskState>>, impl Fn() -> ScoutAway) {
 #[test]
 fn a_new_away_look_clears_the_old_phone_off_message_only_after_success() {
     for already_on_default in [false, true] {
-        let (dir, state, make) = make_desk();
-        let away = make();
+        let (dir, state, _make) = make_desk();
+        let has_folder = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let has_folder_cb = has_folder.clone();
+        let st_script = state.clone();
+        let away = ScoutAway::new(ScoutAwayDeps {
+            file: dir.join("scout-away.json"),
+            folder: Arc::new(move || has_folder_cb.load(Ordering::SeqCst).then(|| "/work/app".into())),
+            gh: Arc::new(FakeGh(state.clone())),
+            relay: Arc::new(|| Some(Arc::new(StubRelay) as Arc<dyn ScoutAwayRelay>)),
+            script: Arc::new(move || st_script.lock().unwrap().script.clone()),
+            tz: Arc::new(|| "America/New_York".into()),
+            now: Arc::new(|| dt("2026-10-27T14:00:00Z")),
+        });
         assert!(matches!(away.set(ScoutAwaySet::On), ScoutAwayStatus::Waiting { .. }));
-        assert!(matches!(away.phone_gone(true), ScoutAwayStatus::Off { message: Some(ref m), .. }
-            if m == "Your phones were turned off, so Scout stopped looking while your computer is off. Turn it on again here."));
+        let phone_off = "Your phones were turned off, so Scout stopped looking while your computer is off. Turn it on again here.";
+        assert!(matches!(away.phone_gone(true), ScoutAwayStatus::Off { message: Some(ref m), .. } if m == phone_off));
+        // A failed attempt to turn the away look back on must keep the old phone-off explanation.
+        has_folder.store(false, Ordering::SeqCst);
+        assert!(matches!(away.set(ScoutAwaySet::On), ScoutAwayStatus::Off { message: Some(ref m), .. } if m == phone_off));
+        has_folder.store(true, Ordering::SeqCst);
         // Start on the now-empty repository. The previously successful
         // setup branch is reached by this installation's own admitted PR.
         let next = away.set(ScoutAwaySet::On);

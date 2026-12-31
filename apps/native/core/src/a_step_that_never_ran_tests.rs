@@ -47,6 +47,8 @@ fn a_finished_turn_still_shows_its_plan_with_the_step_it_did_not_reach() {
     assert_eq!(steps.len(), 2);
     assert_eq!(done(&steps), 1);
     assert_ne!(steps[1].state, "done");
+    assert_eq!(steps[1].text, "Rewrite the failing test");
+    assert_eq!(steps[1].state, "pending");
 }
 
 // case: tells the card the run has ended

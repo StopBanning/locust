@@ -35,7 +35,10 @@ fn are_the_librarys_eighteen_then_locusts_own_two_then_the_three_that_nod_to_the
 #[test]
 fn is_derived_from_the_seeded_look_so_every_teammate_made_before_bots_has_one_that_never_changes() {
     let look = seed_avatar("tm_wren");
-    assert_eq!(bot_for(&look), bot_for(&seed_avatar("tm_wren")));
+    let wren = bot_for(&look);
+    assert_eq!(wren, bot_for(&seed_avatar("tm_wren")));
+    assert_eq!(wren, BotSpec { shape: "mech".into(), face: BotFace::Mouth, screen: None });
+    assert_eq!(bot_for(&seed_avatar("tm_atlas")), BotSpec { shape: "puddle".into(), face: BotFace::Eyes, screen: None });
 }
 
 #[test]
@@ -64,8 +67,16 @@ fn is_the_same_derived_bot_it_was_before_the_critter_and_the_prompt_joined() {
             % 20;
         BOT_SHAPES[index]
     };
-    for id in ["tm_wren", "tm_atlas", "tm_clay", "tm_sol", "tm_gem"] {
-        assert_eq!(bot_for(&seed_avatar(id)).shape, before(id), "{id}");
+    for (id, expected) in [
+        ("tm_wren", "mech"),
+        ("tm_atlas", "puddle"),
+        ("tm_clay", "cat"),
+        ("tm_sol", "cat"),
+        ("tm_gem", "puddle"),
+    ] {
+        let shape = bot_for(&seed_avatar(id)).shape;
+        assert_eq!(shape, before(id), "{id}");
+        assert_eq!(shape, expected, "{id}");
     }
 }
 

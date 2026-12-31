@@ -468,6 +468,11 @@ fn a_card_answered_in_the_window_says_so_and_one_whose_turn_ended_says_that() {
     h.ask("mission_1", "mate_ada", "Edit README.md");
     h.look();
     assert_eq!(h.cards_sent().len(), 2, "{:?}", h.sent());
+    let sent = h.sent();
+    let message_for = |title: &str| {
+        let index = sent.iter().position(|m| m.text.contains(title)).unwrap();
+        format!("msg_{index}")
+    };
 
     h.channel.decide(Answer::Decision { approval_id: first, decision: Decision::Deny, reason: None }).unwrap();
     h.flush("mission_1");
@@ -475,6 +480,7 @@ fn a_card_answered_in_the_window_says_so_and_one_whose_turn_ended_says_that() {
     let edits = h.edits();
     assert_eq!(edits.len(), 1, "{edits:?}");
     assert!(edits[0].1.contains("Open the billing page") && edits[0].1.ends_with("*Denied in Locust.*"), "{}", edits[0].1);
+    assert_eq!(edits[0].0, message_for("Open the billing page"));
 
     // The turn ends with the other card unanswered: the watch leaves it to the run-end step, however long that takes
     // to come, and the run-end step says so.
@@ -489,6 +495,7 @@ fn a_card_answered_in_the_window_says_so_and_one_whose_turn_ended_says_that() {
     let edits = h.edits();
     assert_eq!(edits.len(), 2, "{edits:?}");
     assert!(edits[1].1.contains("Edit README.md") && edits[1].1.ends_with("*The turn ended before this was answered.*"), "{}", edits[1].1);
+    assert_eq!(edits[1].0, message_for("Edit README.md"));
     assert!(!edits.iter().any(|(_, t)| t.contains("No longer asked.")));
 }
 

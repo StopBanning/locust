@@ -757,4 +757,6 @@ fn applies_the_change_in_the_folder_the_task_was_started_from() {
     let asked = asked.borrow();
     let applied: Vec<&PathBuf> = asked.iter().filter(|(args, _)| args.get(1).map(String::as_str) == Some("apply")).map(|(_, cwd)| cwd).collect();
     assert_eq!(applied, [&PathBuf::from("/w")]);
+    let command = asked.iter().find(|(args, _)| args.get(1).is_some_and(|arg| arg == "apply")).unwrap();
+    assert_eq!(command.0, ["cloud", "apply", "task_e_abc123"]);
 }

@@ -54,6 +54,18 @@ pub(crate) fn pill_chips(
         return;
     }
     let pm = PillMetrics::new(size);
+    // Pills by start, swept down the lines (which run in text order) to find the labels carried
+    // on from the line above: each pill is taken up once and let go once its label ends. A plain
+    // lookup looks through every pill on every line, as before.
+    let by_start: Vec<usize> = if plain() {
+        Vec::new()
+    } else {
+        let mut order: Vec<usize> = (0..pills.len()).collect();
+        order.sort_by_key(|&i| pills[i].start);
+        step(order.len());
+        order
+    };
+    let (mut next, mut open) = (0, Vec::new());
     for line in layout.lines() {
         let m = line.metrics();
         let boxes: Vec<parley::PositionedInlineBox> = line
@@ -67,10 +79,30 @@ pub(crate) fn pill_chips(
         let mut starts: Vec<(usize, Option<&parley::PositionedInlineBox>)> =
             boxes.iter().filter(|b| b.id & 1 == 0).map(|b| (((b.id & !PILL_BOX) >> 1) as usize, Some(b))).collect();
         let text = line.text_range();
-        for (i, p) in pills.iter().enumerate() {
-            let inside = (p.start as usize) < text.start && text.start < p.end as usize;
-            if inside && !starts.iter().any(|s| s.0 == i) {
-                starts.push((i, None));
+        if plain() {
+            for (i, p) in pills.iter().enumerate() {
+                step(1);
+                let inside = (p.start as usize) < text.start && text.start < p.end as usize;
+                if inside && !starts.iter().any(|s| s.0 == i) {
+                    starts.push((i, None));
+                }
+            }
+        } else {
+            while let Some(&i) = by_start.get(next).filter(|&&i| (pills[i].start as usize) < text.start) {
+                step(1);
+                open.push(i);
+                next += 1;
+            }
+            open.retain(|&i| {
+                step(1);
+                text.start < pills[i].end as usize
+            });
+            let mut inside = open.clone();
+            inside.sort_unstable();
+            for i in inside {
+                if !starts.iter().any(|s| s.0 == i) {
+                    starts.push((i, None));
+                }
             }
         }
         let line_end = m.inline_min_coord + m.offset + m.advance - m.hanging_advance;

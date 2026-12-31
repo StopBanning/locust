@@ -640,7 +640,7 @@ impl RoutineCopies {
             #[cfg(test)]
             if let Some(f) = BEFORE_WRITING.with(|hook| hook.borrow_mut().take()) { f(); }
             if !still() {
-                return Err("A later run took this copy\u{2019}s place just now. Nothing was kept. Discard lets the routine run again.".into());
+                return Err("This copy changed just now, probably because a later run took its place. Nothing was kept. Discard lets the routine run again.".into());
             }
             let aside = match &self.aside {
                 Some(root) => root.join(copy.file_name().ok_or("The copy could not be read.")?),

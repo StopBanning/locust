@@ -254,6 +254,23 @@ fn chat_type_menu_offers_codex_cloud_and_choosing_it_opens_panel_without_org_env
     assert!(words(&rt).contains("Chat mode: Direct"));
 }
 
+/// Cloud is picked before Codex has said which version it is, so no list opens. An older one only starts a task: once it
+/// has answered, the list opens, and only while Cloud is still picked.
+#[test]
+fn an_older_codex_opens_the_list_once_it_has_answered() {
+    for on in [true, false] {
+        let (_world, mut rt) = window(SendSpec::default());
+        rt.update(move |s, _| {
+            choose(s, on);
+            s.cloud.open = false;
+            refresh(s);
+        });
+        pump(&mut rt, "Codex's version", |s| s.cloud.codex.legacy_cloud == Some(true));
+        assert_eq!(rt.state.cloud.codex.on, on);
+        assert_eq!(rt.state.cloud.open, on);
+    }
+}
+
 #[test]
 fn send_with_codex_cloud_on_starts_a_codex_cloud_task_instead_of_a_turn() {
     let (world, mut rt) = window(SendSpec {

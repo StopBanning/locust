@@ -92,6 +92,7 @@ fn job226_retires_only_old_copies_beyond_sixty_and_keeps_every_undo_receipt(){
     assert!(checkpoints::plan_put_back(&f.store,&f.work,&["old_before".into()]).unwrap().cannot.len()==1);
     let rows=checkpoints::records(&f.store,&f.work).unwrap();
     assert_eq!(rows.len(),KEPT_TURNS+1);
+    assert_eq!(rows.iter().filter(|(id, _)| id.starts_with("keep_")).count(), 60);
     assert_eq!(rows.iter().find(|(id,_)|id=="unknown").unwrap().1["undoUnknown"],true);
     let marked_young=f.born("new birth, old byte timestamp");
     f.row("young_mark",&marked_young,&marked_young,f.old(0));
@@ -311,7 +312,13 @@ fn job226_a_lost_checkpoint_read_is_not_cached_as_a_completed_empty_diff(){
     assert!(checkpoints::turn_recorded(&f.store,&f.work,"old_before"));
     assert_eq!(session.poll().unwrap().turn_edits.get("old_before"),Some(&None),"an unreadable completed checkpoint is still unknown");
     fs::write(&copy,content).unwrap();
-    assert!(session.poll().unwrap().turn_edits.get("old_before").and_then(Option::as_ref).is_some(),"no new ledger event was needed to recover the real edits");
+    let snapshot = session.poll().unwrap();
+    assert!(snapshot.turn_edits.get("old_before").and_then(Option::as_ref).is_some(),"no new ledger event was needed to recover the real edits");
+    let files = snapshot.turn_edits["old_before"].as_ref().unwrap();
+    assert_eq!(files.iter().map(|file| file.path.as_str()).collect::<Vec<_>>(), ["note.txt"]);
+    let rows = &files[0].hunks[0].rows;
+    assert!(rows.iter().any(|row| row.kind == '-' && row.text == "held before"));
+    assert!(rows.iter().any(|row| row.kind == '+' && row.text == "obsolete"));
 }
 
 
@@ -580,6 +587,9 @@ fn a_first_copy_still_being_taken_keeps_its_hold_until_it_is_an_hour_old() {
     f.age(&path, f.now - Duration::from_secs(60));
     f.collect().unwrap();
     assert!(path.is_file(), "a minute old: another program may still be copying");
+    f.age(&path, f.now - Duration::from_secs(59 * 60));
+    f.collect().unwrap();
+    assert!(path.is_file(), "a 59-minute hold is still too young to retire");
     f.age(&path, f.old(0));
     f.row("one_more", &super::super::hash(b"common"), &super::super::hash(b"common"), f.old(200));
     f.collect().unwrap();

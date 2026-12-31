@@ -521,3 +521,17 @@ async function expandedApprovalKeepsItsExactWordsAcrossReads(source) {
   f.reset(); await f.flush();
   assert(more(), 'a new pairing cannot inherit the previous disclosure');
 }
+
+async function noteThatMayHaveBeenSentSaysSo(source) {
+  const f = phoneFixture(source);
+  const all = node => [node.textContent || '', ...node.children.map(all)].join(' ');
+  for (const held of ['failed', 'old']) {
+    f.transport.heldNotes.length = 0;
+    f.transport.heldNotes.push({ note: 'note-' + held, missionId: 'a', title: 'a', text: 'One local note', t: Date.now(), held });
+    f.page.refresh(); await f.flush();
+    const named = words => f.root.querySelectorAll('button').some(button => button.textContent === words);
+    assert.equal(named('Send now'), held === 'old', held);
+    assert.equal(named('Send again'), held === 'failed', held);
+    assert.equal(all(f.root).includes('Look in the conversation before you send it again'), held === 'failed', held);
+  }
+}

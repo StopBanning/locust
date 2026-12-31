@@ -93,6 +93,21 @@ fn draws_every_page_and_none_of_them_starts_by_saying_a_setting_could_not_be_rea
         assert!(!lower.contains("could not be read"), "{}", each.id);
         assert!(!lower.contains("could not be saved"), "{}", each.id);
         assert!(!lower.contains("could not be changed"), "{}", each.id);
+        assert!(!each.sections.is_empty(), "{}", each.id);
+        for section in each.sections {
+            assert!(
+                html.contains(&format!("<h2 class=\"lc-settings__heading\">{}</h2>", section.heading)),
+                "{}: missing heading {}",
+                each.id,
+                section.heading
+            );
+            assert!(
+                html.contains(&format!("<p class=\"lc-settings__lede\">{}</p>", section.lede)),
+                "{}: missing lede for {}",
+                each.id,
+                section.heading
+            );
+        }
     }
 }
 

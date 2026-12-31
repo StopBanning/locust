@@ -112,6 +112,7 @@ fn meta(mission_id: &str, runtime: &str, model: &str) -> ledger::Metadata {
         carried_on_for: None,
         cwd: None,
         cloud_computer: false,
+        codex_cloud: false,
         workspace_id: None,
     }
 }

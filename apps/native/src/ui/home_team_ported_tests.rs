@@ -194,6 +194,8 @@ fn new_teammate_is_the_chip_button_with_its_plus_first() {
     point_at(&mut rt, "home-new-teammate");
     let lit = info(&rt, "home-new-teammate");
     assert!(lit.hover > 0.99);
+    let lit_fill = rt.painted_fill("home-new-teammate").expect("hovered chip fill");
+    assert!(same(lit_fill, l.c("chip-bg-hover")), "chip-bg-hover: {lit_fill:?}");
     // Pressing it opens New teammate, from Home.
     let (_dir, store) = crate::org::tests::temp_store();
     rt.state.data = Some(store);
@@ -268,12 +270,26 @@ fn under_the_pointer_a_card_lifts_its_border_washes_and_slides_its_chevron_in() 
     // chevron in muted, opacity 0 and 3px left, to 1 and in place.
     let hover = rule(".lc-hometeam__card:hover");
     let rest = info(&rt, "home-card-go-tm_b");
+    let rest_fill = rt.painted_fill("home-card-tm_b").expect("card fill at rest");
     assert_eq!(rest.opacity, 0.0, "the way in is said only where the pointer is");
     assert!(same(info(&rt, "home-card-tm_b").border, l.c("border-card")));
     let at_rest_x = rest.rect[0];
     point_at(&mut rt, "home-card-tm_b");
     let card = info(&rt, "home-card-tm_b");
     assert!(card.hover > 0.99, "the wash");
+    let wash = l.c("hover-surface");
+    let base = l.c("bg-raised");
+    let k = 1.0 - wash.a;
+    let a = wash.a + base.a * k;
+    let want_wash = Color {
+        r: (wash.r * wash.a + base.r * base.a * k) / a,
+        g: (wash.g * wash.a + base.g * base.a * k) / a,
+        b: (wash.b * wash.a + base.b * base.a * k) / a,
+        a,
+    };
+    let lit_fill = rt.painted_fill("home-card-tm_b").expect("washed card fill");
+    assert!(!same(lit_fill, rest_fill), "hovering must paint a wash over bg-raised: {lit_fill:?}");
+    assert!(same(lit_fill, want_wash), "hover-surface wash over bg-raised: {lit_fill:?} against {want_wash:?}");
     assert!(same(card.border, l.c(token(&decl_in(hover, "border-color")))), "hover-border: {:?}", card.border);
     let go = info(&rt, "home-card-go-tm_b");
     assert!((go.opacity - 1.0).abs() < 1e-3, "shown: {}", go.opacity);

@@ -95,5 +95,42 @@ fn stops_everything_the_command_started_and_the_shell_itself_only_when_that_fail
         assert!(result.stopped);
         assert_eq!(result.exit, None);
     }
+
+    // A child in a session of its own is outside the shell's group, so only its own signal can end it. Perl, because a Mac
+    // has no `setsid` command.
+    {
+        let mut r = Running::start_in(
+            r#"perl -MPOSIX -e 'POSIX::setsid(); exec "sh", "-c", "echo \$\$ > detached.pid; exec sleep 180"' & wait"#,
+            &dir,
+            &allowed,
+            process::release_terminal_tree,
+        ).unwrap();
+        let until = Instant::now() + crate::load_waits::UNDER_LOAD;
+        let detached = loop {
+            if let Some(pid) = std::fs::read_to_string(dir.join("detached.pid"))
+                .ok()
+                .and_then(|text| text.trim().parse::<u32>().ok())
+            {
+                break pid;
+            }
+            assert!(Instant::now() < until, "the detached child never started");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        let working = || {
+            let said = std::process::Command::new("/bin/ps").args(["-o", "stat=", "-p", &detached.to_string()]).output().unwrap();
+            String::from_utf8_lossy(&said.stdout).trim().chars().next().is_some_and(|state| state != 'Z' && state != 'X')
+        };
+        assert!(working(), "the detached child must be running before Stop");
+        r.stop();
+        let until = Instant::now() + crate::load_waits::UNDER_LOAD;
+        while working() && Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let survived = working();
+        if survived {
+            unsafe { libc::kill(detached as i32, libc::SIGKILL); }
+        }
+        assert!(!survived, "Stop left the detached child running");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

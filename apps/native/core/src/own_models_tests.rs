@@ -259,3 +259,35 @@ fn a_keychain_that_takes_its_time_holds_up_no_other_change_and_keeps_no_key_with
     assert!(waiting.join().unwrap().unwrap_err().contains("already have a model called"));
     assert_eq!(*slow.forgotten.lock().unwrap(), ["sealed:16"]);
 }
+
+#[test]
+fn removing_one_model_keeps_the_others_and_their_keys() {
+    let (_s, models, secrets) = store(true);
+    let acme_one = acme(&models).unwrap();
+    let local = models.add("Local Llama", "http://localhost:11434/v1", "llama3:8b", None, false).unwrap();
+    let route = own_route_model(&local.own_id, "llama3:8b");
+    models.remove(&acme_one.own_id).unwrap();
+    assert_eq!(models.list().unwrap(), vec![local]);
+    assert!(models.provider_for(&route).unwrap().is_some());
+    assert_eq!(*secrets.forgotten.lock().unwrap(), ["sealed:yek-pu-edam-emca"], "only the removed model's key is forgotten");
+}
+
+/// A file that cannot be read, or that a newer Locust wrote, is never read as no models: nothing is listed, an add is
+/// refused, and the file is left exactly as it was.
+#[test]
+fn a_file_that_does_not_read_is_never_written_over() {
+    let texts: [&[u8]; 3] = [
+        b"{\"schemaVersion\":1,\"models\":",
+        b"{\"schemaVersion\":1,\"models\":[{\"name\":\"Caf\xe9\"}]}",
+        b"{\"schemaVersion\":2,\"models\":[{\"ownId\":\"a1b2c3d9\",\"name\":\"Later\"}],\"more\":true}",
+    ];
+    for text in texts {
+        let (s, models, _) = store(true);
+        std::fs::create_dir_all(&s.0).unwrap();
+        std::fs::write(s.0.join(FILE), text).unwrap();
+        let said = String::from_utf8_lossy(text);
+        assert!(models.list().is_err(), "{said}");
+        assert!(models.add("Local Llama", "http://localhost:11434/v1", "llama3:8b", None, false).is_err(), "{said}");
+        assert_eq!(std::fs::read(s.0.join(FILE)).unwrap(), text);
+    }
+}

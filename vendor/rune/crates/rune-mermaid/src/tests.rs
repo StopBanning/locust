@@ -12,7 +12,7 @@ fn clean_turns_markup_into_text() {
 
 #[test]
 fn other_diagram_types_and_garbage_are_unsupported() {
-    for src in ["", "architecture-beta\n  service todo(server)[Todo]", "pie title Pets", "gantt\ntitle x", "erDiagram", "hello", "%% only a comment"] {
+    for src in ["", "zenuml\n  title Todo", "pie title Pets", "gantt\ntitle x", "erDiagram", "hello", "%% only a comment"] {
         assert!(!supported(src), "{src:?}");
     }
     let with_title = scene("---\ntitle: Hi\n---\ngraph TD\nA-->B", &DiagramStyle::neutral(true), None).unwrap();
@@ -187,7 +187,7 @@ fn reason_names_the_original_line_after_front_matter_and_comments() {
     let src = "---\ntitle: Test\n---\n%% comment\ngraph TD\n  A -->> ??";
     assert_eq!(unreadable_reason(src).as_deref(), Some("Line 6: could not read ‘A --›› ??’"));
     assert!(unreadable_reason("graph TD\n  A -->> ??\n  A --> B").is_none());
-    assert!(unreadable_reason("architecture-beta\n  service todo(server)[Todo]").is_none());
+    assert!(unreadable_reason("zenuml\n  title Todo").is_none());
 }
 
 #[test]
@@ -215,8 +215,11 @@ fn class_v2_uses_the_existing_class_renderer_and_not_another_layout() {
     assert!(may_draw(src));
     assert!(matches!(parse(src).map(|p| p.diagram), Some(Diagram::Class(_))));
     assert!(render(src, &paint).is_some());
-    assert!(!may_draw("flowchart-elk LR\nA --> B"));
-    assert!(!supported("flowchart-elk LR\nA --> B"));
+    // Electron's Mermaid has no ELK layout registered, so it lays `flowchart-elk` out with dagre,
+    // as any flowchart; here too.
+    assert!(may_draw("flowchart-elk LR\nA --> B"));
+    assert!(matches!(parse("flowchart-elk LR\nA --> B").map(|p| p.diagram), Some(Diagram::Flowchart(_))));
+    assert!(matches!(parse("swimlane-beta LR\nsubgraph Lane\nA --> B\nend").map(|p| p.diagram), Some(Diagram::Flowchart(_))));
 }
 
 #[test]
@@ -258,6 +261,11 @@ fn every_kind_refused_for_its_size_says_it_is_too_big() {
         ("requirement", Box::new(move |n| format!("requirementDiagram\n{}", lines(n, &|i| format!("a{i} - satisfies -> b{i}"))))),
         ("c4", Box::new(move |n| format!("C4Context\n{}", lines(n, &|i| format!("Person(p{i}, \"P{i}\")"))))),
         ("c4 nesting", Box::new(move |n| format!("C4Context\nPerson(p, \"P\")\n{}", lines(n, &|i| format!("Boundary(b{i}, \"B\") {{"))))),
+        ("radar", Box::new(move |n| format!("radar-beta\n{}", lines(n, &|i| format!("axis a{i}"))))),
+        ("treemap", Box::new(move |n| format!("treemap-beta\n\"s\"\n{}", lines(n, &|i| format!("  \"l{i}\": 1"))))),
+        ("architecture", Box::new(move |n| format!("architecture-beta\n{}", lines(n, &|i| format!("service s{i}(server)[S{i}]"))))),
+        ("architecture nesting", Box::new(move |n| format!("architecture-beta\nservice s(server)\n{}", lines(n, &|i| if i == 0 { "group g0".to_string() } else { format!("group g{i} in g{}", i - 1) })))),
+        ("treemap depth", Box::new(move |n| format!("treemap-beta\n{}", lines(n, &|i| format!("{}\"s{i}\"", " ".repeat(i)))))),
     ];
     for (kind, make) in &kinds {
         let (small, big) = if kind.ends_with("nesting") || kind.ends_with("depth") || kind.ends_with("frames") { (3, 12) } else { (20, 2 * MAX_ITEMS) };
@@ -268,4 +276,13 @@ fn every_kind_refused_for_its_size_says_it_is_too_big() {
         let line: usize = reason.strip_prefix("Line ").and_then(|r| r.split(':').next()).and_then(|n| n.parse().ok()).unwrap_or(0);
         assert!(reason.ends_with(": the diagram is too big to draw here") && (2..=big.lines().count()).contains(&line), "{kind}: {reason:?}");
     }
+}
+
+#[test]
+fn an_entity_keeps_its_statement_whole() {
+    assert_eq!(statements("A -->|a &amp; b| B; B --> C"), ["A -->|a &amp; b| B", "B --> C"]);
+    assert_eq!(statements("A : x &#38; y; B : &lt;z"), ["A : x &#38; y", "B : &lt;z"]);
+    assert_eq!(statements("A & B --> C; D"), ["A & B --> C", "D"]);
+    assert_eq!(statements("A --> B &C; D"), ["A --> B &C", "D"], "a node's name is no entity");
+    assert_eq!(statements("style A fill:#333; A --> B"), ["style A fill:#333", "A --> B"], "a colour is no entity");
 }

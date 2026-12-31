@@ -46,6 +46,14 @@ fn cloud_on<'a>(dir: &Dir, platform: CloudPlatform, ran: &'a RefCell<Vec<PseudoT
         })
 }
 
+/// A Mac whose Claude Code asks whether the folder is trusted: only the person answers that, in a window.
+fn asking_mac<'a>(dir: &Dir, ran: &'a RefCell<Vec<PseudoTerminalRun>>, windows: &'a RefCell<Vec<WindowRun>>) -> ClaudeCloud<'a> {
+    cloud_on(dir, CloudPlatform::Darwin, ran, windows).with_terminal(move |run: &PseudoTerminalRun| {
+        ran.borrow_mut().push(run.clone());
+        PseudoTerminalResult::Ok { drawn: "Quick safety check: Is this a project you created or one you trust?".into() }
+    })
+}
+
 /// The door's seams are the test's own until the guard drops; tests that use them take turns.
 struct Installed(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
 
@@ -144,12 +152,23 @@ fn the_folders_saved_environment_goes_with_the_task_and_is_not_erased() {
 }
 
 #[test]
-fn on_a_mac_claude_codes_own_window_opens_and_the_session_is_recorded_without_its_id() {
+fn a_mac_starts_it_unseen_and_knows_its_id() {
     let dir = Dir::new();
     let (ran, windows) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
     let claude = cloud_on(&dir, CloudPlatform::Darwin, &ran, &windows);
     let ClaudeCloudAnswer::Ok { session } = start_with(&claude, &dir.marks(), &begin("/Users/a/app")) else { panic!("not started") };
-    assert!(ran.borrow().is_empty(), "a hidden start is Windows only so far");
+    assert_eq!((ran.borrow().len(), windows.borrow().len()), (1, 0));
+    assert_eq!(session.session_id.as_deref(), Some("session_0123456789abcdef"));
+    assert_eq!(link_of(&session), "https://claude.ai/code/session_0123456789abcdef");
+}
+
+#[test]
+fn on_a_mac_that_asks_claude_codes_own_window_opens_and_the_session_is_recorded_without_its_id() {
+    let dir = Dir::new();
+    let (ran, windows) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
+    let claude = asking_mac(&dir, &ran, &windows);
+    let ClaudeCloudAnswer::Ok { session } = start_with(&claude, &dir.marks(), &begin("/Users/a/app")) else { panic!("not started") };
+    assert_eq!(ran.borrow().len(), 1);
     assert_eq!(windows.borrow().len(), 1);
     assert_eq!(windows.borrow()[0].args, vec!["--cloud".to_owned(), "Fix the cart".to_owned()]);
     assert_eq!((session.session_id.clone(), session.url.clone()), (None, None));
@@ -386,11 +405,11 @@ fn a_read_straight_after_a_follow_up_is_still_working_until_the_reply_to_it_is_t
 fn a_session_with_no_id_cannot_be_read_and_says_so() {
     let dir = Dir::new();
     let (ran, windows) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
-    let claude = cloud_on(&dir, CloudPlatform::Darwin, &ran, &windows);
+    let claude = asking_mac(&dir, &ran, &windows);
     let ClaudeCloudAnswer::Ok { session } = start_with(&claude, &dir.marks(), &begin("/Users/a/app")) else { panic!("not started") };
     let CloudRead::Failed(message) = read_with(&claude, &dir.marks(), &session.id) else { panic!("read") };
     assert!(message.contains("does not know this session\u{2019}s id"), "{message}");
-    assert!(ran.borrow().is_empty(), "nothing was run to read it");
+    assert_eq!(ran.borrow().len(), 1, "nothing more was run to read it");
 }
 
 #[test]

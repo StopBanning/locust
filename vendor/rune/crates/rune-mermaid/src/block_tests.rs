@@ -41,7 +41,13 @@ fn blocks_wrap_at_their_columns() {
     let at = |t: &str| s.labels.iter().find(|l| l.text == t).unwrap().at;
     assert!(at("One")[0] < at("Two")[0] && (at("One")[1] - at("Two")[1]).abs() < 1.0);
     assert!(at("Three")[1] > at("One")[1] + 10.0, "the third block starts a new row");
+    let center_x = |t: &str| {
+        let l = s.labels.iter().find(|l| l.text == t).unwrap();
+        l.at[0] + l.size[0] / 2.0
+    };
+    assert!((center_x("Three") - center_x("One")).abs() < 1.0, "the new row begins in column one");
     let auto = crate::scene("block\nOne Two Three", &paint, None).unwrap();
     let ys: Vec<f32> = auto.labels.iter().map(|l| l.at[1]).collect();
+    assert_eq!(ys.len(), 3);
     assert!(ys.iter().all(|y| (y - ys[0]).abs() < 1.0), "without columns, one row");
 }

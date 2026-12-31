@@ -162,8 +162,12 @@ fn each_edge_is_cut_only_by_the_labels_it_runs_into() {
     crate::connector::take_cuts();
     let c = canvas(&src, &paint_at(false, 2000.0));
     let cuts = crate::connector::take_cuts();
+    assert!(cuts >= 200, "{cuts} cuts for 200 labelled edges");
     assert!(cuts < 200 * 20, "{cuts} cuts for 200 edges");
     assert_eq!(c.labels.iter().filter(|l| l.text.starts_with("has ")).count(), 200);
     let c = canvas(CHAT, &paint_at(false, 2000.0));
     assert!(lines(&c).count() > 7, "the labelled exits still break around their labels");
+    let solid = c.ops.iter().filter(|op| matches!(op,
+        Op::Stroke { closed: false, cap: rune::LineCap::Round, .. })).count();
+    assert_eq!(solid, 7, "three links inside and two broken exits");
 }

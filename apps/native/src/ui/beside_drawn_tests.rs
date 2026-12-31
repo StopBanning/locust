@@ -123,7 +123,7 @@ fn the_file_panel_holds_a_file_then_beside_then_review_then_the_inspector() {
         s.review = Some(review());
         s.inspector_open = true;
     });
-    assert!(!has_key(&rt, "beside-panel") && !has_key(&rt, "review-close") && !has_key(&rt, "inspector-panel"));
+    assert!(has_key(&rt, "file-reader") && !has_key(&rt, "beside-panel") && !has_key(&rt, "review-close") && !has_key(&rt, "inspector-panel"));
     // Then the conversation beside, before Review changes and the inspector.
     let rt = window_with_beside("mission_wren", |s| {
         s.review = Some(review());

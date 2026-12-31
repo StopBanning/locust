@@ -54,7 +54,9 @@ fn is_its_last_final_messages_question_once_the_run_has_completed() {
 #[test]
 fn is_read_the_same_the_second_time() {
     let events = vec![final_msg(ASK, "m1"), completed()];
-    assert_eq!(open_question(&events), open_question(&events));
+    let first = open_question(&events);
+    assert_eq!(first.as_deref(), Some("Which port should the API use?"));
+    assert_eq!(first, open_question(&events));
 }
 
 // case: is nothing when nothing does

@@ -68,6 +68,7 @@ fn notes_frames_boxes_and_explicit_activation() {
     assert!(matches!(s.events[2], Event::Open { kind: Some(ref k), ref label, .. } if k == "loop" && label == "Every minute"));
     assert!(s.events.iter().any(|e| matches!(e, Event::Else(l) if l == "error")));
     assert!(s.events.iter().any(|e| matches!(e, Event::Activate(1))));
+    assert!(s.events.iter().any(|e| matches!(e, Event::Deactivate(1))));
     assert!(s.events.iter().any(|e| matches!(e, Event::Open { kind: None, fill: Some(_), .. })));
     assert_eq!(s.events.iter().filter(|e| matches!(e, Event::End)).count(), 4);
     assert!(draw(&s, &DiagramStyle::neutral(true)).is_some());
@@ -107,6 +108,17 @@ fn participant_types_draw_their_own_heads() {
     let kinds: Vec<Kind> = s.participants.iter().map(|p| p.kind).collect();
     assert_eq!(kinds, [Kind::Boundary, Kind::Control, Kind::Entity, Kind::Database, Kind::Collections, Kind::Queue, Kind::Box]);
     assert!(draw(&s, &DiagramStyle::neutral(false)).is_some());
+    let scene = draw(&s, &DiagramStyle::neutral(false)).unwrap();
+    let box_head = scene.pieces.iter().find(|p| p.key == "n:p6").unwrap();
+    let geometry = |head: &crate::parts::Piece| {
+        let mut svg = String::new();
+        head.shape.append_svg(&mut svg, [0.0; 2], head.size, 100_000).unwrap();
+        (svg.matches("<polygon ").count(), svg.matches("<polyline ").count())
+    };
+    for i in 0..6 {
+        let head = scene.pieces.iter().find(|p| p.key == format!("n:p{i}")).unwrap();
+        assert_ne!(geometry(head), geometry(box_head), "{:?} has its own outline and marks", kinds[i]);
+    }
 }
 
 #[test]
@@ -123,6 +135,15 @@ fn create_destroy_and_numbering() {
     let scene = draw(&s, &paint).unwrap();
     let both = crate::scene("sequenceDiagram\n  A->>B: hello\n  B->>C: make\n  C-->>B: bye\n  A->>B: quiet", &paint, None).unwrap();
     assert!(scene.size[1] > both.size[1], "the created head takes room of its own");
+    let badges: Vec<_> = scene.labels.iter().filter(|l| l.text.parse::<u32>().is_ok()).map(|l| l.text.as_str()).collect();
+    assert_eq!(badges, ["10", "15", "20"], "the fourth message is unnumbered");
+    let bottom = |key| scene.pieces.iter().any(|p| p.key == key);
+    assert!(bottom("n:p0.end") && bottom("n:p1.end") && !bottom("n:p2.end"));
+    let cross = scene.ops.iter().filter(|op| matches!(op,
+        crate::canvas::Op::Stroke { points, closed: false, width, .. } if *width == 2.0
+            && points.len() == 2 && (points[1][0] - points[0][0]).abs() == 14.0
+            && (points[1][1] - points[0][1]).abs() == 14.0)).count();
+    assert_eq!(cross, 2, "the destroyed lifeline ends in an X");
     assert!(crate::parse("sequenceDiagram\n  autonumber many\n  A->>B: hi").is_some(), "an autonumber it can't read is skipped");
 }
 
@@ -236,4 +257,37 @@ fn matched_pairs_keep_protecting_their_text_inside_an_unmatched_delimiter() {
         sequence_statements("A->>B: (unfinished [ with semicolon; still inside); B->>A: ok"),
         ["A->>B: (unfinished [ with semicolon; still inside)", "B->>A: ok"],
     );
+}
+
+// sequenceDb.ts addActor: the metadata's type decides the head (an `actor` too), the name after `as` beside the metadata
+// is the label, and without it the metadata's "alias" is. Mermaid's documentation shows each; the label after the
+// metadata was read as part of it and lost, so the head showed the bare id.
+#[test]
+fn a_participants_metadata_and_its_alias_both_read() {
+    let s = seq("sequenceDiagram\n\
+        participant API@{ \"type\": \"boundary\" } as Public API\n\
+        actor DB@{ \"type\": \"database\" } as User Database\n\
+        participant Svc@{ \"type\": \"control\", \"alias\": \"Auth Service\" }\n\
+        participant Ext@{ \"type\": \"queue\", \"alias\": \"Internal\" } as External\n\
+        API->>Svc: Authenticate\n\
+        Svc->>DB: Query user\n\
+        Svc->>Ext: Notify");
+    let names: Vec<(&str, &str, Kind)> = s.participants.iter().map(|p| (p.id.as_str(), p.label.as_str(), p.kind)).collect();
+    assert_eq!(
+        names,
+        [
+            ("API", "Public API", Kind::Boundary),
+            ("DB", "User Database", Kind::Database),
+            ("Svc", "Auth Service", Kind::Control),
+            ("Ext", "External", Kind::Queue),
+        ]
+    );
+}
+
+#[test]
+fn a_message_to_oneself_takes_a_number() {
+    let s = seq("sequenceDiagram\n  autonumber\n  A->>B: ask\n  B->>B: think\n  B->>A: answer");
+    let scene = draw(&s, &DiagramStyle::neutral(false)).unwrap();
+    let numbers: Vec<&str> = scene.labels.iter().map(|l| l.text.as_str()).filter(|t| t.parse::<u32>().is_ok()).collect();
+    assert_eq!(numbers, ["1", "2", "3"]);
 }

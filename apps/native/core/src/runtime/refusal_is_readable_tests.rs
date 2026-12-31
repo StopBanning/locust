@@ -76,6 +76,7 @@ fn still_says_something_when_the_whole_thing_is_one_unbroken_token() {
     let said = put(&bash(&blob));
     assert!(said.chars().count() <= REFUSAL_DETAIL_LIMIT + 3, "{said}");
     assert!(said.ends_with("..."), "{said}");
+    assert_eq!(said, format!("{}...", "x".repeat(REFUSAL_DETAIL_LIMIT)));
 }
 
 #[test]

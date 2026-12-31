@@ -308,6 +308,12 @@ fn run_claude(scenario: &str) {
     // Thinking Claude Code shows is kept for its thinking row (claude-thinking-is-kept-for-its-thinking-row.test.ts);
     // every other scenario carries none.
     assert_eq!(contents.contains("THE_THOUGHT_ITSELF"), scenario == "thinking");
+    if scenario == "thinking" {
+        for line in contents.lines() {
+            let event: serde_json::Value = serde_json::from_str(line).unwrap();
+            assert!(!event["event"]["payload"]["evidence"].to_string().contains("THE_THOUGHT_"));
+        }
+    }
     assert!(!contents.contains("Gmail"));
     assert!(!contents.contains("powershell"));
     let transcript = ledger::read_transcript(&writer.path);
@@ -558,6 +564,7 @@ fn claude_interactive_allow_and_deny_and_after_end() {
                     .append(&e.kind, e.payload, e.thread.as_deref())
                     .unwrap();
                 if done {
+                    assert_eq!(e.kind, "run.completed");
                     break;
                 }
             }
@@ -628,6 +635,7 @@ fn claude_interactive_allow_and_deny_and_after_end() {
                     .append(&e.kind, e.payload, e.thread.as_deref())
                     .unwrap();
                 if done {
+                    assert_eq!(e.kind, "run.completed");
                     break;
                 }
             }
@@ -716,6 +724,7 @@ fn codex_interactive_allow_writes_approval() {
                 .append(&e.kind, e.payload, e.thread.as_deref())
                 .unwrap();
             if done {
+                assert_eq!(e.kind, "run.completed");
                 break;
             }
         }

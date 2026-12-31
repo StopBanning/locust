@@ -4,9 +4,9 @@ use std::collections::HashMap;
 
 use rune::Color;
 
-use super::canvas::Scene;
+use super::canvas::{Scene, measure_balanced};
 use super::layered::Spacing;
-use super::layered_draw::{ClusterSpec, Dir, DrawNode, Edge, Head, Line, class_box, draw_layered};
+use super::layered_draw::{ClusterSpec, Dir, DrawNode, Edge, Head, Line, NodeShape, class_box_marked, draw_layered, node_size};
 use super::{DiagramStyle, EdgeStyle, Hover, MAX_ITEMS, NodeStyle, StyleSheet, clean, clean_quoted, statements};
 
 #[derive(Debug)]
@@ -17,6 +17,8 @@ pub(crate) struct ClassNode {
     pub stereo: Option<String>,
     pub fields: Vec<String>,
     pub methods: Vec<String>,
+    /// Each field's and each method's classifier, `$` or `*`.
+    pub marks: [Vec<Option<char>>; 2],
     pub namespace: Option<usize>,
     pub style: NodeStyle,
 }
@@ -26,6 +28,14 @@ pub(crate) struct Namespace {
     pub title: String,
 }
 
+/// `note "text"`, or `note for Class "text"` joined to its class.
+#[derive(Debug)]
+pub(crate) struct Note {
+    pub text: String,
+    pub class: Option<usize>,
+    pub namespace: Option<usize>,
+}
+
 #[derive(Debug)]
 pub(crate) struct ClassDiagram {
     pub title: Option<String>,
@@ -33,31 +43,12 @@ pub(crate) struct ClassDiagram {
     pub classes: Vec<ClassNode>,
     pub edges: Vec<Edge>,
     pub namespaces: Vec<Namespace>,
+    pub notes: Vec<Note>,
 }
-
-/// Relationship tokens, longest first: `(token, start_head, end_head, line)`.
-const RELS: &[(&str, Head, Head, Line)] = &[
-    ("<|..", Head::OpenTriangle, Head::None, Line::Dotted),
-    ("..|>", Head::None, Head::OpenTriangle, Line::Dotted),
-    ("<|--", Head::OpenTriangle, Head::None, Line::Solid),
-    ("--|>", Head::None, Head::OpenTriangle, Line::Solid),
-    ("*--", Head::DiamondFilled, Head::None, Line::Solid),
-    ("--*", Head::None, Head::DiamondFilled, Line::Solid),
-    ("o--", Head::DiamondOpen, Head::None, Line::Solid),
-    ("--o", Head::None, Head::DiamondOpen, Line::Solid),
-    ("<-->", Head::Arrow, Head::Arrow, Line::Solid),
-    ("<..>", Head::Arrow, Head::Arrow, Line::Dotted),
-    ("-->", Head::None, Head::Arrow, Line::Solid),
-    ("<--", Head::Arrow, Head::None, Line::Solid),
-    ("..>", Head::None, Head::Arrow, Line::Dotted),
-    ("<..", Head::Arrow, Head::None, Line::Dotted),
-    ("--", Head::None, Head::None, Line::Solid),
-    ("..", Head::None, Head::None, Line::Dotted),
-];
 
 pub(crate) fn parse<'a>(header: &'a str, body: &[&'a str], rejected: &mut Option<crate::Rejected<'a>>) -> Option<ClassDiagram> {
     let mut p = Parser {
-        d: ClassDiagram { title: None, dir: Dir::Down, classes: Vec::new(), edges: Vec::new(), namespaces: Vec::new() },
+        d: ClassDiagram { title: None, dir: Dir::Down, classes: Vec::new(), edges: Vec::new(), namespaces: Vec::new(), notes: Vec::new() },
         ids: HashMap::new(),
         active_class: None,
         active_ns: None,
@@ -65,6 +56,7 @@ pub(crate) fn parse<'a>(header: &'a str, body: &[&'a str], rejected: &mut Option
         skipping: false,
         members: 0,
         over: false,
+        notes: Vec::new(),
     };
     // A statement that doesn't read is skipped (with its `{ … }` body); one past the bounds leaves
     // the whole diagram as source.
@@ -73,8 +65,9 @@ pub(crate) fn parse<'a>(header: &'a str, body: &[&'a str], rejected: &mut Option
             if p.skipping {
                 p.skipping = stmt != "}";
             } else {
-                let (classes, edges) = (p.d.classes.len(), p.d.edges.len());
+                let (classes, edges, notes) = (p.d.classes.len(), p.d.edges.len(), p.notes.len());
                 if p.statement(stmt).is_none() {
+                    p.notes.truncate(notes);
                     if p.over {
                         *rejected = Some(crate::Rejected::Limit(stmt));
                         return None;
@@ -91,7 +84,12 @@ pub(crate) fn parse<'a>(header: &'a str, body: &[&'a str], rejected: &mut Option
     for (id, &idx) in &p.ids {
         p.d.classes[idx].style = p.styles.get(id);
     }
-    (!p.d.classes.is_empty()).then_some(p.d)
+    // classDb.ts getData joins a note to its class wherever the class is declared; with no such class it stands alone.
+    for (text, class, namespace) in p.notes {
+        let class = class.and_then(|c| p.ids.get(&c).copied());
+        p.d.notes.push(Note { text, class, namespace });
+    }
+    (!p.d.classes.is_empty() || !p.d.notes.is_empty()).then_some(p.d)
 }
 
 struct Parser {
@@ -105,11 +103,13 @@ struct Parser {
     members: usize,
     /// Set once the source goes past [`MAX_ITEMS`] (or four times that in members).
     over: bool,
+    /// Notes as read: text, the class named, the namespace open.
+    notes: Vec<(String, Option<String>, Option<usize>)>,
 }
 
 impl Parser {
     fn budget(&mut self) -> Option<()> {
-        self.over |= self.d.classes.len() + self.d.edges.len() + self.d.namespaces.len() >= MAX_ITEMS;
+        self.over |= self.d.classes.len() + self.d.edges.len() + self.d.namespaces.len() + self.notes.len() * 2 >= MAX_ITEMS;
         (!self.over).then_some(())
     }
 
@@ -150,7 +150,8 @@ impl Parser {
                 self.active_ns = Some(self.d.namespaces.len() - 1);
             }
             "class" => self.class_decl(s["class".len()..].trim())?,
-            "note" | "Note" | "link" | "click" | "callback" | "accTitle" | "accDescr" => {}
+            "note" => self.note(s["note".len()..].trim())?,
+            "link" | "click" | "callback" | "accTitle" | "accDescr" => {}
             "classDef" => {
                 let _ = self.styles.class_def(&s["classDef".len()..]);
             }
@@ -189,6 +190,22 @@ impl Parser {
         Some(())
     }
 
+    /// classDiagram.jison: `note for Class "text"` or `note "text"`.
+    fn note(&mut self, rest: &str) -> Option<()> {
+        let (class, text) = match rest.strip_prefix("for").filter(|r| r.starts_with(char::is_whitespace)) {
+            Some(r) => {
+                let r = r.trim();
+                let at = r.find(char::is_whitespace)?;
+                (Some(r[..at].trim_matches('`').to_owned()), r[at..].trim())
+            }
+            None => (None, rest),
+        };
+        let text = text.strip_prefix('"')?.strip_suffix('"')?;
+        self.budget()?;
+        self.notes.push((clean(text), class, self.active_ns));
+        Some(())
+    }
+
     fn class_decl(&mut self, rest: &str) -> Option<()> {
         let opens = rest.ends_with('{');
         let core = if opens { rest[..rest.len() - 1].trim() } else { rest };
@@ -200,7 +217,9 @@ impl Parser {
             (core, None)
         };
         let core = self.styles.strip_inline(core)?;
-        let (id, label) = if let Some(b) = core.find('[')
+        let (id, label) = if backticked(&core).is_some() {
+            (core.as_str(), None)
+        } else if let Some(b) = core.find('[')
             && core.ends_with(']')
         {
             (core[..b].trim(), Some(clean_quoted(&core[b + 1..core.len() - 1])))
@@ -243,12 +262,15 @@ impl Parser {
         }
         self.members += 1;
         self.over |= self.members > MAX_ITEMS * 4;
-        let cleaned = clean(&tilde_generics(t));
-        if cleaned.contains('(') && cleaned.contains(')') {
-            self.d.classes[idx].methods.push(cleaned);
+        let (text, method, mark) = member(t);
+        let class = &mut self.d.classes[idx];
+        let k = usize::from(method);
+        if method {
+            class.methods.push(clean(&text));
         } else {
-            self.d.classes[idx].fields.push(cleaned);
+            class.fields.push(clean(&text));
         }
+        class.marks[k].push(mark);
     }
 
     fn try_relation(&mut self, s: &str) -> Option<()> {
@@ -256,9 +278,9 @@ impl Parser {
             Some(at) => (&s[..at], Some(clean_quoted(&s[at + 1..]))),
             None => (s, None),
         };
-        let (pos, &(tok, start_h, end_h, line)) = find_rel(lhs_rel)?;
+        let (pos, len, start_h, end_h, line) = find_rel(lhs_rel)?;
         let (left_id, left_card) = parse_side(lhs_rel[..pos].trim(), true)?;
-        let (right_id, right_card) = parse_side(lhs_rel[pos + tok.len()..].trim(), false)?;
+        let (right_id, right_card) = parse_side(lhs_rel[pos + len..].trim(), false)?;
         let left_id = self.styles.strip_inline(&left_id)?;
         let right_id = self.styles.strip_inline(&right_id)?;
         let from = self.ensure_class(&left_id)?;
@@ -289,11 +311,15 @@ impl Parser {
 
     fn ensure_class(&mut self, raw: &str) -> Option<usize> {
         let (id, generic) = match raw.find('~') {
-            Some(at) if raw.ends_with('~') && at > 0 => (&raw[..at], Some(&raw[at + 1..raw.len() - 1])),
+            _ if backticked(raw).is_some() => (raw, None),
+            Some(at) if raw.ends_with('~') && at > 0 && at + 1 < raw.len() => (&raw[..at], Some(&raw[at + 1..raw.len() - 1])),
             _ => (raw, None),
         };
-        let id = id.trim().trim_matches('`');
-        if !valid_class_id(id) {
+        let id = match backticked(id) {
+            Some(name) => name,
+            None => id.trim().trim_matches('`'),
+        };
+        if backticked(raw).is_none() && !valid_class_id(id) {
             return None;
         }
         let ns = self.active_ns;
@@ -302,13 +328,13 @@ impl Parser {
                 self.d.classes[idx].namespace = ns;
             }
             if let Some(g) = generic {
-                self.d.classes[idx].label = format!("{id}<{g}>");
+                self.d.classes[idx].label = format!("{id}<{}>", generics(g));
             }
             return Some(idx);
         }
         self.budget()?;
         let label = match generic {
-            Some(g) => format!("{id}<{g}>"),
+            Some(g) => format!("{id}<{}>", generics(g)),
             None => id.to_owned(),
         };
         self.d.classes.push(ClassNode {
@@ -317,6 +343,7 @@ impl Parser {
             stereo: None,
             fields: Vec::new(),
             methods: Vec::new(),
+            marks: [Vec::new(), Vec::new()],
             namespace: ns,
             style: NodeStyle::default(),
         });
@@ -326,22 +353,88 @@ impl Parser {
     }
 }
 
+/// classDiagram.jison BQUOTE_STR: a name in backticks, which may hold spaces and signs.
+fn backticked(s: &str) -> Option<&str> {
+    let inner = s.trim().strip_prefix('`')?.strip_suffix('`')?;
+    (!inner.trim().is_empty() && !inner.contains('`')).then_some(inner)
+}
+
 fn valid_class_id(s: &str) -> bool {
     !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))
 }
 
-fn tilde_generics(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut open = false;
-    for ch in s.chars() {
-        if ch == '~' {
-            out.push(if open { '>' } else { '<' });
-            open = !open;
-        } else {
-            out.push(ch);
+/// A member as classTypes.ts ClassMember shows it: its text, whether it is a method (classDb.ts addMember: a `)` past
+/// the start), and its classifier.
+fn member(t: &str) -> (String, bool, Option<char>) {
+    let classifier = |c: Option<char>| c.filter(|c| matches!(c, '$' | '*'));
+    let vis = t.chars().next().filter(|c| matches!(c, '#' | '+' | '~' | '-'));
+    let rest = &t[vis.map_or(0, char::len_utf8)..];
+    let vis = vis.map(String::from).unwrap_or_default();
+    if t.find(')').is_some_and(|at| at > 0)
+        && let Some(close) = rest.rfind(')')
+        && let Some(open) = rest[..close].rfind('(').filter(|&o| o > 0)
+    {
+        // `name(params)` then an optional space or classifier, then the return type, which may end in the classifier.
+        let after = &rest[close + 1..];
+        let mut mark = classifier(after.chars().next());
+        let skip = after.chars().next().filter(|c| c.is_whitespace() || mark.is_some()).map_or(0, char::len_utf8);
+        let mut ret = after[skip..].trim();
+        if mark.is_none()
+            && let Some(m) = classifier(ret.chars().next_back())
+        {
+            mark = Some(m);
+            ret = &ret[..ret.len() - 1];
+        }
+        let mut text = format!("{vis}{}({})", generics(rest[..open].trim()), generics(rest[open + 1..close].trim()));
+        if !ret.is_empty() {
+            text = format!("{text} : {}", generics(ret));
+        }
+        return (text.trim().to_owned(), true, mark);
+    }
+    let mark = classifier(rest.chars().next_back());
+    let id = &rest[..rest.len() - mark.map_or(0, char::len_utf8)];
+    (format!("{vis}{}", generics(id.trim())).trim().to_owned(), t.find(')').is_some_and(|at| at > 0), mark)
+}
+
+/// common.ts parseGenericTypes: within each comma-separated piece (two neighbours with one tilde each read as one),
+/// the outermost pair of tildes becomes `<`…`>`, then the next pair in, and so on; an odd tilde at the start stays.
+fn generics(s: &str) -> String {
+    let mut pieces: Vec<String> = Vec::new();
+    let parts: Vec<&str> = s.split(',').collect();
+    let tildes = |p: &str| p.matches('~').count();
+    let mut i = 0;
+    while i < parts.len() {
+        let mut piece = parts[i].to_owned();
+        if i + 1 < parts.len() && tildes(parts[i]) == 1 && tildes(parts[i + 1]) == 1 {
+            piece = format!("{},{}", parts[i], parts[i + 1]);
+            i += 1;
+        }
+        pieces.push(pair_tildes(&piece));
+        i += 1;
+    }
+    pieces.join(",")
+}
+
+fn pair_tildes(s: &str) -> String {
+    let n = s.matches('~').count();
+    if n <= 1 {
+        return s.to_owned();
+    }
+    let keep_first = n % 2 == 1 && s.starts_with('~');
+    let mut chars: Vec<char> = s.chars().collect();
+    let from = usize::from(keep_first);
+    loop {
+        let first = chars[from..].iter().position(|&c| c == '~').map(|p| p + from);
+        let last = chars[from..].iter().rposition(|&c| c == '~').map(|p| p + from);
+        match (first, last) {
+            (Some(a), Some(b)) if a != b => {
+                chars[a] = '<';
+                chars[b] = '>';
+            }
+            _ => break,
         }
     }
-    out
+    chars.into_iter().collect()
 }
 
 fn find_colon_outside_quotes(s: &str) -> Option<usize> {
@@ -356,28 +449,69 @@ fn find_colon_outside_quotes(s: &str) -> Option<usize> {
     None
 }
 
-fn find_rel(s: &str) -> Option<(usize, &'static (&'static str, Head, Head, Line))> {
-    let mut quoted = false;
-    for (i, ch) in s.char_indices() {
-        if ch == '"' {
-            quoted = !quoted;
+/// classDiagram.jison relation: an optional relation type, `--` or `..`, an optional relation type; each type is
+/// `<|` or `|>` (extension), `*` (composition), `o` (aggregation, a word of its own), `<` or `>` (dependency) or `()`
+/// (lollipop). Where the relation starts, how long it is, its two heads and its line.
+fn find_rel(s: &str) -> Option<(usize, usize, Head, Head, Line)> {
+    let b = s.as_bytes();
+    // Inside `"…"` or a name in backticks nothing is a relation.
+    let mut quoted = None;
+    for i in 0..b.len() {
+        if matches!(b[i], b'"' | b'`') && quoted.is_none_or(|q| q == b[i]) {
+            quoted = if quoted.is_some() { None } else { Some(b[i]) };
             continue;
         }
-        if quoted {
+        let line = match b.get(i..i + 2) {
+            _ if quoted.is_some() => continue,
+            Some(b"--") => Line::Solid,
+            Some(b"..") => Line::Dotted,
+            _ => continue,
+        };
+        let (start, before) = head_before(&s[..i]);
+        let (end, after) = head_after(&s[i + 2..]);
+        // A plain `--` inside a hyphenated identifier like `rune-kit` is no relation.
+        let prev = s[..i].chars().next_back();
+        let next = s[i + 2..].chars().next();
+        if before + after == 0 && prev.is_some_and(|c| c.is_alphanumeric()) && next.is_some_and(|c| c.is_alphanumeric()) {
             continue;
         }
-        if let Some(rel) = RELS.iter().find(|r| s[i..].starts_with(r.0)) {
-            // Avoid matching a single `-` inside a hyphenated identifier like `rune-kit`:
-            // `--` only counts as a relation when whitespace or a quote borders it.
-            let prev = s[..i].chars().next_back();
-            let next = s[i + rel.0.len()..].chars().next();
-            if rel.0 == "--" && prev.is_some_and(|c| c.is_alphanumeric()) && next.is_some_and(|c| c.is_alphanumeric()) {
-                continue;
-            }
-            return Some((i, rel));
-        }
+        return Some((i - before, before + 2 + after, start, end, line));
     }
     None
+}
+
+fn head_of(token: &str) -> Head {
+    match token {
+        "<|" | "|>" => Head::OpenTriangle,
+        "*" => Head::DiamondFilled,
+        "o" => Head::DiamondOpen,
+        "<" | ">" => Head::Arrow,
+        _ => Head::Circle,
+    }
+}
+
+const TYPES: [&str; 7] = ["<|", "|>", "()", "*", "<", ">", "o"];
+
+fn head_before(s: &str) -> (Head, usize) {
+    for t in TYPES {
+        if let Some(rest) = s.strip_suffix(t)
+            && (t != "o" || rest.ends_with(char::is_whitespace))
+        {
+            return (head_of(t), t.len());
+        }
+    }
+    (Head::None, 0)
+}
+
+fn head_after(s: &str) -> (Head, usize) {
+    for t in TYPES {
+        if let Some(rest) = s.strip_prefix(t)
+            && (t != "o" || !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_'))
+        {
+            return (head_of(t), t.len());
+        }
+    }
+    (Head::None, 0)
 }
 
 fn parse_side(s: &str, left: bool) -> Option<(String, Option<String>)> {
@@ -402,9 +536,31 @@ fn parse_side(s: &str, left: bool) -> Option<(String, Option<String>)> {
 const SPACING: Spacing = Spacing { node: 38.0, rank: 48.0, cluster: 16.0 };
 
 pub(crate) fn draw(d: &ClassDiagram, paint: &DiagramStyle, hover: Option<(Hover, Color)>) -> Option<Scene> {
-    let nodes: Vec<DrawNode> = d.classes.iter().map(|c| class_box(c.stereo.as_deref(), &c.label, &c.fields, &c.methods, c.namespace, c.style, paint)).collect();
+    let mut nodes: Vec<DrawNode> = d
+        .classes
+        .iter()
+        .map(|c| class_box_marked(c.stereo.as_deref(), &c.label, [&c.fields, &c.methods], [&c.marks[0], &c.marks[1]], c.namespace, c.style, paint))
+        .collect();
+    let mut edges: Vec<Edge> = Vec::new();
+    for (i, n) in d.notes.iter().enumerate() {
+        let label = measure_balanced(&n.text, paint.font);
+        let size = node_size(NodeShape::Note, label.size);
+        nodes.push(DrawNode::Shape { shape: NodeShape::Note, label, size, cluster: n.namespace, style: NodeStyle::default() });
+        // classDb.ts: from the note to its class, dotted, with no heads.
+        if let Some(class) = n.class {
+            let from = d.classes.len() + i;
+            edges.push(Edge { from, to: class, label: None, label_spans: Vec::new(), line: Line::Dotted, start: Head::None, end: Head::None, minlen: 1, style: EdgeStyle::default(), on_cluster: [None; 2] });
+        }
+    }
+    let all: Vec<Edge>;
+    let edges = if edges.is_empty() {
+        &d.edges
+    } else {
+        all = d.edges.iter().map(|e| Edge { label: e.label.clone(), label_spans: e.label_spans.clone(), style: e.style.clone(), ..*e }).chain(edges).collect();
+        &all
+    };
     let clusters: Vec<ClusterSpec> = d.namespaces.iter().map(|n| ClusterSpec { title: n.title.clone(), title_spans: Vec::new(), parent: None }).collect();
-    draw_layered(d.dir, &nodes, &d.edges, &clusters, &SPACING, paint, hover)
+    draw_layered(d.dir, &nodes, edges, &clusters, &SPACING, paint, hover)
 }
 
 #[cfg(test)]

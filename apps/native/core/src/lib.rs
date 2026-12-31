@@ -54,6 +54,10 @@ pub mod chat_telegram_fmt;
 mod chat_link_tests;
 #[cfg(test)]
 mod stores_fail_closed_tests;
+#[cfg(test)]
+mod saved_files_tests;
+#[cfg(test)]
+mod git_output_tests;
 pub mod claude_app;
 pub mod claude_background;
 #[cfg(all(test, unix))]

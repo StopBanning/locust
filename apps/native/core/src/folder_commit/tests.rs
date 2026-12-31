@@ -615,3 +615,23 @@ fn a_branch_switched_while_the_files_are_added_gets_no_commit() {
     assert_eq!(sh(&["rev-parse", "other"], &folder.0), before);
     assert_eq!(fs::read(folder.0.join("coupon.py")).unwrap(), b"SAVE = 5\n");
 }
+
+/// A new file over 50 MB is left out of the commit and stays in the folder, uncommitted (worktrees.ts
+/// CHECKPOINT_MAX_FILE_BYTES), and the result names it.
+#[test]
+fn a_new_file_over_fifty_megabytes_is_left_out_of_the_commit_and_kept() {
+    let (folder, _bare) = repository();
+    fs::write(folder.0.join("cart.py"), "def total(items):\n    return sum(items)\n").expect("write");
+    let big = fs::File::create(folder.0.join("video.bin")).expect("big file");
+    big.set_len(CHECKPOINT_MAX_FILE_BYTES + 1).expect("sparse length");
+    drop(big);
+    let (c, _) = commits();
+    let FolderChanges::Changes { files: shown, .. } = c.changes(&folder.0) else { panic!("nothing to commit") };
+    let CommitResult::Done { left_out, .. } = c.commit_shown(&folder.0, "Fix the cart total", Then::Commit, &shown, None) else {
+        panic!("no commit was made")
+    };
+    assert_eq!(left_out, vec!["video.bin".to_owned()]);
+    assert_eq!(sh(&["show", "--name-only", "--format=", "HEAD"], &folder.0).trim(), "cart.py");
+    assert!(sh(&["status", "--porcelain", "--untracked-files=all"], &folder.0).contains("?? video.bin"));
+    assert_eq!(fs::metadata(folder.0.join("video.bin")).expect("still there").len(), CHECKPOINT_MAX_FILE_BYTES + 1);
+}
