@@ -287,7 +287,7 @@ pub(super) fn apply(s: &mut State, running: bool) {
 fn set_aside(s: &mut State) {
     if s.restore_applying { return; }
     let Some(store) = s.data.clone() else { return };
-    match restored_folders::set_plan_aside(&store) {
+    match restored_folders::set_plan_aside(&store, s.restore_folders.plan.as_deref()) {
         Ok(()) => { s.restore_folders = Finding::default(); show(s); }
         Err(why) => s.restore_folders.message = why,
     }

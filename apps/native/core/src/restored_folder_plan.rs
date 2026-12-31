@@ -121,9 +121,11 @@ pub(super) fn pending(store: &Store) -> Result<Option<(String, Vec<FolderMove>)>
 }
 
 /// The way out of a plan that cannot be read: it is kept under another name, and what it had not moved is found again.
-pub(super) fn set_aside(store: &Store) -> Result<(), String> {
-    // One that cannot be read, or one that waits: something it would change was changed since, so no press can finish it.
-    if matches!(read(store), Ok(plan) if plan.as_ref().is_none_or(|plan| plan.complete)) { return Err(FOLDERS_CHANGED.into()); }
+/// One that can be read is only put away when the person was shown that very move and why it cannot be finished.
+pub(super) fn set_aside(store: &Store, shown: Option<&str>) -> Result<(), String> {
+    if matches!(read(store), Ok(plan) if !plan.as_ref().is_some_and(|plan| !plan.complete && shown == Some(plan.id.as_str()))) {
+        return Err(FOLDERS_CHANGED.into());
+    }
     crate::shared_write::set_aside(store, PLAN_FILE)
 }
 
@@ -642,9 +644,9 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(),b"unreadable plan fixture");
         assert_eq!(f.registry().as_deref(),Some(f.moved.old_path.as_str()));
         assert!(run_lease(&f.store,&[Path::new(&f.moved.path)]).is_ok(),"it does not stop a message");
-        set_aside(&f.store).unwrap();
+        set_aside(&f.store,None).unwrap();
         assert!(pending(&f.store).unwrap().is_none());
-        assert!(set_aside(&f.store).is_err(),"only one that cannot be read");
+        assert!(set_aside(&f.store,None).is_err(),"only one that cannot be read");
         let kept=std::fs::read_dir(f.store.root()).unwrap().flatten().find(|e| e.file_name().to_string_lossy().starts_with("restored-folder-plan.json.unreadable-")).expect("it is kept");
         assert_eq!(std::fs::read(kept.path()).unwrap(),b"unreadable plan fixture");
         assert!(apply(&f.store,f.reviewed(),None).1.is_ok(),"and the folder can be moved again");
@@ -654,8 +656,23 @@ mod tests {
     fn a_plan_that_can_be_read_is_never_set_aside() {
         let f=Fixture::new();
         let p=f.ready();
-        assert!(set_aside(&f.store).is_err());
+        assert!(set_aside(&f.store,None).is_err());
         assert_eq!(pending(&f.store).unwrap().unwrap().0,p.id,"the move still waits to be finished");
+    }
+
+    #[test]
+    fn a_waiting_plan_is_set_aside_only_by_its_own_name() {
+        let f=Fixture::new();
+        let p=f.ready();
+        assert!(set_aside(&f.store,Some("another-plan")).is_err());
+        assert_eq!(pending(&f.store).unwrap().unwrap().0,p.id);
+        set_aside(&f.store,Some(&p.id)).unwrap();
+        assert!(pending(&f.store).unwrap().is_none());
+        assert!(run_lease(&f.store,&[Path::new(&f.moved.path)]).is_ok(),"nothing holds the folder any more");
+        // One that is finished is a receipt, not a plan that waits.
+        let p=f.ready();
+        apply(&f.store,f.reviewed(),Some(&p.id)).1.unwrap();
+        assert!(set_aside(&f.store,Some(&p.id)).is_err());
     }
 
     #[test]
